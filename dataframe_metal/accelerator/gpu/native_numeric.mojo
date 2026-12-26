@@ -1,6 +1,23 @@
 """Native numeric value operations without device Float64 arithmetic."""
 from std.memory import bitcast
-from std.math import sqrt, exp, log, sin, cos, tanh, log1p
+from std.math import (
+    sqrt,
+    exp,
+    log,
+    sin,
+    cos,
+    tan,
+    asin,
+    acos,
+    atan,
+    tanh,
+    sinh,
+    cosh,
+    asinh,
+    acosh,
+    atanh,
+    log1p,
+)
 from std.bit import count_trailing_zeros
 from dataframe.expr import (
     NEG,
@@ -17,7 +34,16 @@ from dataframe.expr import (
     MOD,
     SIN,
     COS,
+    TAN,
+    ARCSIN,
+    ARCCOS,
+    ARCTAN,
     TANH,
+    SINH,
+    COSH,
+    ARCSINH,
+    ARCCOSH,
+    ARCTANH,
     LOG1P,
     SQRT,
     EXP,
@@ -318,18 +344,85 @@ def float32_math_bits(
         var x = bitcast[DType.float32](raw)
         var base = bitcast[DType.float32](parameter)
         return (bitcast[DType.uint32](log(x) / log(base)), False)
-    if op == SIN or op == COS or op == TANH or op == LOG1P:
+    if op == ARCSIN or op == ARCCOS or op == ARCTAN:
+        comptime HALF_PI = UInt32(0x3FC9_0FDB)
+        if op == ARCTAN:
+            # Beyond 2^26 the distance to pi/2 is below the rounding
+            # boundary for Float32. This also handles both infinities.
+            if magnitude >= 0x4C80_0000:
+                return (HALF_PI | (raw & 0x8000_0000), False)
+        elif magnitude > 0x3F80_0000:
+            return (UInt32(0x7FC0_0000), False)
+        if magnitude == 0:
+            return (HALF_PI if op == ARCCOS else raw, False)
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        var x = bitcast[DType.float32](raw)
+        if op == ARCTAN:
+            return (bitcast[DType.uint32](atan(x)), False)
+        if op == ARCCOS:
+            return (bitcast[DType.uint32](acos(x)), False)
+        return (bitcast[DType.uint32](asin(x)), False)
+    if op == ARCSINH or op == ARCCOSH or op == ARCTANH:
+        if op == ARCCOSH:
+            if sign != 0 or magnitude < 0x3F80_0000:
+                return (UInt32(0x7FC0_0000), False)
+            if magnitude == 0x3F80_0000:
+                return (UInt32(0), False)
+        elif op == ARCTANH:
+            if magnitude > 0x3F80_0000:
+                return (UInt32(0x7FC0_0000), False)
+            if magnitude == 0x3F80_0000:
+                return (UInt32(0x7F80_0000) | (raw & 0x8000_0000), False)
+            if magnitude == 0:
+                return (raw, False)
+        elif magnitude == 0:
+            return (raw, False)
+        if magnitude == 0x7F80_0000:
+            # Negative acosh and out-of-domain atanh returned above.
+            return (raw, False)
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        var x = bitcast[DType.float32](raw)
+        if op == ARCSINH:
+            return (bitcast[DType.uint32](asinh(x)), False)
+        if op == ARCCOSH:
+            return (bitcast[DType.uint32](acosh(x)), False)
+        return (bitcast[DType.uint32](atanh(x)), False)
+    if op == SINH or op == COSH:
+        if magnitude == 0:
+            return (UInt32(0x3F80_0000) if op == COSH else raw, False)
+        if magnitude == 0x7F80_0000:
+            return (
+                UInt32(0x7F80_0000) if op == COSH else raw,
+                False,
+            )
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        return (
+            bitcast[DType.uint32](
+                sinh(bitcast[DType.float32](raw)) if op
+                == SINH else cosh(bitcast[DType.float32](raw))
+            ),
+            False,
+        )
+    if op == SIN or op == COS or op == TAN or op == TANH or op == LOG1P:
         if magnitude == 0:
             return (UInt32(0x3F80_0000) if op == COS else raw, False)
         if magnitude < 0x0080_0000:
             return (UInt32(0), True)
         var x = bitcast[DType.float32](raw)
-        if op == SIN or op == COS:
+        if op == SIN or op == COS or op == TAN:
             if magnitude == 0x7F80_0000:
                 return (UInt32(0x7FC0_0000), False)
             # Keep periodic features within the checked reduction range.
             if abs(x) > 8:
                 return (UInt32(0), True)
+            if op == TAN:
+                # Avoid magnifying argument-reduction error close to poles.
+                if abs(cos(x)) < Float32(0.25):
+                    return (UInt32(0), True)
+                return (bitcast[DType.uint32](tan(x)), False)
             return (
                 bitcast[DType.uint32](sin(x) if op == SIN else cos(x)),
                 False,

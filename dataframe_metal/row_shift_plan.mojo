@@ -1,9 +1,53 @@
-"""Admission for direct, ungrouped Int32, Int64 and Float32 row shifts."""
-from dataframe import LazyFrame, DataType
-from dataframe.expr import COL, SUB, SHIFT as EXPR_SHIFT
-from dataframe.lazy import SCAN_FRAME, SHIFT, SELECT
-from .row_filter_plan import _physical_predicate_buffers
+"""Admission for direct, ungrouped native row shifts, differences and reversals."""
+from dataframe import Column, LazyFrame, DataType, Expr, Series
+from dataframe.binding import bind
+from dataframe.expr import (
+    COL,
+    SUB,
+    EXPR_REVERSE,
+    SHIFT as EXPR_SHIFT,
+    IS_NULL,
+    IS_NOT_NULL,
+    CUM_COUNT,
+    WHEN,
+    LIT_INT,
+    LIT_FLOAT,
+    LIT_NULL,
+)
+from dataframe.lazy import SCAN_FRAME, SHIFT, SELECT, REVERSE
 from .row_selection_layout import row_scan_frame
+
+
+# Reversal copies payloads without arithmetic. Metal natively supports
+# these widths, with packed Bool and Float64 left to the CPU.
+comptime ROW_MOVE_TYPES: Array[DType, 10] = [
+    DType.int8,
+    DType.uint8,
+    DType.int16,
+    DType.uint16,
+    DType.int32,
+    DType.uint32,
+    DType.int64,
+    DType.uint64,
+    DType.float16,
+    DType.float32,
+]
+
+
+def _native_rows(column: Series) -> Bool:
+    comptime for i in range(len(ROW_MOVE_TYPES)):
+        comptime D = ROW_MOVE_TYPES[i]
+        if column.dtype() == DataType.of(D):
+            for part in column.chunks():
+                if not len(part):
+                    continue
+                if not part._data.isa[Column[Scalar[D]]]():
+                    return False
+                ref physical = part._data[Column[Scalar[D]]]
+                if physical._data.repeats() or physical._bits.repeats():
+                    return False
+            return True
+    return False
 
 
 @fieldwise_init
@@ -13,6 +57,42 @@ struct RowShiftPlan(Copyable, Movable):
     var columns: List[String]
     var outputs: List[String]
     var difference: Bool
+    var reverse: Bool
+    var fill: Optional[Expr]
+    var widen: Bool
+
+
+def _literal_shift(expr: Expr) -> Bool:
+    # Expr.shift(n, fill) expands into
+    # when(col.is_null().cum_count().shift(n).is_not_null())
+    #     .then(col.shift(n)).otherwise(fill).
+    # Match the entire occupancy test: shifted.is_not_null() would also
+    # replace original nulls, and ignore_nulls moves different source rows.
+    ref nodes = expr._nodes
+    if len(nodes) != 9:
+        return False
+    return (
+        nodes[1].op == IS_NULL
+        and nodes[1].left == 0
+        and nodes[2].op == CUM_COUNT
+        and nodes[2].left == 1
+        and nodes[3].op == EXPR_SHIFT
+        and nodes[3].left == 2
+        and nodes[3].min_count == 0
+        and nodes[4].op == IS_NOT_NULL
+        and nodes[4].left == 3
+        and nodes[5].op == COL
+        and nodes[5].text == nodes[0].text
+        and nodes[6].op == EXPR_SHIFT
+        and nodes[6].left == 5
+        and nodes[6].min_count == 0
+        and nodes[6].integer == nodes[3].integer
+        and nodes[7].op in [LIT_INT, LIT_FLOAT, LIT_NULL]
+        and nodes[8].op == WHEN
+        and nodes[8].left == 4
+        and nodes[8].right == 6
+        and nodes[8].extra == 7
+    )
 
 
 def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
@@ -34,12 +114,50 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
     var outputs = List[String]()
     var n: Int
     var difference = False
-    if node.kind == SHIFT and not node.exprs:
+    var fill = Optional[Expr]()
+    var widen = False
+    var reverse = node.kind == REVERSE
+    if reverse:
+        n = 0
+        columns = frame.columns()
+        outputs = columns.copy()
+    elif node.kind == SHIFT:
+        if node.exprs:
+            ref scalar = node.exprs[0]
+            if (
+                len(node.exprs) != 1
+                or len(scalar._nodes) != 1
+                or scalar._nodes[0].op not in [LIT_INT, LIT_FLOAT, LIT_NULL]
+            ):
+                return None
+            fill = scalar.copy()
         n = node.shift_count()
         columns = frame.columns()
         outputs = columns.copy()
+    elif (
+        node.kind == SELECT
+        and len(node.exprs) > 0
+        and len(node.exprs[0]._nodes) == 2
+        and node.exprs[0]._nodes[1].op == EXPR_REVERSE
+    ):
+        reverse = True
+        n = 0
+        for expression in node.exprs:
+            ref tree = expression._nodes
+            if (
+                len(tree) != 2
+                or tree[0].op != COL
+                or tree[1].op != EXPR_REVERSE
+                or tree[1].left != 0
+                or expression._name in outputs
+            ):
+                return None
+            columns.append(tree[0].text.copy())
+            outputs.append(expression._name.copy())
     elif node.kind == SELECT and len(node.exprs) == 1:
         ref expr = node.exprs[0]
+        if not expr._nodes or expr._nodes[0].op != COL:
+            return None
         if len(expr._nodes) == 4:
             ref current = expr._nodes[0]
             ref previous = expr._nodes[1]
@@ -59,9 +177,7 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
                 return None
             n = Int(shift.integer)
             difference = True
-            columns.append(current.text.copy())
-            outputs.append(expr._name.copy())
-        elif len(expr._nodes) == 2 and expr._nodes[0].op == COL:
+        elif len(expr._nodes) == 2:
             ref shift = expr._nodes[1]
             if (
                 shift.op != EXPR_SHIFT
@@ -70,17 +186,34 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
             ):
                 return None
             n = Int(shift.integer)
-            columns.append(expr._nodes[0].text.copy())
-            outputs.append(expr._name.copy())
+        elif _literal_shift(expr):
+            n = Int(expr._nodes[6].integer)
+            # Expression fills follow WHEN promotion, unlike frame casts.
+            try:
+                var bound = bind(expr, frame._columns, fuse=False)
+                var dtype = bound.dtypes[len(bound.dtypes) - 1]
+                if dtype != bound.dtypes[0]:
+                    if (
+                        bound.dtypes[0] != DataType.INT32
+                        or dtype != DataType.INT64
+                    ):
+                        return None
+                    widen = True
+            except:
+                return None
+            fill = Expr([expr._nodes[7].copy()], "literal")
         else:
             return None
+        columns.append(expr._nodes[0].text.copy())
+        outputs.append(expr._name.copy())
     else:
         return None
+    var names = frame.columns()
     for name in columns:
-        if name not in frame.columns():
+        if name not in names:
             return None
         var column = frame.column(name)
-        if column.dtype() not in [
+        if not reverse and column.dtype() not in [
             DataType.INT32,
             DataType.INT64,
             DataType.FLOAT32,
@@ -88,17 +221,25 @@ def plan_row_shift(region: LazyFrame) raises -> Optional[RowShiftPlan]:
             return None
         if difference and column.dtype() == DataType.FLOAT32:
             return None
-        for part in column.chunks():
-            if len(part) and not _physical_predicate_buffers(part):
-                return None
-    if n == 0 and not difference:
+        if not _native_rows(column):
+            return None
+    if n == 0 and not difference and not reverse:
         return None
     var period = Int32(rows if n >= rows else (-rows if n <= -rows else n))
-    return RowShiftPlan(rows, period, columns^, outputs^, difference)
+    return RowShiftPlan(
+        rows, period, columns^, outputs^, difference, reverse, fill^, widen
+    )
 
 
 def row_shift_key(plan: RowShiftPlan) -> String:
-    return (
+    if plan.reverse:
+        return (
+            String("row_reverse_values:v1:rows=")
+            + String(plan.rows)
+            + ":columns="
+            + String(len(plan.columns))
+        )
+    var key = (
         String(
             "row_diff_values:v1:rows=" if plan.difference else "row_shift_values:v1:rows="
         )
@@ -108,3 +249,6 @@ def row_shift_key(plan: RowShiftPlan) -> String:
         + ":columns="
         + String(len(plan.columns))
     )
+    if plan.fill:
+        key += ":literal:widen=" + String(Int(plan.widen))
+    return key^

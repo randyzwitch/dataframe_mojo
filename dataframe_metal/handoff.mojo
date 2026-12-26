@@ -27,6 +27,7 @@ from .calibration import shape_keys, measured_costs
 from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region
 from .row_selection_layout import row_scan_frame
+from .feature_columns import supports_features, execute_features
 from .list_positions import plan_list_position, execute_list_position
 from .array_metrics_plan import plan_array_metrics
 from .array_metrics import execute_array_metrics
@@ -57,8 +58,11 @@ from .general_sort_plan import (
     general_sort_layout_keys,
 )
 from .date_parts import plan_date_part, execute_date_part
+from .time_buckets import plan_time_bucket, execute_time_bucket, time_bucket_key
+from .replace_maps import plan_replace_map, execute_replace_map, replace_map_key
 from .general_sort_reduce import execute_general_sort
 from .rank_ordinal import plan_rank_ordinal, execute_rank_ordinal
+from .group_edges import plan_group_edges, execute_group_edges
 from .quantile import plan_quantile, execute_quantile, quantile_key
 from .equijoin import (
     plan_equijoin,
@@ -91,6 +95,8 @@ from .row_rolling_plan import (
     row_rolling_layout_keys,
 )
 from .row_rolling_reduce import execute_row_rolling
+from .row_pair_plan import plan_row_pair
+from .row_pair_reduce import execute_row_pair
 from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
@@ -177,14 +183,17 @@ def supports(
         return False
     try:
         if (
-            Bool(plan_row_filter(region))
+            Bool(plan_row_filter(region, allow_page=True))
             or Bool(plan_text_length(region))
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_date_part(region))
+            or Bool(plan_time_bucket(region))
+            or Bool(plan_replace_map(region))
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
             or Bool(plan_rank_ordinal(region))
+            or Bool(plan_group_edges(region))
             or Bool(plan_semijoin(region))
             or Bool(plan_pair_select(region))
             or Bool(plan_equijoin(region))
@@ -193,8 +202,10 @@ def supports(
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
             or Bool(plan_row_shift(region))
             or Bool(plan_peak(region))
+            or Bool(plan_row_pair(region))
             or Bool(plan_row_rolling(region))
             or Bool(plan_projection(region))
+            or supports_features(region)
         ):
             return True
         if (
@@ -273,6 +284,8 @@ def operator_key(plan: FilterSum) -> String:
 
 def region_key(region: LazyFrame) raises -> String:
     """Schema-only operator identity shared by placement and capture."""
+    if supports_features(region):
+        return String("feature_columns:v1")
     var window = plan_rolling_extrema(region)
     if window:
         if window.value().rank:
@@ -280,7 +293,7 @@ def region_key(region: LazyFrame) raises -> String:
         if window.value().method:
             return String("rolling_integer_quantile:v1")
         return String("rolling_integer_extrema:v1")
-    var row_filter = plan_row_filter(region)
+    var row_filter = plan_row_filter(region, allow_page=True)
     if row_filter:
         return row_filter_key(row_filter.value())
     var length = plan_text_length(region)
@@ -297,6 +310,12 @@ def region_key(region: LazyFrame) raises -> String:
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
+    var bucket = plan_time_bucket(region)
+    if bucket:
+        return time_bucket_key(bucket.value())
+    var recode = plan_replace_map(region)
+    if recode:
+        return replace_map_key(recode.value())
     var general_sort = plan_general_sort(region)
     if general_sort:
         return general_sort_key(region, general_sort.value())
@@ -313,6 +332,14 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + general_sort_key(region, ordinal.value().sort)
         )
+    var edges = plan_group_edges(region)
+    if edges:
+        return (
+            String("group_edges:v1:")
+            + general_sort_key(region, edges.value().sort)
+            + (":tail:" if edges.value().tail else ":head:")
+            + String(edges.value().count)
+        )
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_key(semijoin.value())
@@ -327,6 +354,8 @@ def region_key(region: LazyFrame) raises -> String:
     var peak = plan_peak(region)
     if peak:
         return peak_key(peak.value())
+    if plan_row_pair(region):
+        return String("rolling_int32_pair_exact:v1")
     var rolling = plan_row_rolling(region)
     if rolling:
         return row_rolling_key(rolling.value())
@@ -399,6 +428,16 @@ def region_key(region: LazyFrame) raises -> String:
         return key^
     var position = plan_list_position(region)
     if position:
+        if position.value().membership:
+            return (
+                String("list_int32_membership:v1:")
+                + String(position.value().membership)
+                + (":null" if position.value().target_null else ":value")
+            )
+        if position.value().reduction:
+            return String("list_int32_reduction:v1:") + String(
+                position.value().reduction
+            )
         if position.value().truth:
             return String("list_truth:v1:") + (
                 "all" if position.value().all else "any"
@@ -556,12 +595,13 @@ def _derive_layout_keys(
     region: LazyFrame, require_calibration: Bool
 ) raises -> Tuple[String, String]:
     if (
-        supports_horizontal(region)
+        supports_features(region)
+        or supports_horizontal(region)
         or plan_array_metrics(region)
         or plan_list_position(region)
     ):
         return (String(), String())
-    if plan_row_filter(region):
+    if plan_row_filter(region, allow_page=True):
         return row_filter_layout_keys(region)
     if plan_text_length(region):
         return (String(), String())
@@ -572,7 +612,11 @@ def _derive_layout_keys(
     var topk = plan_topk(region)
     if topk:
         return topk_layout_keys(region, topk.value())
-    if plan_date_part(region):
+    if (
+        plan_date_part(region)
+        or plan_time_bucket(region)
+        or plan_replace_map(region)
+    ):
         return (String(), String())
     var general_sort = plan_general_sort(region)
     if general_sort:
@@ -580,7 +624,7 @@ def _derive_layout_keys(
     var quantile = plan_quantile(region)
     if quantile:
         return shape_keys(region, quantile_key(quantile.value()))
-    if plan_rank_ordinal(region):
+    if plan_rank_ordinal(region) or plan_group_edges(region):
         return (String(), String())
     var semijoin = plan_semijoin(region)
     if semijoin:
@@ -592,7 +636,7 @@ def _derive_layout_keys(
         return equijoin_layout_keys(
             region, equijoin.value(), require_calibration=require_calibration
         )
-    if plan_row_shift(region) or plan_peak(region):
+    if plan_row_shift(region) or plan_peak(region) or plan_row_pair(region):
         return (String(), String())
     var rolling = plan_row_rolling(region)
     if rolling:
@@ -1046,7 +1090,7 @@ def _impl_execute_timed(
     comptime if not METAL_TARGET:
         raise Error("Metal hand-off requires an Apple Metal compilation target")
     else:
-        if plan_row_filter(region):
+        if plan_row_filter(region, allow_page=True):
             return execute_row_filter(region, zero_copy)
         if plan_text_length(region):
             return execute_text_length(region)
@@ -1057,6 +1101,10 @@ def _impl_execute_timed(
             return execute_topk(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
+        if plan_time_bucket(region):
+            return execute_time_bucket(region, zero_copy)
+        if plan_replace_map(region):
+            return execute_replace_map(region, zero_copy)
         if plan_general_sort(region):
             return execute_general_sort(region, zero_copy)
         var quantile = plan_quantile(region)
@@ -1064,11 +1112,16 @@ def _impl_execute_timed(
             return execute_quantile(region, quantile.value(), zero_copy)
         if plan_rank_ordinal(region):
             return execute_rank_ordinal(region, zero_copy)
+        var edges = plan_group_edges(region)
+        if edges:
+            return execute_group_edges(region, edges.value(), zero_copy)
         if plan_semijoin(region):
             return execute_semijoin(region, zero_copy)
         var projection = plan_projection(region)
         if projection:
             return execute_projection(region, projection.value(), zero_copy)
+        if supports_features(region):
+            return execute_features(region, zero_copy)
         if plan_equijoin(region):
             return execute_equijoin(region, zero_copy)
         var paired = plan_pair_select(region)
@@ -1114,6 +1167,8 @@ def _impl_execute_timed(
             return execute_row_shift(region, zero_copy)
         if plan_peak(region):
             return execute_peak(region, zero_copy)
+        if plan_row_pair(region):
+            return execute_row_pair(region, zero_copy)
         if plan_row_rolling(region):
             return execute_row_rolling(region, zero_copy)
         if plan_rolling_extrema(region):

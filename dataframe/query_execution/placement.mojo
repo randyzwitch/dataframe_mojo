@@ -40,7 +40,12 @@ from dataframe.planning.model import (
     HANDOFF_OFF,
     JOIN,
     SCAN_FRAME,
+    ROW_INDEX,
     SELECT,
+    REVERSE,
+    SLICE,
+    TAIL,
+    GATHER_EVERY,
     SHIFT,
     SORT,
     WITH_COLUMNS,
@@ -96,11 +101,40 @@ def _handoff_kind(kind: Int) -> Bool:
         WITH_COLUMNS,
         SORT,
         JOIN,
+        REVERSE,
+        SLICE,
+        TAIL,
+        GATHER_EVERY,
         SHIFT,
         ASOF,
         UNIQUE,
         FILL_NULL_STRATEGY,
     ]
+
+
+def _whole_window_selection(self: QueryContext) -> Bool:
+    # A windowed row selection can require both its original indices and
+    # the final sort. Offer the complete linear frame plan before treating
+    # the sort as an independent producer. The provider checks expressions.
+    if self._handoff != HANDOFF_FORCED or len(self._nodes) != 6:
+        return False
+    # Collection initializes the memo before executing the root. A populated
+    # memo can represent an already evaluated stage that must not be repeated.
+    if self._prefetched and len(self._prefetched.value()[]) > 0:
+        return False
+    ref scan = self._nodes[0]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or plan_computed_slot(self, scan.source_slot())
+    ):
+        return False
+    var chain = [ROW_INDEX, WITH_COLUMNS, FILTER, SORT, SELECT]
+    for i in range(len(chain)):
+        ref stage = self._nodes[i + 1]
+        if stage.kind != chain[i] or stage.left != i or stage.right >= 0:
+            return False
+    return _context_supports(self)
 
 
 def plan_handoff_region(
@@ -121,6 +155,19 @@ def plan_handoff_region(
     var kind = self._nodes[index].kind
     if not _handoff_kind(kind):
         return None
+    if index == 5 and kind == SELECT and _whole_window_selection(self):
+        var region = self.copy()
+        region._handoff = HANDOFF_OFF
+        var source = self._execute(0, False, streaming, batch_size)
+        return _execute_handoff(
+            self,
+            index,
+            region^,
+            source.height(),
+            "handoff window selection",
+            streaming,
+            batch_size,
+        )
     if (
         kind in [SELECT, AGG]
         and not streaming
@@ -544,6 +591,8 @@ def plan_handoff_nodes(self: QueryContext) raises -> List[String]:
     """The nodes of the optimized plan the provider would run, as
     `explain` labels them: each projection or aggregation it accepts
     from its input's schema."""
+    if _whole_window_selection(self):
+        return [plan_label(self, 5)]
     var plan = plan_optimized(self)
     var labels = List[String]()
     for index in range(len(plan._nodes)):

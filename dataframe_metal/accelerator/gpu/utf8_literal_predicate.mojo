@@ -2,7 +2,17 @@
 from max.gpu import global_idx
 from std.memory import Pointer
 from .filter_sum import _valid
-from dataframe.expr import STR_IS_IN, EQ, LT, LE, GT, GE
+from dataframe.expr import (
+    STR_IS_IN,
+    STR_CONTAINS_ANY,
+    STR_FIND,
+    STR_COUNT_MATCHES,
+    EQ,
+    LT,
+    LE,
+    GT,
+    GE,
+)
 
 comptime Bytes = Pointer[UInt8, UntrackedOrigin[mut=False]]
 
@@ -20,9 +30,21 @@ def _compare(
 
 
 @always_inline
-def _member(
-    data: Bytes, start: Int, length: Int, literal: Bytes, width: Int
+def _ascii_lower(byte: UInt8) -> UInt8:
+    return byte + 32 if byte >= 65 and byte <= 90 else byte
+
+
+@always_inline
+def _matches_set(
+    data: Bytes,
+    start: Int,
+    length: Int,
+    literal: Bytes,
+    width: Int,
+    substring: Bool,
+    fold: Bool,
 ) -> Bool:
+    # Both operations receive the same bounded length-prefixed payload.
     var at = 0
     while at < width:
         var n = 0
@@ -38,7 +60,27 @@ def _member(
                 return False
         if n > width - at:
             return False
-        if n == length and _compare(data, start, length, literal, at, n) == 0:
+        if substring and n <= length:
+            if n == 0:
+                return True
+            for pos in range(length - n + 1):
+                var matched = True
+                for i in range(n):
+                    var x = data[unsafe_offset=start + pos + i]
+                    var y = literal[unsafe_offset=at + i]
+                    if fold:
+                        x = _ascii_lower(x)
+                        y = _ascii_lower(y)
+                    if x != y:
+                        matched = False
+                        break
+                if matched:
+                    return True
+        elif (
+            not substring
+            and n == length
+            and _compare(data, start, length, literal, at, n) == 0
+        ):
             return True
         at += n
     return False
@@ -59,7 +101,8 @@ def utf8_literal_flags(
     if row >= Int(rows):
         return
     output[unsafe_offset=row] = 0
-    # Bits 0..1 encode the substring mode, 2 inversion, 3 a bitmap,
+    # Bits 0..1 encode substring mode (bit 0 folds ASCII for contains_any),
+    # 2 inversion, 3 a bitmap,
     # 4..6 the bitmap offset, 7 null-safe equality, 8+ a comparison op.
     if options & 8 and not _valid(valid, (options >> 4) & 7, row):
         if options & 128:
@@ -76,8 +119,43 @@ def utf8_literal_flags(
     var mode = options & 3
     var matched = width == 0
     var comparison = Int(options >> 8)
-    if comparison == STR_IS_IN:
-        matched = _member(data, start, end - start, literal, width)
+    if comparison == STR_FIND or comparison == STR_COUNT_MATCHES:
+        if width == 0:
+            # UTF-8 continuation bytes never start a code point. Include
+            # the boundary following the final scalar, even for empty rows.
+            var boundaries = UInt32(0)
+            if comparison == STR_COUNT_MATCHES:
+                boundaries = 1
+                for i in range(start, end):
+                    if (data[unsafe_offset=i] & 0xC0) != 0x80:
+                        boundaries += 1
+            output[unsafe_offset=row] = boundaries
+            return
+        var count = UInt32(0)
+        var pos = start
+        while pos <= end - width:
+            if _compare(data, pos, width, literal, 0, width) == 0:
+                if comparison == STR_FIND:
+                    output[unsafe_offset=row] = UInt32(pos - start)
+                    return
+                count += 1
+                pos += width
+            else:
+                pos += 1
+        output[unsafe_offset=row] = (
+            UInt32.max if comparison == STR_FIND else count
+        )
+        return
+    if comparison == STR_IS_IN or comparison == STR_CONTAINS_ANY:
+        matched = _matches_set(
+            data,
+            start,
+            end - start,
+            literal,
+            width,
+            comparison == STR_CONTAINS_ANY,
+            Bool(mode & 1),
+        )
     elif comparison != 0:
         var order = _compare(data, start, end - start, literal, 0, width)
         matched = (

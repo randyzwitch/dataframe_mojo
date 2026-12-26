@@ -2,6 +2,7 @@
 from std.time import perf_counter_ns
 from dataframe import (
     BoolColumn,
+    Column,
     DataFrame,
     DataType,
     LazyFrame,
@@ -25,6 +26,9 @@ from dataframe.expr import (
     EQ_MISSING,
     NE_MISSING,
     STR_IS_IN,
+    STR_CONTAINS_ANY,
+    STR_FIND,
+    STR_COUNT_MATCHES,
     STR_CONTAINS,
     STR_STARTS_WITH,
     STR_ENDS_WITH,
@@ -86,7 +90,8 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         return None
     var mode: Int
     var missing = False
-    var literal = op.text.copy()
+    # Inspect packed bytes in place before allocating the bounded needle.
+    ref literal = expr[1 if at == 2 else at].text
     var binary = False
     if at == 2:
         if (
@@ -95,7 +100,6 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             or op.op not in [EQ, NE, LT, LE, GT, GE, EQ_MISSING, NE_MISSING]
         ):
             return None
-        literal = expr[1].text.copy()
         missing = op.op == EQ_MISSING or op.op == NE_MISSING
         invert = invert != (op.op == NE or op.op == NE_MISSING)
         mode = (op.op if op.op in [LT, LE, GT, GE] else EQ) << 8
@@ -106,6 +110,16 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             == BIN_STARTS_WITH else 1 if op.op
             == BIN_ENDS_WITH else 2
         )
+    elif at == 1 and op.op in [STR_FIND, STR_COUNT_MATCHES]:
+        if not project or invert or op.integer != 1:
+            return None
+        mode = op.op << 8
+    elif at == 1 and op.op == STR_CONTAINS_ANY:
+        # An empty set is a binding error. A set containing "" is encoded
+        # as "0:" and matches every present row, including an empty row.
+        if literal.byte_length() == 0 or (op.integer != 0 and op.integer != 1):
+            return None
+        mode = (STR_CONTAINS_ANY << 8) | Int(op.integer)
     elif at == 1 and op.op == STR_IS_IN:
         # The CPU stores membership literals as repeated byte lengths
         # and payloads. Bound the complete encoded set, including prefixes.
@@ -143,6 +157,23 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             or text._bytes.repeats()
         ):
             return None
+        if op.op in [STR_FIND, STR_COUNT_MATCHES] and len(part):
+            # A nonempty match starts strictly before the end of the row,
+            # reserving UInt32.max for a miss. Empty counts need one extra
+            # boundary. Only inspect individual widths for very large spans.
+            var limit = Int(UInt32.max)
+            if op.op == STR_COUNT_MATCHES and len(literal.as_bytes()) == 0:
+                limit -= 1
+            var offsets = text.unsafe_offsets().unsafe_offset(
+                text.validity_offset()
+            )
+            if offsets[unsafe_offset=len(part)] - offsets[] > Int64(limit):
+                for i in range(len(part)):
+                    var width = (
+                        offsets[unsafe_offset=i + 1] - offsets[unsafe_offset=i]
+                    )
+                    if width > Int64(limit):
+                        return None
     var sources = List[String]()
     var outputs = List[String]()
     if project:
@@ -182,6 +213,17 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
 
 
 def literal_key(plan: LiteralFilter) -> String:
+    var op = Int(plan.options >> 8)
+    if op in [STR_CONTAINS_ANY, STR_FIND, STR_COUNT_MATCHES]:
+        return (
+            (
+                String("utf8_contains_any:v1:") if op
+                == STR_CONTAINS_ANY else String("utf8_occurrences:v1:")
+            )
+            + String(plan.options)
+            + ":width="
+            + String(len(plan.literal))
+        )
     if plan.binary:
         return (
             (
@@ -275,8 +317,7 @@ def _select(
             )
             scope.record_launches(1)
             if plan.project:
-                # Keep null rows in place. The original bitmap is applied
-                # when packing the observed flags into a Boolean column.
+                # Direct projections preserve row positions for validity.
                 ids = List[UInt32](length=rows, fill=0)
                 scope.enqueue_download(ctx, flags, ids.unsafe_ptr())
                 scope.synchronize()
@@ -304,6 +345,9 @@ def execute_utf8_filter(
         observation=region._plan._device_observation,
     )
     var tickets = List[UInt32]()
+    var operation = Int(plan.options >> 8)
+    var occurrences = operation in [STR_FIND, STR_COUNT_MATCHES]
+    var numbers = List[UInt32]()
     var values = List[Bool]()
     var validity = List[Bool]()
     var source = frame.column(plan.column)
@@ -337,6 +381,15 @@ def execute_utf8_filter(
             if plan.project:
                 ref text = part._data[StringColumn]
                 for i in range(window.rows):
+                    if occurrences:
+                        numbers.append(local[i])
+                        validity.append(
+                            text.is_valid(window.start + i)
+                            and (
+                                operation != STR_FIND or local[i] != UInt32.max
+                            )
+                        )
+                        continue
                     values.append(local[i] != 0)
                     validity.append(
                         Bool(plan.options & 128)
@@ -349,7 +402,13 @@ def execute_utf8_filter(
         chunk += 1
     var start = Int(perf_counter_ns())
     if plan.project:
-        var feature = Series(plan.outputs[0], BoolColumn(values, validity))
+        var feature: Series
+        if occurrences:
+            feature = Series(
+                plan.outputs[0], Column[UInt32](numbers^, validity)
+            )
+        else:
+            feature = Series(plan.outputs[0], BoolColumn(values, validity))
         times.finish_ns = Int(perf_counter_ns()) - start
         scope.mark_success()
         return (DataFrame([feature^]), times^)

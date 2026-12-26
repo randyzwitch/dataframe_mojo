@@ -1,5 +1,7 @@
-"""Length, element and Boolean projections over list and array offsets."""
+"""Length, element, Boolean and Int32 extrema projections over list and array offsets."""
 from std.time import perf_counter_ns
+from std.math import sqrt
+from std.memory import bitcast
 from dataframe import (
     BoolColumn,
     Column,
@@ -16,16 +18,35 @@ from dataframe.expr import (
     LIST_LEN,
     LIST_ANY,
     LIST_ALL,
+    LIST_MIN,
+    LIST_MAX,
+    LIST_ARG_MIN,
+    LIST_ARG_MAX,
+    LIST_SUM,
+    LIST_MEAN,
+    LIST_STD,
+    LIST_VAR,
+    LIST_HAS,
+    LIST_COUNT_MATCHES,
+    LIT_INT,
+    LIT_NULL,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
 from dataframe.storage.column import _copy_validity
 from .accelerator.gpu.target import METAL_TARGET
-from .accelerator.gpu.query_scope import Scope, shared_service
+from .accelerator.gpu.query_scope import (
+    Scope,
+    checked_add,
+    checked_mul,
+    shared_service,
+)
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .accelerator.gpu.reduction_inputs import HandoffTimings
+from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.list_positions import (
     list_positions,
     list_bool_reduce,
+    list_int32_reduction,
+    list_int32_membership,
 )
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from .accelerator.gpu.typed_storage import NativeColumnAny
@@ -40,6 +61,11 @@ struct ListPositionPlan(Copyable, Movable):
     var index: Int64
     var truth: Bool
     var all: Bool
+    var reduction: Int
+    var membership: Int
+    var target: Int64
+    var target_null: Bool
+    var ddof: Int
 
 
 def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
@@ -57,15 +83,7 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         return None
     ref expression = root.exprs[0]
     ref nodes = expression._nodes
-    if len(nodes) not in [2, 3] or nodes[0].op != COL:
-        return None
-    ref op = nodes[len(nodes) - 1]
-    if (
-        op.op not in [LIST_GET, LIST_LEN, LIST_ANY, LIST_ALL]
-        or op.left != len(nodes) - 2
-        or op.right >= 0
-        or op.extra >= 0
-    ):
+    if len(nodes) < 2 or len(nodes) > 4 or nodes[0].op != COL:
         return None
     var frame = row_scan_frame(region, 0)
     ref name = nodes[0].text
@@ -73,26 +91,104 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         return None
     var source = frame.column(name)
     var dtype = source.dtype()
-    if len(nodes) == 3:
+    var list_index = 0
+    if dtype.is_array():
+        if len(nodes) < 3:
+            return None
         ref view = nodes[1]
         if (
-            not dtype.is_array()
-            or view.op != ARR_TO_LIST
+            view.op != ARR_TO_LIST
             or view.left != 0
             or view.min_count not in [0, 1]
         ):
             return None
-        # The binder rejects an out-of-range strict array index. Never
-        # replace its diagnostic with the nullable semantics of list.get.
-        if view.min_count == 1 and (
-            view.integer != op.integer
-            or Int(view.integer) < -dtype.width()
-            or Int(view.integer) >= dtype.width()
-        ):
-            return None
+        list_index = 1
     elif not dtype.is_list():
         return None
+    ref op = nodes[len(nodes) - 1]
+    if list_index and nodes[1].min_count == 1:
+        # Strict array indices fail at binding, even if every row is null.
+        if (
+            op.op != LIST_GET
+            or nodes[1].integer != op.integer
+            or Int(op.integer) < -dtype.width()
+            or Int(op.integer) >= dtype.width()
+        ):
+            return None
+    var membership = op.op == LIST_HAS or op.op == LIST_COUNT_MATCHES
+    if membership:
+        if (
+            len(nodes) != list_index + 3
+            or op.left != list_index
+            or op.right != len(nodes) - 2
+            or op.right <= list_index
+            or op.extra >= 0
+            or dtype.inner() != DataType.INT32
+        ):
+            return None
+    elif (
+        op.op
+        not in [
+            LIST_GET,
+            LIST_LEN,
+            LIST_ANY,
+            LIST_ALL,
+            LIST_MIN,
+            LIST_MAX,
+            LIST_ARG_MIN,
+            LIST_ARG_MAX,
+            LIST_SUM,
+            LIST_MEAN,
+            LIST_STD,
+            LIST_VAR,
+        ]
+        or op.left != len(nodes) - 2
+        or op.right >= 0
+        or op.extra >= 0
+    ):
+        return None
+    elif len(nodes) != list_index + 2:
+        return None
+    var target = Int64(0)
+    var target_null = False
+    if membership:
+        ref item = nodes[op.right]
+        if item.op == LIT_NULL:
+            target_null = True
+            if len(item.dtypes) == 0 or not item.dtypes[0]:
+                return None
+            var target_dtype = item.dtypes[0].value()
+            if (
+                target_dtype != DataType.NULL
+                and target_dtype != DataType.INT32
+                and target_dtype != DataType.INT64
+            ):
+                return None
+        elif item.op == LIT_INT:
+            if (
+                item.text
+                and item.text != DataType.INT32.name()
+                and item.text != DataType.INT64.name()
+            ):
+                return None
+            target = item.integer
+        else:
+            return None
+    if op.op in [LIST_STD, LIST_VAR] and op.min_count < 0:
+        return None
     var truth = op.op == LIST_ANY or op.op == LIST_ALL
+    var reduction = (
+        op.op == LIST_MIN
+        or op.op == LIST_MAX
+        or op.op == LIST_ARG_MIN
+        or op.op == LIST_ARG_MAX
+        or op.op == LIST_SUM
+        or op.op == LIST_MEAN
+        or op.op == LIST_STD
+        or op.op == LIST_VAR
+    )
+    if reduction and dtype.inner() != DataType.INT32:
+        return None
     if truth and dtype.inner() != DataType.BOOL:
         return None
     for part in source.chunks():
@@ -103,16 +199,31 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         ref lists = part._data[ListColumn]
         if lists._offsets.repeats() or lists._bits.repeats():
             return None
-        if truth:
+        if truth or reduction or membership:
             var child = lists.child()
-            if child.dtype() != DataType.BOOL or len(child) >= Int(UInt32.max):
+            if len(child) >= Int(UInt32.max):
                 return None
-            for child_part in child.chunks():
-                if not child_part._data.isa[BoolColumn]():
+            if reduction or membership:
+                if child.dtype() != DataType.INT32:
                     return None
-                ref booleans = child_part._data[BoolColumn]
-                if booleans._data.repeats() or booleans._bits.repeats():
+                for row in range(len(lists)):
+                    if lists._end(row) - lists._start(row) > 65536:
+                        return None
+                for child_part in child.chunks():
+                    if not child_part._data.isa[Column[Int32]]():
+                        return None
+                    ref values = child_part._data[Column[Int32]]
+                    if values._data.repeats() or values._bits.repeats():
+                        return None
+            else:
+                if child.dtype() != DataType.BOOL:
                     return None
+                for child_part in child.chunks():
+                    if not child_part._data.isa[BoolColumn]():
+                        return None
+                    ref booleans = child_part._data[BoolColumn]
+                    if booleans._data.repeats() or booleans._bits.repeats():
+                        return None
     return ListPositionPlan(
         name.copy(),
         expression._name.copy(),
@@ -120,6 +231,11 @@ def plan_list_position(region: LazyFrame) raises -> Optional[ListPositionPlan]:
         op.integer,
         truth,
         op.op == LIST_ALL,
+        op.op if reduction else 0,
+        op.op if membership else 0,
+        target,
+        target_null,
+        op.min_count if op.op == LIST_STD or op.op == LIST_VAR else 0,
     )
 
 
@@ -192,6 +308,334 @@ def _position_window(
             result = child.take_or_null(picks).rename(plan.output)
         times.finish_ns += Int(perf_counter_ns()) - started
         return result^
+
+
+comptime _EXTREMA_CHILD_LIMIT = 65_536
+comptime _EXTREMA_PARENT_LIMIT = 4096
+
+
+def _int32_reduction_rows(
+    lists: ListColumn, start: Int, budget: Int, moments: Bool
+) raises -> Int:
+    var first = lists._start(start)
+    var hi = min(len(lists), start + _EXTREMA_PARENT_LIMIT)
+    var rows = 0
+    for row in range(start, hi):
+        var count = lists._end(row) - first
+        if count > _EXTREMA_CHILD_LIMIT:
+            break
+        var candidate = rows + 1
+        # Allow a staging bitmap for a fragmented child, or a nonzero
+        # first bit for a single source bitmap. Inputs under a budget use
+        # compact copies so that page-aligned mappings cannot exceed it.
+        var child_bytes = 4 * count + 2 * ((count + 7) // 8)
+        var peak = (64 if moments else 32) * candidate + 9 + child_bytes
+        if budget >= 0 and peak > budget:
+            break
+        rows = candidate
+    if rows == 0:
+        raise Error(
+            "Metal device memory budget cannot fit a list reduction row"
+        )
+    return rows
+
+
+def _int32_reduction_window(
+    scope: Scope,
+    lists: ListColumn,
+    plan: ListPositionPlan,
+    start: Int,
+    rows: Int,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var first = lists._start(start)
+    var child_count = lists._end(start + rows - 1) - first
+    var values_i32 = List[Int32](length=rows, fill=0)
+    var values_u32 = List[UInt32](length=rows, fill=0)
+    var values_i64 = List[Int64](length=rows, fill=0)
+    var values_f64 = List[Float64](length=rows, fill=0)
+    var valid = List[Bool](length=rows, fill=False)
+    if child_count == 0:
+        if plan.reduction == LIST_SUM:
+            for row in range(rows):
+                valid[row] = lists._valid(start + row)
+            return Series(plan.output.copy(), Column[Int64](values_i64^, valid))
+        if plan.reduction in [LIST_MIN, LIST_MAX]:
+            return Series(plan.output.copy(), Column[Int32](values_i32^, valid))
+        if plan.reduction in [LIST_ARG_MIN, LIST_ARG_MAX]:
+            return Series(
+                plan.output.copy(), Column[UInt32](values_u32^, valid)
+            )
+        return Series(plan.output.copy(), Column[Float64](values_f64^, valid))
+    var started = Int(perf_counter_ns())
+    var offset_bytes = checked_mul(rows + 1, 8)
+    var moments_mode = plan.reduction in [LIST_STD, LIST_VAR]
+    var output_count = 3 * rows if moments_mode else rows
+    var output_bytes = checked_mul(rows, 28 if moments_mode else 12)
+    var owned = checked_add(checked_add(offset_bytes, output_bytes), 1)
+    var staging = output_bytes
+    var reservation = _NativeReservation(
+        scope,
+        checked_add(owned, staging),
+        owned=owned,
+        staging=staging,
+    )
+    var child = lists.child().slice(first, child_count).rechunk()
+    var input = _place[DType.int32](scope, child, False)
+    var ctx = scope.context()
+    var offsets = ctx.enqueue_create_buffer[DType.int64](rows + 1)
+    var output = ctx.enqueue_create_buffer[DType.int64](output_count)
+    var result_valid = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var host = List[Int64](unsafe_uninit_length=output_count)
+    var host_valid = List[UInt32](unsafe_uninit_length=rows)
+    var child_bits = input.validity()
+    var bits = child_bits.take() if child_bits else empty.copy()
+    var largest = plan.reduction == LIST_MAX or plan.reduction == LIST_ARG_MAX
+    var argument = (
+        plan.reduction == LIST_ARG_MIN or plan.reduction == LIST_ARG_MAX
+    )
+    var sum_mode = plan.reduction == LIST_SUM
+    var mean_mode = plan.reduction == LIST_MEAN
+    try:
+        scope.enqueue_upload(
+            ctx,
+            offsets,
+            lists._offsets[]
+            .span()
+            .unsafe_ptr()
+            .unsafe_offset(lists._offset + start),
+        )
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        ctx.enqueue_function[list_int32_reduction](
+            offsets,
+            input.values(),
+            bits,
+            UInt32(rows),
+            UInt32(child_count),
+            Int64(first),
+            UInt64(input.value_offset),
+            UInt64(input.validity_bit_offset),
+            UInt32(input.has_validity()),
+            UInt32(largest),
+            UInt32(argument),
+            UInt32(sum_mode),
+            UInt32(mean_mode),
+            UInt32(moments_mode),
+            output,
+            result_valid,
+            grid_dim=(rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches()
+        scope.enqueue_download(ctx, output, host.unsafe_ptr())
+        scope.enqueue_download(ctx, result_valid, host_valid.unsafe_ptr())
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (
+            child^,
+            input^,
+            offsets^,
+            output^,
+            result_valid^,
+            empty^,
+            host^,
+            host_valid^,
+            bits^,
+            child_bits^,
+            reservation^,
+        )
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    for row in range(rows):
+        if host_valid[row] == UInt32.max:
+            raise Error("Invalid Metal list reduction offsets")
+        if plan.reduction in [LIST_MIN, LIST_MAX, LIST_ARG_MIN, LIST_ARG_MAX]:
+            if host_valid[row] > 1:
+                raise Error("Invalid Metal list reduction offsets")
+            valid[row] = host_valid[row] == 1 and lists._valid(start + row)
+            if valid[row]:
+                if plan.reduction in [LIST_MIN, LIST_MAX]:
+                    values_i32[row] = Int32(host[row])
+                else:
+                    values_u32[row] = UInt32(host[row])
+        elif plan.reduction == LIST_SUM:
+            valid[row] = lists._valid(start + row)
+            values_i64[row] = host[row]
+        elif plan.reduction == LIST_MEAN:
+            valid[row] = host_valid[row] > 0 and lists._valid(start + row)
+            if valid[row]:
+                values_f64[row] = Float64(host[row]) / Float64(host_valid[row])
+        else:
+            var count = Int128(host_valid[row])
+            valid[row] = Int(host_valid[row]) > plan.ddof and lists._valid(
+                start + row
+            )
+            if valid[row]:
+                var squares = Int128(
+                    (UInt128(host[2 * rows + row]) << 64)
+                    | UInt128(bitcast[DType.uint64](host[rows + row]))
+                )
+                var centered = count * squares - Int128(host[row]) * Int128(
+                    host[row]
+                )
+                var denominator = count * (count - Int128(plan.ddof))
+                var variance = Float64(centered) / Float64(denominator)
+                values_f64[row] = (
+                    sqrt(variance) if plan.reduction == LIST_STD else variance
+                )
+    var result: Series
+    if plan.reduction in [LIST_MIN, LIST_MAX]:
+        result = Series(plan.output.copy(), Column[Int32](values_i32^, valid))
+    elif plan.reduction in [LIST_ARG_MIN, LIST_ARG_MAX]:
+        result = Series(plan.output.copy(), Column[UInt32](values_u32^, valid))
+    elif plan.reduction == LIST_SUM:
+        result = Series(plan.output.copy(), Column[Int64](values_i64^, valid))
+    else:
+        result = Series(plan.output.copy(), Column[Float64](values_f64^, valid))
+    _ = (
+        child^,
+        input^,
+        offsets^,
+        output^,
+        result_valid^,
+        empty^,
+        host^,
+        host_valid^,
+        bits^,
+        child_bits^,
+        reservation^,
+    )
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result^
+
+
+def _int32_membership_window(
+    scope: Scope,
+    lists: ListColumn,
+    plan: ListPositionPlan,
+    start: Int,
+    rows: Int,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var first = lists._start(start)
+    var child_count = lists._end(start + rows - 1) - first
+    var output_values = List[UInt32](length=rows, fill=0)
+    var valid = List[Bool](length=rows, fill=False)
+    if child_count == 0:
+        for row in range(rows):
+            valid[row] = lists._valid(start + row)
+        if plan.membership == LIST_HAS:
+            var found = List[Bool](length=rows, fill=False)
+            return Series(plan.output.copy(), Column[Bool](found^, valid))
+        return Series(plan.output.copy(), Column[UInt32](output_values^, valid))
+    var started = Int(perf_counter_ns())
+    var offset_bytes = checked_mul(rows + 1, 8)
+    var output_bytes = checked_mul(rows, 4)
+    var owned = checked_add(checked_add(offset_bytes, output_bytes), 1)
+    var staging = output_bytes
+    var reservation = _NativeReservation(
+        scope,
+        checked_add(owned, staging),
+        owned=owned,
+        staging=staging,
+    )
+    var child = lists.child().slice(first, child_count).rechunk()
+    var input = _place[DType.int32](scope, child, False)
+    var ctx = scope.context()
+    var offsets = ctx.enqueue_create_buffer[DType.int64](rows + 1)
+    var output = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var host = List[UInt32](unsafe_uninit_length=rows)
+    var child_bits = input.validity()
+    var bits = child_bits.take() if child_bits else empty.copy()
+    try:
+        scope.enqueue_upload(
+            ctx,
+            offsets,
+            lists._offsets[]
+            .span()
+            .unsafe_ptr()
+            .unsafe_offset(lists._offset + start),
+        )
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        ctx.enqueue_function[list_int32_membership](
+            offsets,
+            input.values(),
+            bits,
+            UInt32(rows),
+            UInt32(child_count),
+            Int64(first),
+            UInt64(input.value_offset),
+            UInt64(input.validity_bit_offset),
+            UInt32(input.has_validity()),
+            plan.target,
+            UInt32(plan.target_null),
+            UInt32(plan.membership == LIST_COUNT_MATCHES),
+            output,
+            grid_dim=(rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches()
+        scope.enqueue_download(ctx, output, host.unsafe_ptr())
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (
+            child^,
+            input^,
+            offsets^,
+            output^,
+            empty^,
+            host^,
+            bits^,
+            child_bits^,
+            reservation^,
+        )
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    var result: Series
+    if plan.membership == LIST_HAS:
+        var found = List[Bool](length=rows, fill=False)
+        for row in range(rows):
+            if host[row] == UInt32.max:
+                raise Error("Invalid Metal list membership offsets")
+            valid[row] = lists._valid(start + row)
+            found[row] = host[row] != 0
+        result = Series(plan.output.copy(), Column[Bool](found^, valid))
+    else:
+        for row in range(rows):
+            if host[row] == UInt32.max:
+                raise Error("Invalid Metal list membership offsets")
+            valid[row] = lists._valid(start + row)
+            output_values[row] = host[row]
+        result = Series(
+            plan.output.copy(), Column[UInt32](output_values^, valid)
+        )
+    _ = (
+        child^,
+        input^,
+        offsets^,
+        output^,
+        empty^,
+        host^,
+        bits^,
+        child_bits^,
+        reservation^,
+    )
+    times.finish_ns += Int(perf_counter_ns()) - started
+    return result^
 
 
 def _truth_rows(lists: ListColumn, start: Int, budget: Int) raises -> Int:
@@ -308,7 +752,18 @@ def execute_list_position(
                 ),
                 times^,
             )
-        var dtype = DataType.INT64 if plan.lengths else source.dtype().inner()
+        var dtype = (
+            DataType.BOOL if plan.membership
+            == LIST_HAS else DataType.UINT32 if plan.membership
+            == LIST_COUNT_MATCHES else DataType.INT64 if plan.lengths else DataType.INT32 if plan.reduction
+            in [LIST_MIN, LIST_MAX] else DataType.UINT32 if plan.reduction
+            in [
+                LIST_ARG_MIN,
+                LIST_ARG_MAX,
+            ] else DataType.INT64 if plan.reduction
+            == LIST_SUM else DataType.FLOAT64 if plan.reduction
+            in [LIST_MEAN, LIST_STD, LIST_VAR] else source.dtype().inner()
+        )
         return (DataFrame([Series.full_null(plan.output, dtype, 0)]), times^)
     var scope = Scope(
         budget=region._plan.device_memory_limit(),
@@ -319,7 +774,16 @@ def execute_list_position(
     # row. Cap the temporary buffers even with an unlimited device budget.
     var rows = 65536
     var budget = region._plan.device_memory_limit()
-    if plan.truth and budget >= 0:
+    var moments = plan.reduction in [LIST_STD, LIST_VAR]
+    if (plan.reduction or plan.membership) and budget >= 0:
+        # Check every bounded child scan before submitting any work.
+        for part in source.chunks():
+            var cursor = 0
+            while cursor < len(part):
+                cursor += _int32_reduction_rows(
+                    part._data[ListColumn], cursor, budget, moments
+                )
+    elif plan.truth and budget >= 0:
         # Reject even a late oversized list before submitting any work.
         for part in source.chunks():
             var cursor = 0
@@ -336,7 +800,35 @@ def execute_list_position(
         var start = 0
         while start < len(part):
             var window = min(rows, len(part) - start)
-            if plan.truth:
+            if plan.membership:
+                window = _int32_reduction_rows(
+                    part._data[ListColumn], start, budget, moments
+                )
+                parts.append(
+                    _int32_membership_window(
+                        scope,
+                        part._data[ListColumn],
+                        plan,
+                        start,
+                        window,
+                        times,
+                    )
+                )
+            elif plan.reduction:
+                window = _int32_reduction_rows(
+                    part._data[ListColumn], start, budget, moments
+                )
+                parts.append(
+                    _int32_reduction_window(
+                        scope,
+                        part._data[ListColumn],
+                        plan,
+                        start,
+                        window,
+                        times,
+                    )
+                )
+            elif plan.truth:
                 window = _truth_rows(part._data[ListColumn], start, budget)
                 parts.append(
                     _truth_window(

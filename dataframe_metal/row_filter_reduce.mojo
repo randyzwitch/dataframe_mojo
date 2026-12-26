@@ -250,7 +250,7 @@ def execute_row_filter(
     comptime if not METAL_TARGET:
         raise Error("Metal row selection requires an Apple compilation target")
     else:
-        var offered = plan_row_filter(region)
+        var offered = plan_row_filter(region, allow_page=True)
         if not offered:
             raise Error(
                 "Metal unsupported [handoff]: row filter was not accepted"
@@ -282,13 +282,24 @@ def execute_row_filter(
         var dummy = _NativeReservation(scope, 1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var tickets = List[UInt32]()
-        var base = 0
+        var processed = 0
+        var matched = 0
+        var backward = plan.page and plan.page.value().backward
         var size = frame.height()
+        if plan.page:
+            # Limit temporary flags, tickets and readback for a small preview.
+            # Unbounded filters retain the original one-shot fast path.
+            size = min(size, 65536)
+            if plan.page.value().stop <= 1024:
+                size = min(size, 4096)
         var mapped = zero_copy
         var predicate_frame = plan.predicate_frame(frame)
         timings.upload_ns = Int(perf_counter_ns()) - started
-        while base < frame.height():
-            size = min(size, frame.height() - base)
+        while processed < frame.height():
+            size = min(size, frame.height() - processed)
+            var base = (
+                frame.height() - processed - size if backward else processed
+            )
             # Keep the normal one-shot path, including the packed-mask choice.
             # Retry only a checked budget refusal. Forced mask modes are used
             # to measure a single allocation and must not change shape.
@@ -307,12 +318,28 @@ def execute_row_filter(
                     size = size // 2
                 continue
             var local = attempt.take()
-            if not base:
+            if plan.page:
+                ref page = plan.page.value()
+                for i in range(len(local)):
+                    if matched >= page.stop:
+                        break
+                    if (
+                        matched >= page.skip
+                        and (matched - page.skip) % page.stride == 0
+                    ):
+                        var at = len(local) - 1 - i if backward else i
+                        tickets.append(UInt32(base) + local[at])
+                    matched += 1
+                if matched >= page.stop:
+                    break
+            elif not base:
                 tickets = local^
             else:
                 for ticket in local:
                     tickets.append(UInt32(base) + ticket)
-            base += size
+            processed += size
+        if backward:
+            tickets.reverse()
         _ = (empty^, dummy^)
         started = Int(perf_counter_ns())
         var result = gather_row_tickets(projected, tickets, True)
