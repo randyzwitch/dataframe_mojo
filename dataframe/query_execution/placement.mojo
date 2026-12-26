@@ -108,6 +108,7 @@ def _handoff_kind(kind: Int) -> Bool:
         SHIFT,
         ASOF,
         UNIQUE,
+        ROW_INDEX,
         FILL_NULL_STRATEGY,
     ]
 
