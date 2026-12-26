@@ -13,6 +13,7 @@ from max.gpu.host import DeviceBuffer
 from max.gpu.globals import WARP_SIZE
 from std.memory import ArcPointer
 from .resident_text import ResidentText
+from .resident_counts import direct_count, separate_counts, resident_counts
 from .accelerator.gpu.erased_input import resident_view, NumericView
 from .accelerator.gpu.packed_bool_input import upload_resident_bitmap
 from .row_selection import compact_row_flags
@@ -618,12 +619,15 @@ struct ResidentFrame(Movable):
     ) raises -> DataFrame:
         """Compute one row of ordinary summaries and grouped pairs of measures."""
         var filtered = Bool(self._filters) or Bool(predicate)
-        if filtered and (self._text or not self._rows):
+        var counts = separate_counts(self._schema, expressions, filtered)
+        if filtered and (self._text or not self._rows or counts):
             var predicates = self._filters.copy()
             if predicate:
                 predicates.append(predicate.value().copy())
             var plan = resident_predicate(self._schema, predicates)
-            if plan and plan.value().text:
+            if not plan and counts:
+                raise Error("Unsupported resident count filter")
+            if plan and (counts or plan.value().text):
                 if not self._rows:
                     return self._summaries(
                         resident_region(self._schema), expressions, True, None
@@ -667,6 +671,46 @@ struct ResidentFrame(Movable):
         return result^
 
     def _summaries(
+        self,
+        var region: LazyFrame,
+        expressions: List[Expr],
+        filtered: Bool,
+        selection: Optional[DeviceBuffer[DType.uint32]],
+    ) raises -> DataFrame:
+        if separate_counts(self._schema, expressions, filtered):
+            var names = List[String]()
+            var ordinary = List[Expr]()
+            for expr in expressions:
+                if expr._name in names:
+                    raise Error("Duplicate resident output name")
+                names.append(expr._name.copy())
+                if not direct_count(expr):
+                    ordinary.append(expr.copy())
+            var outputs = Dict[String, Series]()
+            if ordinary:
+                var result = self._numeric_summaries(
+                    region^, ordinary, filtered, selection
+                )
+                for field in result._columns:
+                    outputs[field.name()] = field.copy()
+            resident_counts(
+                self._scope,
+                self._rows,
+                self._columns,
+                self._text,
+                expressions,
+                selection,
+                outputs,
+            )
+            var columns = List[Series]()
+            for name in names:
+                columns.append(outputs[name].copy())
+            return DataFrame(columns^)
+        return self._numeric_summaries(
+            region^, expressions, filtered, selection
+        )
+
+    def _numeric_summaries(
         self,
         var region: LazyFrame,
         expressions: List[Expr],

@@ -114,8 +114,8 @@ offsets and gathers the matching bytes. It reads back four bytes per output
 offset and the requested payload, with at most 1 MiB of payload in flight
 per transfer. Contiguous pages can copy the byte range directly. The
 compact offsets and staging buffers must fit the remaining snapshot
-budget. The final host dataframe has its own storage. Text fields cannot
-serve as numeric ranking keys or summary operands.
+budget. The final host dataframe has its own storage. Text fields support direct counts. They cannot
+serve as numeric ranking keys or arithmetic operands.
 
 ### Filtering resident text
 
@@ -166,15 +166,34 @@ because the snapshot has no host execution fallback.
 
 A filtered collection can compare a temporal column with a literal
 of exactly the same type, including unit and time zone. Float64 payloads
-retain their original bits. Summaries and Top-K keys still use Int32, Int64
-or Float32. Project just the columns you need before constructing it. Pass one expression or
+retain their original bits. Arithmetic summaries and Top-K keys still use Int32, Int64
+or Float32. Direct row and validity counts work across snapshot types. Project just the columns you need before constructing it. Pass one expression or
 a list to `select` for a one-row result. Give each output a distinct name.
 A single scan can summarize up to four distinct numeric values using
 `sum`, `count`, `mean`, `min`, `max`, `var` and `std`. Use `count` for valid
-values and `null_count` for missing ones. A filtered `null_count` needs a
-field for the matching row count within the same four-field limit. Variance and standard deviation
+values and `null_count` for missing ones. A fused filtered `null_count` uses one
+field for the matching row count. Wider direct counts use separate scans. Variance and standard deviation
 default to a sample estimate and accept `ddof=0` for a population estimate.
 An empty or insufficient sample yields a null estimate.
+
+### Counting rows and missing values
+
+Use `col("label").len()` for all selected rows, `count()` for valid
+values and `null_count()` for missing ones. Each returns Int64.
+Direct counts apply to every stored column type, including String, Binary,
+Boolean, categorical, enum, temporal and decimal columns. They can be
+combined with numeric summaries. The four-field limit applies to numeric
+value scans. Wider direct count lists use separate validity reductions.
+
+An unfiltered length is available from the snapshot metadata. For a
+[validity scan](../../dataframe_metal/accelerator/gpu/resident_counts.mojo),
+the GPU reads the validity bitmap or the high bits of text offsets.
+It counts both selected and valid rows, so multiple aliases and a
+missing count for the same column share one scan. With no bitmap,
+a fixed-width column has as many valid values as selected rows.
+A scan returns eight bytes per block for at most 1,024 blocks. Device
+and staging buffers are charged together and released between columns.
+Neither the string bytes nor the numeric values need to be read back.
 
 ### Sharing a selection across summaries
 
