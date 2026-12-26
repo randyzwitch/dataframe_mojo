@@ -35,7 +35,7 @@ from dataframe.storage.buffer import _Buffer
 from dataframe.storage.column import SCALAR_DTYPES
 from dataframe.storage.nested import ListColumn, StructColumn
 from .accelerator.gpu.filter_sum import BLOCK_SIZE
-from .accelerator.gpu.query_scope import Scope, shared_service
+from .accelerator.gpu.query_scope import Scope, shared_service, checked_add
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
@@ -55,8 +55,9 @@ from .utf8_literal_predicate import (
     plan_utf8_filter,
     literal_key,
     _enqueue_flags,
+    _TextFlags,
+    _flag_layout,
 )
-from .text_windows import TextWindow, text_windows, TEXT_SUMMARY_WINDOW
 
 
 def _numeric_filter(
@@ -89,16 +90,16 @@ struct ValiditySummary(Copyable, Movable):
     var code: List[UInt32]
     var measures: List[UInt32]
     var outputs: List[_Output]
-    var text: Optional[LiteralFilter]
-    var numeric: Optional[RowFilterPlan]
+    var text: List[LiteralFilter]
+    var numeric: List[RowFilterPlan]
 
     def __init__(out self):
         self.inputs = List[String]()
         self.code = List[UInt32]()
         self.measures = List[UInt32]()
         self.outputs = List[_Output]()
-        self.text = None
-        self.numeric = None
+        self.text = List[LiteralFilter]()
+        self.numeric = List[RowFilterPlan]()
 
     def slot(mut self, name: String) -> Int:
         for i in range(len(self.inputs)):
@@ -158,8 +159,9 @@ struct ValiditySummary(Copyable, Movable):
                 if (node.op == IS_NULL) != inverted:
                     self.code.append(UInt32(INVERT))
             else:
-                if self.text or self.numeric:
+                if len(self.text) + len(self.numeric) >= MAX_INPUTS:
                     return False
+                var literal = Optional[LiteralFilter]()
                 var term = subtree(expr, at)
                 if inverted:
                     term = ~term
@@ -169,26 +171,45 @@ struct ValiditySummary(Copyable, Movable):
                         DataType.STRING,
                         DataType.BINARY,
                     ]:
-                        self.text = plan_utf8_filter(
+                        literal = plan_utf8_filter(
                             frame.lazy().filter(term).select(col(name))
                         )
-                if self.text:
-                    self.code.append(UInt32(MATCH_FLAGS))
-                else:
-                    self.numeric = _numeric_filter(frame, [term^])
-                    if not self.numeric:
+                # Alternate text and packed numeric slot numbers. Slot
+                # zero retains the original single-predicate opcodes.
+                if literal:
+                    ref spec = literal.value()
+                    if (
+                        spec.project
+                        or spec.all_matches()
+                        or spec.result_words() != 1
+                    ):
                         return False
-                    self.code.append(UInt32(PACKED_FLAGS))
+                    self.code.append(UInt32(MATCH_FLAGS + 2 * len(self.text)))
+                    self.text.append(literal.take())
+                else:
+                    var numeric = _numeric_filter(frame, [term^])
+                    if not numeric:
+                        return False
+                    self.code.append(
+                        UInt32(PACKED_FLAGS + 2 * len(self.numeric))
+                    )
+                    self.numeric.append(numeric.take())
             depth += 1
         return depth == prior + 1
 
     def key(self, frame: DataFrame) raises -> String:
         var value = String("validity_summary:v1")
-        if self.text:
-            value = String("text_validity:v1:") + literal_key(self.text.value())
-        if self.numeric:
+        if len(self.text) + len(self.numeric) > 1:
+            value = String("mixed_validity:v1")
+            for literal in self.text:
+                value += ":text:" + literal_key(literal)
+            for pred in self.numeric:
+                value += ":numeric:" + row_filter_key(pred)
+        elif self.text:
+            value = String("text_validity:v1:") + literal_key(self.text[0])
+        elif self.numeric:
             value = String("predicate_validity:v1:") + row_filter_key(
-                self.numeric.value()
+                self.numeric[0]
             )
         for name in self.inputs:
             value += ":" + frame.column(name).dtype().name()
@@ -230,19 +251,23 @@ def plan_validity_summary(
         if node.kind != FILTER or node.left != i - 1 or len(node.exprs) != 1:
             return None
         predicates.append(node.exprs[0].copy())
+    var complete = True
     for i in range(len(predicates)):
         if not plan.condition(predicates[i], names, frame):
-            # A compound numeric expression can have several leaves.
-            # Bind it as a single selection instead of using a partial
-            # program left over from the mixed validity matcher.
-            plan = ValiditySummary()
-            plan.numeric = _numeric_filter(frame, predicates)
-            if not plan.numeric:
-                return None
-            plan.code.append(UInt32(PACKED_FLAGS))
+            complete = False
             break
         if i:
             plan.code.append(UInt32(INTERSECTION))
+    # Prefer a single native mask whenever the whole predicate fits,
+    # including compounds recognized only by the row filter planner.
+    if not complete or (not plan.text and len(plan.numeric) > 1):
+        var whole = _numeric_filter(frame, predicates)
+        if whole:
+            plan = ValiditySummary()
+            plan.numeric.append(whole.take())
+            plan.code.append(UInt32(PACKED_FLAGS))
+        elif not complete:
+            return None
     if plan.numeric and WARP_SIZE != 32:
         return None
     if len(plan.code) > 64:
@@ -356,7 +381,9 @@ def _run_window(
     flags: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises:
     var begin = Int(perf_counter_ns())
-    var expected = (rows + 31) // 32 if plan.numeric else rows
+    var expected = rows * len(plan.text) + ((rows + 31) // 32) * len(
+        plan.numeric
+    )
     if Bool(flags) != (Bool(plan.text) or Bool(plan.numeric)) or (
         flags and len(flags.value()) != expected
     ):
@@ -398,6 +425,7 @@ def _run_window(
             flags.value() if flags else packed,
             UInt32(rows),
             UInt32(words),
+            UInt32(len(plan.text)),
             UInt32(len(plan.code)),
             UInt32(fields),
             result,
@@ -423,153 +451,185 @@ def _run_window(
     times.finish_ns += Int(perf_counter_ns()) - begin
 
 
-def _numeric_counts(
+def _window_bytes(
+    plan: ValiditySummary,
+    parts: List[Tuple[Series, Int]],
+    rows: Int,
+    descriptors: Int,
+    columns: Int,
+) raises -> Int:
+    var width = (rows + 31) // 32
+    # The dummy buffer, both copies of each native descriptor, and up
+    # to eight value bytes and two validity bytes per native input row.
+    var size = 1 + 2 * descriptors + 10 * rows * columns
+    size += 4 * width * len(plan.numeric) + _size(plan, width)
+    for i in range(len(parts)):
+        # Includes the text slot inside the shared selection buffer.
+        var layout = _flag_layout(
+            parts[i][0]._data[StringColumn], plan.text[i], parts[i][1], rows
+        )
+        size = checked_add(size, layout[4])
+    return size
+
+
+def _selected_window(
     scope: Scope,
     frame: DataFrame,
     plan: ValiditySummary,
+    parts: List[Tuple[Series, Int]],
+    inputs: List[DataFrame],
+    start: Int,
+    rows: Int,
+    descriptors: Int,
     mut totals: List[Int],
     mut times: HandoffTimings,
 ) raises:
-    ref spec = plan.numeric.value()
-    var input = spec.predicate_frame(frame).select(spec.inputs)
-    # Copied input windows pack chunks into one segment. Allow up to
-    # eight bytes of values and two for device and host validity per
-    # row per input. Reserve both copies of the predicate descriptor.
-    var descriptor = 8 * (2 + predicate_words(spec.predicate))
-    var fixed = 1 + 2 * descriptor
-    var live, _, budget = scope.info()
-    var window = min(1048576, frame.height())
-    if budget >= 0:
-        while window > 1:
-            var width = (window + 31) // 32
-            var need = (
-                fixed
-                + 10 * window * len(spec.inputs)
-                + 4 * width
-                + _size(plan, width)
-            )
-            if need <= budget - live:
-                break
-            window = (window + 1) // 2
-        var width = (window + 31) // 32
-        _ = scope.check(
-            fixed
-            + 10 * window * len(spec.inputs)
-            + 4 * width
-            + _size(plan, width)
-        )
-    var start_time = Int(perf_counter_ns())
+    var width = (rows + 31) // 32
+    var text_words = rows * len(parts)
+    var words = text_words + width * len(plan.numeric)
+    var owned = 1 + 4 * words
     var hold = _NativeReservation(
-        scope, 1 + descriptor, owned=1, staging=descriptor
+        scope, owned + descriptors, owned=owned, staging=descriptors
     )
     var ctx = scope.context()
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
-    times.context_ns = Int(perf_counter_ns()) - start_time
-    for start in range(0, frame.height(), window):
-        var rows = min(window, frame.height() - start)
-        var begin = Int(perf_counter_ns())
-        var source = input.slice(start, rows)
-        var owners = List[NativeColumnAny]()
-        var views = List[NumericView]()
-        var mask = Optional[FilterMask]()
-        try:
+    var flags = ctx.enqueue_create_buffer[DType.uint32](words)
+    var texts = List[_TextFlags]()
+    var owners = List[NativeColumnAny]()
+    var masks = List[FilterMask]()
+    try:
+        for i in range(len(parts)):
+            texts.append(
+                _enqueue_flags(
+                    scope,
+                    parts[i][0]._data[StringColumn],
+                    plan.text[i],
+                    times,
+                    parts[i][1],
+                    rows,
+                    reuse=Optional(
+                        flags.create_sub_buffer[DType.uint32](i * rows, rows)
+                    ),
+                )
+            )
+        for i in range(len(inputs)):
+            var begin = Int(perf_counter_ns())
+            ref spec = plan.numeric[i]
+            var source = inputs[i].slice(start, rows)
+            var views = List[NumericView]()
             for name in spec.inputs:
-                var parts = numeric_views(
+                var pieces = numeric_views(
                     source, name, scope, False, empty, owners
                 )
-                if len(parts) != 1 or parts[0].rows != rows:
+                if len(pieces) != 1 or pieces[0].rows != rows:
                     raise Error("Invalid predicate count window")
-                views.append(parts[0].copy())
+                views.append(pieces[0].copy())
             times.upload_ns += Int(perf_counter_ns()) - begin
             begin = Int(perf_counter_ns())
-            mask = enqueue_filter_mask[True](
-                ctx, scope, spec, [views.copy()], empty, rows
+            masks.append(
+                enqueue_filter_mask[True](
+                    ctx,
+                    scope,
+                    spec,
+                    [views.copy()],
+                    empty,
+                    rows,
+                    reuse=Optional(
+                        flags.create_sub_buffer[DType.uint32](
+                            text_words + i * width, width
+                        )
+                    ),
+                )
             )
             times.kernel_ns += Int(perf_counter_ns()) - begin
-            _run_window(
-                scope,
-                frame,
-                plan,
-                start,
-                rows,
-                totals,
-                times,
-                Optional(mask.value().flags.copy()),
-            )
-        except error:
-            try:
-                scope.synchronize()
-            except:
-                pass
-            _ = (mask^, views^, owners^, source^, empty^, hold^)
-            raise error^
-        _ = (mask^, views^, owners^, source^)
-    _ = (empty^, hold^)
+        _run_window(
+            scope,
+            frame,
+            plan,
+            start,
+            rows,
+            totals,
+            times,
+            Optional(flags.copy()),
+        )
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (texts^, masks^, owners^, flags^, empty^, hold^)
+        raise error^
+    _ = (texts^, masks^, owners^, flags^, empty^, hold^)
 
 
-def _text_counts(
+def _selected_counts(
     scope: Scope,
     frame: DataFrame,
     plan: ValiditySummary,
     mut totals: List[Int],
     mut times: HandoffTimings,
 ) raises:
-    ref spec = plan.text.value()
-    var parts = frame.column(spec.column).chunks()
-    var windows = List[List[TextWindow]]()
+    var descriptors = 0
+    var columns = 0
+    var inputs = List[DataFrame]()
+    for spec in plan.numeric:
+        inputs.append(spec.predicate_frame(frame).select(spec.inputs))
+        descriptors += 8 * (2 + predicate_words(spec.predicate))
+        columns += len(spec.inputs)
+    var sources = List[Series]()
+    for literal in plan.text:
+        sources.append(frame.column(literal.column))
     var live, _, budget = scope.info()
-    var available = -1
-    if budget >= 0:
-        var header = 8 * (len(plan.code) + len(plan.measures))
-        _ = scope.check(header)
-        available = budget - live - header
-    # Preflight every span before submitting the first match. The text
-    # summary allowance covers the 4-byte flags, plus 10 bytes per row
-    # and 320 per 1,024 rows. With at most 16 inputs the packed planes
-    # use at most 4 bytes per row plus 128 for rounding. Each output
-    # block needs at most 136 bytes for device and host partials together.
-    for part in parts:
-        windows.append(
-            text_windows(
-                part._data[StringColumn],
-                available,
-                TEXT_SUMMARY_WINDOW,
-                len(spec.literal),
-            )
-        )
-    var init = Int(perf_counter_ns())
-    _ = scope.context()
-    times.context_ns = Int(perf_counter_ns()) - init
-    var base = 0
-    for i in range(len(parts)):
-        ref column = parts[i]._data[StringColumn]
-        for span in windows[i]:
-            for offset in range(0, span.rows, 1048576):
-                var start = span.start + offset
-                var rows = min(1048576, span.rows - offset)
-                var owner = _enqueue_flags(
-                    scope, column, spec, times, start, rows
+    # Walk twice to reject even an oversized final row before any
+    # submission, without retaining one host record per tiny window.
+    for submit in [False, True]:
+        if submit:
+            var init = Int(perf_counter_ns())
+            _ = scope.context()
+            times.context_ns = Int(perf_counter_ns()) - init
+        var start = 0
+        while start < frame.height():
+            var rows = min(1048576, frame.height() - start)
+            var parts = List[Tuple[Series, Int]]()
+            for source in sources:
+                var part = source._chunk_at(start) if source.is_chunked() else (
+                    source.copy(),
+                    start,
                 )
-                try:
-                    _run_window(
-                        scope,
-                        frame,
-                        plan,
-                        base + start,
-                        rows,
-                        totals,
-                        times,
-                        Optional(owner.flags.copy()),
-                    )
-                except error:
-                    try:
-                        scope.synchronize()
-                    except:
-                        pass
-                    _ = owner^
-                    raise error^
-                _ = owner^
-        base += len(parts[i])
+                rows = min(rows, len(part[0]) - part[1])
+                parts.append(part^)
+            if rows <= 0:
+                raise Error("Invalid text summary chunk")
+            var need = _window_bytes(plan, parts, rows, descriptors, columns)
+            if budget >= 0 and need > budget - live:
+                var low = 1
+                var high = rows - 1
+                while low < high:
+                    var mid = low + (high - low + 1) // 2
+                    if (
+                        _window_bytes(plan, parts, mid, descriptors, columns)
+                        <= budget - live
+                    ):
+                        low = mid
+                    else:
+                        high = mid - 1
+                rows = low
+                need = _window_bytes(plan, parts, rows, descriptors, columns)
+            _ = scope.check(need)
+            if submit:
+                _selected_window(
+                    scope,
+                    frame,
+                    plan,
+                    parts,
+                    inputs,
+                    start,
+                    rows,
+                    descriptors,
+                    totals,
+                    times,
+                )
+            start += rows
 
 
 def execute_validity_summary(
@@ -588,10 +648,8 @@ def execute_validity_summary(
             observation=region._plan._device_observation,
         )
         var totals = List[Int](length=len(plan.measures) + 1, fill=0)
-        if frame.height() and plan.numeric:
-            _numeric_counts(scope, frame, plan, totals, times)
-        elif frame.height() and plan.text:
-            _text_counts(scope, frame, plan, totals, times)
+        if frame.height() and (plan.numeric or plan.text):
+            _selected_counts(scope, frame, plan, totals, times)
         elif frame.height():
             var words = min(32768, (frame.height() - 1) // 32 + 1)
             var live, _, budget = scope.info()

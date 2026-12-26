@@ -74,6 +74,10 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_chain_replays_order_sensitive_and_nonfinite_outputs":
             "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_mixed_validity_counts":
+            "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_mixed_validity_budgets":
+            "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_nested_and_temporal":

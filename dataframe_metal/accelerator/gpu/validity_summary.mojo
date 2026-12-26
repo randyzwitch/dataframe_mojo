@@ -18,6 +18,7 @@ def validity_partials(
     matches: ReadWords,
     rows: UInt32,
     words: UInt32,
+    text_slots: UInt32,
     program: UInt32,
     measures: UInt32,
     output: WriteWords,
@@ -37,15 +38,18 @@ def validity_partials(
                     unsafe_offset=offset + Int(instruction) * Int(words)
                 ]
                 depth += 1
-            elif instruction == PACKED_FLAGS:
-                stack[depth] = matches[unsafe_offset=i]
+            elif instruction >= PACKED_FLAGS and (instruction & 1) == 0:
+                var slot = Int(instruction - PACKED_FLAGS) // 2
+                var index = Int(text_slots * rows) + slot * Int(words) + i
+                stack[depth] = matches[unsafe_offset=index]
                 depth += 1
-            elif instruction == MATCH_FLAGS:
+            elif instruction >= MATCH_FLAGS:
+                var start = (Int(instruction - MATCH_FLAGS) // 2) * Int(rows)
                 # Text kernels emit one word per row. Fold the local
                 # flags in registers and keep the final lane in bounds.
                 var group = UInt32(0)
                 for k in range(min(32, Int(rows) - i * 32)):
-                    if matches[unsafe_offset=i * 32 + k]:
+                    if matches[unsafe_offset=start + i * 32 + k]:
                         group |= UInt32(1) << UInt32(k)
                 stack[depth] = group
                 depth += 1
