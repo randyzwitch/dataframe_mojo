@@ -3136,6 +3136,25 @@ def check_validity() raises -> Int:
         .filter(a | col("item").str().contains("^(aa|bb)$"))
         .select_exprs(counts),
     )
+    var scored = frame.with_column(
+        Series("score", Column[Int32]([1, -1, 5, 0, 4], validity))
+    )
+    var eligible = col("score") > 0
+    fails += check(
+        "predicate_validity",
+        scored.lazy().filter(eligible).select_exprs(counts),
+    )
+    fails += check(
+        "predicate_validity_mixed",
+        scored.lazy().filter(~(eligible & b)).select_exprs(counts),
+    )
+    fails += check(
+        "predicate_validity_range",
+        scored.lazy()
+        .filter(eligible)
+        .filter(col("score") < 5)
+        .select_exprs(counts),
+    )
     return fails
 
 

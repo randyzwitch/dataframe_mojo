@@ -139,6 +139,31 @@ Automatic placement can replay a budget failure on CPU. This route has
 no automatic calibration entry yet. Check the last operator's device and completed launches
 in the [routing example](../../examples/metal_api_profile.mojo).
 
+### Counting after a numeric filter
+
+To count missing labels for rows with a positive score, use
+`frame.lazy().filter(col("score") > 0).select(col("label").null_count())`.
+The [row filter planner](../../dataframe_metal/row_filter_plan.mojo)
+checks the predicate. A supported compound numeric or Boolean predicate
+can supply the whole selection. One supported comparison can also be
+combined with null tests on other fields. A temporal comparison still
+requires an exact match on logical type, unit and time zone.
+
+The predicate uploads its inputs in copied windows, packing adjacent
+logical chunks into a single segment. Metal writes a selection bit per
+row. The count kernel reads the packed words before the inputs and mask
+are released. Counted columns only supply validity unless they also
+participate in the comparison. Nested columns use parent validity.
+
+The budget includes one placeholder byte, device and host predicate
+descriptors, the filter input buffers, four selection bytes per 32 rows
+rounded up, and the count buffers described above. The input estimate
+allows ten bytes per row per predicate column to cover values and
+validity. Windows shrink to fit before submission. The execution key
+includes the numeric predicate signature. No automatic placement
+threshold is assigned. Mixing separate numeric and text matches in the
+same count filter still needs another plan.
+
 ### Combining text matches and missing values
 
 A count query can also include one supported text or binary comparison.
