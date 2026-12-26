@@ -2021,6 +2021,19 @@ def _adopt_beside(
     _adopt(nodes, types, root, target)
 
 
+def _rows_of_both(left: DataType, right: DataType) raises -> DataType:
+    """The type that holds the rows of two list or array types that differ,
+    for an expression whose rows come from either. Its elements have the
+    type that holds both sides' elements. Two arrays of one width stay an
+    array of that width, as every row has that many elements; a list has
+    rows of any length, and so have two arrays of different widths taken
+    together, which makes those a list."""
+    var inner = list_concat_inner(left.inner(), right.inner())
+    if left.is_array() and right.is_array() and left.width() == right.width():
+        return DataType.array(inner, left.width())
+    return DataType.list(inner)
+
+
 def _promotes(op: Int) -> Int:
     """How a binary operation promotes mixed numeric operands: 1 for the
     arithmetic type, 0 for the common type (comparisons, and fill values,
@@ -2555,15 +2568,13 @@ def _bind(
                     dtype = pair[0]
                     else_dtype = pair[1]
                 elif (
-                    dtype.is_list()
-                    and else_dtype.is_list()
+                    dtype.is_list_like()
+                    and else_dtype.is_list_like()
                     and dtype != else_dtype
                 ):
-                    # Lists of different element types take the list type
-                    # whose elements hold both.
-                    var common = DataType.list(
-                        list_concat_inner(dtype.inner(), else_dtype.inner())
-                    )
+                    # Lists and arrays that differ take the type that holds
+                    # the rows of both.
+                    var common = _rows_of_both(dtype, else_dtype)
                     if common != dtype:
                         casts.append(_Cast(i, 1, common))
                     if common != else_dtype:
@@ -3709,6 +3720,18 @@ def _bind(
                 var operands = Optional[Tuple[DataType, DataType]](None)
                 if elementwise:
                     pass
+                elif (
+                    node.op == FILL_NULL
+                    and types[node.left].is_list_like()
+                    and types[node.right].is_list_like()
+                    and types[node.left] != types[node.right]
+                ):
+                    # A fill's rows come from both sides, so its type must
+                    # hold the rows of each.
+                    var common = _rows_of_both(
+                        types[node.left], types[node.right]
+                    )
+                    operands = Optional((common, common))
                 elif (
                     promotes == 0
                     and types[node.left].is_list_like()
