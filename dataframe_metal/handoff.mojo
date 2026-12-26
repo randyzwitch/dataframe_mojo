@@ -60,6 +60,7 @@ from .general_sort_plan import (
     general_sort_key,
     general_sort_layout_keys,
 )
+from .date_offset import plan_date_offset, execute_date_offset
 from .date_parts import plan_date_part, execute_date_part
 from .value_counts import (
     plan_value_counts,
@@ -222,6 +223,7 @@ def supports(
             or Bool(plan_utf8_filter(region))
             or Bool(plan_topk(region))
             or Bool(plan_business_day(region))
+            or Bool(plan_date_offset(region))
             or Bool(plan_date_part(region))
             or Bool(plan_value_counts(region))
             or Bool(plan_histogram(region))
@@ -408,6 +410,8 @@ def region_key(region: LazyFrame) raises -> String:
             + ":"
             + String(gather.value().rows)
         )
+    if plan_date_offset(region):
+        return String("date_offset:v1")
     var date_part = plan_date_part(region)
     if date_part:
         return String("calendar_field:v1:") + String(date_part.value().part)
@@ -775,6 +779,7 @@ def _derive_layout_keys(
         return topk_layout_keys(region, topk.value())
     if (
         plan_business_day(region)
+        or plan_date_offset(region)
         or plan_date_part(region)
         or plan_value_counts(region)
         or plan_histogram(region)
@@ -1295,6 +1300,8 @@ def _impl_execute_timed(
             return execute_row_index(region)
         if plan_gather_values(region):
             return execute_gather_values(region, zero_copy)
+        if plan_date_offset(region):
+            return execute_date_offset(region, zero_copy)
         if plan_date_part(region):
             return execute_date_part(region, zero_copy)
         var counts = plan_value_counts(region)
