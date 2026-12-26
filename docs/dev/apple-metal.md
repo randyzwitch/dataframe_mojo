@@ -72,9 +72,10 @@ distinct Int32, Int64 or Float32 columns, with the same optional range filter.
 Aliases of the same input share their sum and non-null count. A single GPU
 scan evaluates the predicate once and accumulates every requested field;
 different input chunk boundaries are intersected into native views. Count
-returns Int64, mean returns Float64, and sums preserve their input dtype and
-`min_count`. Empty means are null; empty counts are zero. Integer means do
-not overflow merely because a same-dtype sum would overflow.
+returns Int64 and mean returns Float64. Int32 and Int64 sums return Int64.
+Float32 sums return Float32. All sums honor `min_count`. Empty means are
+null and empty counts are zero. The integer mean can still be representable
+when the sum exceeds Int64 range.
 
 Global Float32 means accumulate exact integer exponent bins on the GPU and finish
 in Float64 on the host, without GPU Float64 arithmetic. If the finite input's
