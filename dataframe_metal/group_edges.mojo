@@ -9,7 +9,7 @@ from dataframe.lazy import (
     SORT,
     WITH_COLUMNS,
 )
-from dataframe.planning.properties import _same_expr
+from .region_plan import same_plan_shape
 from .general_sort_plan import GeneralSort, plan_general_sort
 from .general_sort_reduce import _sorted_rows
 from .rank_ordinal import _same_key
@@ -27,32 +27,6 @@ struct GroupEdgesPlan(Copyable, Movable):
     var count: Int
     var tail: Bool
     var sort: GeneralSort
-
-
-def _same_plan_shape(actual: LazyFrame, expected: LazyFrame) -> Bool:
-    if len(actual._plan._nodes) != len(expected._plan._nodes):
-        return False
-    for i in range(len(actual._plan._nodes)):
-        ref a = actual._plan._nodes[i]
-        ref b = expected._plan._nodes[i]
-        if (
-            a.kind != b.kind
-            or a.left != b.left
-            or a.right != b.right
-            or a.names != b.names
-            or a.names2 != b.names2
-            or a.flags != b.flags
-            or a.text != b.text
-            or a.offset != b.offset
-            or a.length != b.length
-            or a.maintain_order != b.maintain_order
-            or len(a.exprs) != len(b.exprs)
-        ):
-            return False
-        for j in range(len(a.exprs)):
-            if not _same_expr(a.exprs[j], b.exprs[j]):
-                return False
-    return True
 
 
 def plan_group_edges(region: LazyFrame) raises -> Optional[GroupEdgesPlan]:
@@ -137,7 +111,7 @@ def plan_group_edges(region: LazyFrame) raises -> Optional[GroupEdgesPlan]:
         .sort([first.copy(), row_name.copy()])
         .select(frame.columns())
     )
-    if not _same_plan_shape(region, expected):
+    if not same_plan_shape(region, expected):
         return None
     var sort = plan_general_sort(
         prefix.sort(keys, nulls_last=True, maintain_order=True)

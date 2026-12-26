@@ -35,7 +35,9 @@ from dataframe.expr import (
     IS_FIRST_DISTINCT,
     IS_LAST_DISTINCT,
 )
-from dataframe.planning.model import UNIQUE
+from dataframe.planning.model import UNIQUE, SORT, ROW_INDEX
+from dataframe.planning.node_builders import _drop_node, _unique_node
+from .region_plan import same_plan_shape
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .general_sort_plan import GeneralSort, plan_general_sort
 from .general_sort_reduce import _sorted_rows
@@ -55,6 +57,8 @@ struct OrdinalRankPlan(Copyable, Movable):
     var method: String
     var sort: GeneralSort
     var skip_nulls: Bool
+    # Only the leading fields define equality for ordered row deduplication.
+    var subset_size: Int
 
 
 def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
@@ -165,7 +169,7 @@ def _ordered_selection(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
     if skip:
         method += ":skip"
     return OrdinalRankPlan(
-        name.copy(), expression._name.copy(), op, method^, plan^, skip
+        name.copy(), expression._name.copy(), op, method^, plan^, skip, 0
     )
 
 
@@ -194,7 +198,13 @@ def _pick_ordered(
 
 
 def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
-    ref root = region._plan._nodes[1]
+    var nodes = len(region._plan._nodes)
+    var ordered = nodes != 2
+    var restore = nodes == 6
+    var index = 3 if restore else nodes - 1
+    ref root = region._plan._nodes[index]
+    if root.kind != UNIQUE or root.left != index - 1:
+        return None
     if root.text not in [String("any"), "first", "last", "none"]:
         return None
     var frame = row_scan_frame(region, 0)
@@ -207,9 +217,49 @@ def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
             return None
         checked.append(key.copy())
     var prefix = region.copy()
-    _ = prefix._plan._nodes.pop()
+    for _ in range(nodes - 1):
+        _ = prefix._plan._nodes.pop()
+    var subset_size = len(keys)
+    if ordered:
+        ref ordering = region._plan._nodes[index - 1]
+        if (
+            ordering.kind != SORT
+            or not ordering.names
+            or root.text not in [String("first"), "last"]
+        ):
+            return None
+        # Match both LazyFrame.unique expansions exactly, including the
+        # private index, stable tie policy, sort limits and final drop.
+        var expected = prefix.copy()
+        if restore:
+            ref index_node = region._plan._nodes[1]
+            if index_node.kind != ROW_INDEX or len(index_node.names) != 1:
+                return None
+            var token = index_node.row_index_name().copy()
+            if not token or token in frame.columns() or not root.names:
+                return None
+            expected = (
+                prefix.with_row_index(token)
+                .sort(ordering.names, maintain_order=True)
+                ._push(_unique_node(subset=root.names, keep=root.text))
+                .sort([token.copy()])
+                ._push(_drop_node(columns=[token.copy()]))
+            )
+        else:
+            expected = prefix.sort(ordering.names, maintain_order=True)._push(
+                _unique_node(subset=root.names, keep=root.text)
+            )
+        if not same_plan_shape(region, expected):
+            return None
+        # A stable ticket sort clusters each subset, then orders its rows
+        # nulls first. Input tickets break equal order_by ties.
+        for name in ordering.names:
+            if name not in frame.columns():
+                return None
+            if name not in keys:
+                keys.append(name.copy())
     var offered = plan_general_sort(
-        prefix.sort(keys, nulls_last=True, maintain_order=True)
+        prefix.sort(keys, nulls_last=not ordered, maintain_order=True)
     )
     if not offered:
         return None
@@ -220,6 +270,7 @@ def _plan_unique_rows(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         root.text.copy(),
         offered.take(),
         False,
+        subset_size,
     )
 
 
@@ -228,6 +279,8 @@ def _unique_result(
 ) raises -> DataFrame:
     var keys = List[Series]()
     for field in plan.sort.fields:
+        if plan.subset_size > 0 and len(keys) == plan.subset_size:
+            break
         var key = frame.column(field.name)
         keys.append(key.rechunk() if key.is_chunked() else key^)
     var rows = len(tickets)
@@ -360,6 +413,7 @@ def _plan_partition(
         method^,
         candidate.take(),
         skip,
+        0,
     )
 
 
@@ -467,10 +521,16 @@ def _plan_cardinality(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         String(),
         sort.take(),
         False,
+        0,
     )
 
 
 def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
+    if len(region._plan._nodes) in [3, 6]:
+        ref source = region._plan._nodes[0]
+        if source.kind != SCAN_FRAME or source.source_failure:
+            return None
+        return _plan_unique_rows(region)
     if len(region._plan._nodes) == 4:
         return _plan_cardinality(region)
     if len(region._plan._nodes) != 2:
@@ -515,6 +575,7 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
             String(),
             accepted.take(),
             False,
+            0,
         )
     if len(expression._nodes) != 2 or expression._nodes[1].op in [
         EXPR_TOP_K,
@@ -579,6 +640,7 @@ def plan_rank_ordinal(region: LazyFrame) raises -> Optional[OrdinalRankPlan]:
         rank.text.copy(),
         offered.take(),
         False,
+        0,
     )
 
 
