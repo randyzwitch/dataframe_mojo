@@ -115,7 +115,9 @@ from .search_sorted_plan import plan_search_sorted, search_sorted_key
 from .search_sorted_reduce import execute_search_sorted
 from .list_reverse_plan import plan_list_reverse, list_reverse_key
 from .list_reverse_reduce import execute_list_reverse
+from .entropy_plan import plan_entropy, entropy_key
 from .peak_plan import plan_peak, peak_key
+from .entropy_reduce import execute_entropy
 from .peak_reduce import execute_peak
 from .row_rolling_plan import (
     plan_row_rolling,
@@ -246,6 +248,7 @@ def supports(
             or Bool(plan_row_shift(region))
             or Bool(plan_search_sorted(region))
             or Bool(plan_list_reverse(region))
+            or Bool(plan_entropy(region))
             or Bool(plan_peak(region))
             or Bool(plan_row_pair(region))
             or Bool(plan_run_projection(region))
@@ -472,6 +475,9 @@ def region_key(region: LazyFrame) raises -> String:
     var shifted = plan_row_shift(region)
     if shifted:
         return row_shift_key(shifted.value())
+    var entropy = plan_entropy(region)
+    if entropy:
+        return entropy_key(entropy.value())
     var peak = plan_peak(region)
     if peak:
         return peak_key(peak.value())
@@ -810,6 +816,7 @@ def _derive_layout_keys(
         )
     if (
         plan_row_shift(region)
+        or plan_entropy(region)
         or plan_peak(region)
         or plan_row_pair(region)
         or plan_run_projection(region)
@@ -1379,6 +1386,8 @@ def _impl_execute_timed(
             return execute_list_reverse(region, zero_copy)
         if plan_row_shift(region):
             return execute_row_shift(region, zero_copy)
+        if plan_entropy(region):
+            return execute_entropy(region, zero_copy)
         if plan_peak(region):
             return execute_peak(region, zero_copy)
         if plan_row_pair(region):
