@@ -139,6 +139,35 @@ Automatic placement can replay a budget failure on CPU. This route has
 no automatic calibration entry yet. Check the last operator's device and completed launches
 in the [routing example](../../examples/metal_api_profile.mojo).
 
+### Combining text matches and missing values
+
+A count query can also include one supported text or binary comparison.
+For example, to count unknown readings in the selected region while
+retaining unlabeled rows, use
+
+```mojo
+var region = col("label").str().starts_with("EU-") | col("label").is_null()
+var counts = frame.lazy().filter(region).select_exprs([
+    col("reading").len().alias("rows"),
+    col("reading").null_count().alias("unknown"),
+])
+```
+
+The comparison can use the [bounded regex engine](metal-api.md#compiled-regex-programs)
+or supported literal tests. Null tests can use other columns. Negation
+moves to individual comparisons before they produce match flags. For
+example, negating a prefix test leaves missing labels unselected, while
+`ne_missing` can include them.
+
+Only the matching field needs its offsets and payload uploaded. The
+provider preflights the byte spans of every text chunk using the
+[text summary budget](#text-filtered-summaries) plus the bitmap program
+header. The validity kernel reads the matching flags directly in groups
+of 32 and returns partial counts. One text chunk can span several windows
+and split a counted field in the middle of its bitmap. A row too large
+for the budget declines before the first launch. Two independent text
+comparisons in the same filter still need another route.
+
 ## Text-filtered summaries
 
 To calculate sales for product codes ending in digits, use a filter and

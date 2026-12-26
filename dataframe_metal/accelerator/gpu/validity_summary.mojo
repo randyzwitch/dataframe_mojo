@@ -9,10 +9,12 @@ comptime MAX_INPUTS = 16
 comptime INTERSECTION = 16
 comptime UNION = 17
 comptime INVERT = 18
+comptime MATCH_FLAGS = 19
 
 
 def validity_partials(
     data: ReadWords,
+    matches: ReadWords,
     rows: UInt32,
     words: UInt32,
     program: UInt32,
@@ -33,6 +35,15 @@ def validity_partials(
                 stack[depth] = data[
                     unsafe_offset=offset + Int(instruction) * Int(words)
                 ]
+                depth += 1
+            elif instruction == MATCH_FLAGS:
+                # Text kernels emit one word per row. Fold the local
+                # flags in registers and keep the final lane in bounds.
+                var group = UInt32(0)
+                for k in range(min(32, Int(rows) - i * 32)):
+                    if matches[unsafe_offset=i * 32 + k]:
+                        group |= UInt32(1) << UInt32(k)
+                stack[depth] = group
                 depth += 1
             elif instruction == INVERT:
                 stack[depth - 1] = ~stack[depth - 1]
