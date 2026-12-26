@@ -433,6 +433,30 @@ larger ordered query through public auto placement and checks that its GPU
 launches completed, then measures both the first and final target collections. `--reuse-capture FILE` reuses
 the original training records when comparing fitters.
 
+To inspect joins that differ from the fitting data, run the calibrated
+Apple report on an idle machine using the same worker count, packages and
+profile as the calibration. The following assumes the calibration output
+is under `build/mac-profile` and used four workers. The report replaces
+its output directory, so give it a fresh location.
+
+```sh
+run="$PWD/build/mac-profile"
+mkdir -p build/reports
+APPLE_THREADS=4 APPLE_PACKAGES="$run/packages" \
+  APPLE_CALIBRATION="$(find "$run/profiles" -name 'metal-calibration-*.json' -print)" \
+  APPLE_OUT="$(mktemp -d "$PWD/build/reports/apple.XXXXXXXX")" \
+  pixi run -e oracle report-apple-quick
+```
+
+The **Skewed join holdouts** section compares CPU, forced Metal and auto
+on the same fragmented input. One quarter of the probe rows target a
+single key before masking nulls. Each valid row matches either one or 16
+build rows. The worker checks every output pair outside the timing interval.
+Use the placement replay to distinguish actual device work from CPU
+fallback. The report keeps errors and timeouts visible. These cases appear
+in `performance.json` under `join_holdouts` and stay outside model fitting
+and external suite ratios.
+
 For application workloads, call `dataframe_metal.calibration_capture.capture`
 with a supported `LazyFrame`, independently computed expected `DataFrame`
 and at least three repetitions; save its returned JSON as one line. Capture
