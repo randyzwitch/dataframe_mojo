@@ -39,6 +39,7 @@ from dataframe.sql.ast import (
     SUBSCRIPT,
     SelectItem,
     SqlExpr,
+    SqlParameter,
     SqlQuery,
     SqlTable,
     SqlTree,
@@ -54,6 +55,7 @@ from dataframe.sql.ast import (
 from dataframe.sql.tokens import (
     END,
     NUMBER,
+    PARAMETER,
     QUOTED,
     SYMBOL,
     TEXT,
@@ -83,27 +85,94 @@ comptime _NOT_AN_ALIAS = " anti asc asof desc escape filter format nulls over se
 """Words that continue a clause, so a bare one never starts an alias."""
 
 
+def _values(count: Int) -> String:
+    if count == 1:
+        return "1 value was"
+    if count == 0:
+        return "no values were"
+    return String(count) + " values were"
+
+
 def _listed(words: String, word: String) -> Bool:
     return word.byte_length() > 0 and (" " + word + " ") in words
 
 
-def parse_query(sql: String) raises -> SqlTree:
-    """Parse one query. Errors name the line and column they refer to."""
-    var parser = _Parser(sql)
+def parse_query(
+    sql: String, var parameters: List[SqlParameter] = List[SqlParameter]()
+) raises -> SqlTree:
+    """Parse one query. Errors name the line and column they refer to.
+
+    Each `?` or `$1` in the text becomes the literal its value in
+    `parameters` would be written as, so the tree is the one the query with
+    its values written out has. A value is never read as SQL text: it cannot
+    close a string or add a clause.
+    """
+    var parser = _Parser(sql, parameters^)
     return parser^.finish()
 
 
 struct _Parser(Movable):
     var tree: SqlTree
     var tokens: List[Token]
+    var parameters: List[SqlParameter]
     var at: Int
     var nesting: Int
 
-    def __init__(out self, sql: String) raises:
+    def __init__(
+        out self, sql: String, var parameters: List[SqlParameter]
+    ) raises:
         self.tokens = tokenize(sql)
         self.tree = SqlTree(sql)
+        self.parameters = parameters^
         self.at = 0
         self.nesting = 0
+        self.check_parameters()
+
+    def check_parameters(self) raises:
+        """Every parameter has a value and every value has a parameter. A
+        value nothing reads is more likely a mistake in the query than
+        something to ignore, so it is an error too."""
+        var given = len(self.parameters)
+        var read = List[Bool](length=given, fill=False)
+        var first = -1
+        var numbered = False
+        var count = 0
+        for token in self.tokens:
+            if token.kind != PARAMETER:
+                continue
+            if first < 0:
+                first = token.start
+                numbered = self.tree.sql.as_bytes()[first] == UInt8(ord("$"))
+            var number = Int(token.text)
+            count = max(count, number)
+            if number > given:
+                raise self.error_at(
+                    token.start,
+                    "parameter "
+                    + token.text
+                    + " has no value: "
+                    + _values(given)
+                    + " passed to sql()",
+                )
+            read[number - 1] = True
+        for i in range(given):
+            if read[i]:
+                continue
+            if numbered:
+                raise self.error_at(
+                    first,
+                    "value "
+                    + String(i + 1)
+                    + " is not used: the query has no $"
+                    + String(i + 1),
+                )
+            var has = String("no parameters")
+            if count > 0:
+                has = String(count) + " parameter" + ("" if count == 1 else "s")
+            raise self.error_at(
+                max(first, 0),
+                _values(given) + " passed to sql(), but the query has " + has,
+            )
 
     def finish(deinit self) raises -> SqlTree:
         while self.take_symbol(";"):
@@ -181,6 +250,8 @@ struct _Parser(Movable):
             return "the end of the query"
         if token.kind == TEXT:
             return "the string '" + token.text + "'"
+        if token.kind == PARAMETER:
+            return "a parameter"
         return "'" + token.text + "'"
 
     def error(self, message: String) -> Error:
@@ -643,6 +714,26 @@ struct _Parser(Movable):
                 return
 
     def row_count(mut self, clause: String) raises -> Int:
+        if self.kind() == PARAMETER:
+            var value = self.parameters[
+                Int(self.tokens[self.at].text) - 1
+            ].copy()
+            if (
+                value.kind == NUMBER_LITERAL
+                and not value.negative
+                and value.text.byte_length() <= 18
+            ):
+                try:
+                    var count = Int(value.text)
+                    self.advance()
+                    return count
+                except:
+                    pass
+            raise self.error(
+                clause
+                + " takes a whole number of rows, and this parameter's value"
+                + " is not one"
+            )
         var digits = self.tokens[self.at].text.copy()
         if self.kind() == NUMBER and digits.byte_length() <= 18:
             try:
@@ -1085,6 +1176,26 @@ struct _Parser(Movable):
         var end = self.tokens[self.at].end
         return self.add(SqlExpr(kind, start, end, self.take_text(), flag=flag))
 
+    def parameter(mut self) raises -> Int:
+        """The literal the parameter at this token stands for. Its place in
+        the text is the parameter's, so an error about the value points at
+        the `?`."""
+        var start = self.start()
+        var end = self.tokens[self.at].end
+        var number = Int(self.tokens[self.at].text)
+        self.advance()
+        var value = self.parameters[number - 1].copy()
+        var node = SqlExpr(
+            value.kind, start, end, value.text.copy(), flag=value.flag
+        )
+        node.parameter = number
+        var out = self.add(node^)
+        if value.negative:
+            var minus = SqlExpr(UNARY, start, end, "-", [out])
+            minus.parameter = number
+            out = self.add(minus^)
+        return out
+
     def primary(mut self) raises -> Int:
         self.enter()
         var out = self.unguarded_primary()
@@ -1098,6 +1209,8 @@ struct _Parser(Movable):
             return self.literal(NUMBER_LITERAL, start)
         if kind == TEXT:
             return self.literal(STRING_LITERAL, start)
+        if kind == PARAMETER:
+            return self.parameter()
         if self.take_symbol("("):
             return self.parenthesized(start)
         if self.take_symbol("["):
@@ -1146,6 +1259,12 @@ struct _Parser(Movable):
             self.expect_symbol(")")
             return self.add(
                 SqlExpr(CALL, start, self.last_end(), field^, [value])
+            )
+        if self.at_word("interval") and self.kind(1) == PARAMETER:
+            self.advance()
+            raise self.error(
+                "a parameter as an INTERVAL's count is not supported yet;"
+                " add the parameter as a number of days, or pass the date"
             )
         if self.at_word("interval") and not self.ends_operand(1):
             self.advance()

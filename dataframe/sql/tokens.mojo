@@ -9,12 +9,15 @@ comptime QUOTED = 2
 comptime NUMBER = 3
 comptime TEXT = 4
 comptime SYMBOL = 5
+comptime PARAMETER = 6
 
 
 struct Token(Copyable):
     """One token. `text` is the name, symbol or number as written, or a
-    string's value without its quotes; `word` is an unquoted name in lower
-    case, which is how keywords are recognized, and empty otherwise."""
+    string's value without its quotes, or for a parameter (`?` or `$2`) the
+    number of the value it stands for, counted from 1; `word` is an unquoted
+    name in lower case, which is how keywords are recognized, and empty
+    otherwise."""
 
     var kind: Int
     var text: String
@@ -106,6 +109,11 @@ def tokenize(sql: String) raises -> List[Token]:
     var bytes = sql.as_bytes()
     var size = len(bytes)
     var i = 0
+    # How many `?` have been read, and where the first `?` and the first
+    # `$1` are (-1 for none): a query uses one way of writing parameters.
+    var unnumbered = 0
+    var first_unnumbered = -1
+    var first_numbered = -1
 
     while i < size:
         var c = bytes[i]
@@ -186,11 +194,42 @@ def tokenize(sql: String) raises -> List[Token]:
             tokens.append(Token(WORD, text^, start, i, word^))
             continue
         var width = _symbol_width(c, _byte_at(sql, i + 1), _byte_at(sql, i + 2))
-        if width == 0:
-            if c == UInt8(ord("?")) or c == UInt8(ord("$")):
+        if width == 0 and c == UInt8(ord("?")):
+            # The n-th `?` in the text stands for the n-th value.
+            i += 1
+            unnumbered += 1
+            if first_unnumbered < 0:
+                first_unnumbered = start
+            tokens.append(Token(PARAMETER, String(unnumbered), start, i))
+            continue
+        if width == 0 and c == UInt8(ord("$")):
+            i += 1
+            while _is_digit(_byte_at(sql, i)):
+                i += 1
+            if i == start + 1:
                 raise sql_error(
-                    sql, start, "query parameters are not supported"
+                    sql,
+                    start,
+                    "named parameters such as $name are not supported yet;"
+                    " write ? or $1",
                 )
+            # At most 6 digits, so the number always fits an Int.
+            var digits = String(sql[byte = start + 1 : i])
+            if i - start > 7 or Int(digits) == 0:
+                raise sql_error(
+                    sql, start, "parameters are numbered from $1 to $999999"
+                )
+            if _starts_name(_byte_at(sql, i)):
+                raise sql_error(
+                    sql,
+                    start,
+                    "a parameter's number cannot be followed by a letter",
+                )
+            if first_numbered < 0:
+                first_numbered = start
+            tokens.append(Token(PARAMETER, String(Int(digits)), start, i))
+            continue
+        if width == 0:
             raise sql_error(
                 sql,
                 start,
@@ -198,6 +237,14 @@ def tokenize(sql: String) raises -> List[Token]:
             )
         i += width
         tokens.append(Token(SYMBOL, String(sql[byte=start:i]), start, i))
+    if first_unnumbered >= 0 and first_numbered >= 0:
+        # `?` counts the parameters before it and `$2` names one, so a query
+        # with both would leave it unclear which value a `?` takes.
+        raise sql_error(
+            sql,
+            max(first_unnumbered, first_numbered),
+            "a query writes its parameters as ? or as $1, $2, not both",
+        )
     tokens.append(Token(END, "", size, size))
     return tokens^
 

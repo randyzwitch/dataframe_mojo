@@ -7,6 +7,7 @@ from std.collections import Dict
 from std.testing import assert_equal, assert_true
 
 from dataframe import (
+    AnyValue,
     Column,
     DataFrame,
     DataType,
@@ -487,3 +488,250 @@ def test_forms_not_supported_yet_are_named() raises:
     _fails("SELECT f // 2 FROM t", 8, "// divides integers, not")
     _fails("SELECT day * 2 FROM t", 8, "cannot compute date * ")
     _fails("SELECT i + INTERVAL 1 DAY FROM t", 8, "a date or timestamp")
+
+
+def _given(query: String, params: List[AnyValue], expected: String) raises:
+    var text = to_csv_string(sql(query, _frames(), params).collect())
+    var rows = String(text[byte = 0 : text.byte_length() - 1]).replace(
+        "\n", " / "
+    )
+    assert_equal(rows, expected, query)
+
+
+def _refused(
+    query: String, params: List[AnyValue], column: Int, message: String
+) raises:
+    var found = String("no error")
+    try:
+        _ = sql(query, _frames(), params)
+    except error:
+        found = String(error)
+    if column > 0:
+        var place = "SQL error at line 1, column " + String(column) + ": "
+        assert_true(place in found, query + "\n" + place + "\n" + found)
+    assert_true(message in found, query + "\n" + message + "\n" + found)
+
+
+def _int(value: Int) -> AnyValue:
+    return AnyValue(Int64(value))
+
+
+def _text(value: String) -> AnyValue:
+    return AnyValue(value)
+
+
+def test_parameters_are_the_literals_they_stand_for() raises:
+    _given("SELECT i FROM t WHERE i = ? ORDER BY j", [_int(2)], "i / 2 / 2")
+    # A numbered parameter may repeat, and be written in any order.
+    _given(
+        "SELECT i FROM t WHERE i > $1 AND j > $1 ORDER BY i",
+        [_int(1)],
+        "i / 2 / 7",
+    )
+    _given(
+        "SELECT i FROM t WHERE i = $2 OR i = $1 ORDER BY i",
+        [_int(7), AnyValue(Int8(4))],
+        "i / 4 / 7",
+    )
+    _given("SELECT i FROM t WHERE j = ?", [_int(-20)], "i / 2")
+    _given("SELECT i - ? x FROM t WHERE i = ?", [_int(-3), _int(7)], "x / 10")
+    _given(
+        "SELECT i FROM t WHERE i IN (?, ?) ORDER BY i",
+        [_int(1), _int(7)],
+        "i / 1 / 7",
+    )
+    _given(
+        "SELECT i FROM t WHERE f > ? ORDER BY i",
+        [AnyValue(Float64(2.0))],
+        "i / 2 / 7",
+    )
+    _given("SELECT j FROM t WHERE f < ?", [AnyValue(Float32(-1.0))], "j / 30")
+    _given(
+        "SELECT i FROM t WHERE b = ? ORDER BY i", [AnyValue(True)], "i / 1 / 4"
+    )
+    _given(
+        "SELECT count(*) c FROM t WHERE i = ?",
+        [AnyValue.null(DataType.INT32)],
+        "c / 0",
+    )
+    _given(
+        "SELECT count(*) c FROM t WHERE d BETWEEN ? AND ?",
+        [
+            AnyValue.decimal(DataType.decimal(3, 2), -250),
+            AnyValue.decimal(DataType.decimal(2, 1), 15),
+        ],
+        "c / 3",
+    )
+    _given(
+        "SELECT j FROM t WHERE j IS NOT NULL ORDER BY j LIMIT ? OFFSET ?",
+        [_int(2), _int(1)],
+        "j / 5 / 5",
+    )
+    # Text is a value, never SQL: a quote in it closes nothing, and a ? in
+    # a string or a comment is not a parameter.
+    _given("SELECT i FROM t WHERE s LIKE ?", [_text("ab%")], "i / 1")
+    _given(
+        "SELECT count(*) c FROM t WHERE s = ?",
+        [_text("abc' OR 1 = 1 --")],
+        "c / 0",
+    )
+    _given("SELECT '?' q, i FROM t WHERE i = ? -- why?", [_int(7)], "q,i / ?,7")
+
+
+def test_parameters_take_the_type_they_meet() raises:
+    """As written literals do: text beside a date is a date, and a date
+    beside a timestamp is that day's start."""
+    var day = 86400000000
+    _given(
+        "SELECT i FROM t WHERE day >= ? AND day < ? ORDER BY day",
+        [_text("2013-07-01"), AnyValue.temporal(DataType.DATE, 19754)],
+        "i / 4 / 2 / 1",
+    )
+    _given(
+        "SELECT i FROM t WHERE day = ?",
+        [AnyValue.temporal(DataType.datetime("us", ""), Int64(19753 * day))],
+        "i / 1",
+    )
+    _given(
+        "SELECT i FROM t WHERE day = ?",
+        [
+            AnyValue.temporal(
+                DataType.datetime("ns", ""), Int64(19753 * day * 1000)
+            )
+        ],
+        "i / 1",
+    )
+    _given(
+        "SELECT ? = TIMESTAMP '2024-01-31 00:00:00.5' x",
+        [
+            AnyValue.temporal(
+                DataType.datetime("ms", ""), 19753 * 86400000 + 500
+            )
+        ],
+        "x / true",
+    )
+    _given(
+        "SELECT ? = TIMESTAMPTZ '2024-01-31 00:00:00' x",
+        [AnyValue.temporal(DataType.datetime("us", "UTC"), Int64(19753 * day))],
+        "x / true",
+    )
+    # The plan is the one the written literals give.
+    var written = sql(
+        "SELECT i FROM t WHERE i = 2 AND day < DATE '2024-02-01'", _frames()
+    )
+    var passed = sql(
+        "SELECT i FROM t WHERE i = ? AND day < ?",
+        _frames(),
+        [_int(2), AnyValue.temporal(DataType.DATE, 19754)],
+    )
+    assert_equal(passed.explain(), written.explain())
+    # Without frames, and over lazy frames.
+    assert_equal(
+        to_csv_string(sql("SELECT ? + 1 AS x", [_int(41)]).collect()), "x\n42\n"
+    )
+    var lazy = Dict[String, LazyFrame]()
+    lazy["t"] = _table().lazy()
+    assert_equal(
+        to_csv_string(
+            sql(
+                "SELECT i FROM t WHERE i = $1", lazy, params=[_int(7)]
+            ).collect()
+        ),
+        "i\n7\n",
+    )
+
+
+def test_parameter_errors_name_the_parameter() raises:
+    var none = List[AnyValue]()
+    _refused(
+        "SELECT i FROM t WHERE i = ?", none, 27, "parameter 1 has no value"
+    )
+    _refused(
+        "SELECT i FROM t WHERE i = ?",
+        [_int(1), _int(2)],
+        27,
+        "2 values were passed to sql(), but the query has 1 parameter",
+    )
+    _refused("SELECT i FROM t", [_int(1)], 1, "the query has no parameters")
+    _refused("SELECT i FROM t WHERE i = $2", [_int(1), _int(2)], 27, "no $1")
+    _refused(
+        "SELECT i FROM t WHERE i = ? AND j = $1", [_int(1)], 37, "not both"
+    )
+    _refused("SELECT i FROM t WHERE i = $name", none, 27, "named parameters")
+    # A value of the wrong type for its place is an error at the parameter.
+    _refused(
+        "SELECT i FROM t WHERE day > ?", [_text("soon")], 29, "not a valid date"
+    )
+    _refused("SELECT i FROM t WHERE s > ?", [_int(1)], 23, "CAST one of them")
+    _refused(
+        "SELECT i FROM t ORDER BY ?", [_int(1)], 26, "ORDER BY cannot take"
+    )
+    _refused(
+        "SELECT count(*) FROM t GROUP BY ?", [_int(1)], 33, "GROUP BY cannot"
+    )
+    _refused(
+        "SELECT i FROM t LIMIT ?", [_text("x")], 23, "whole number of rows"
+    )
+    _refused("SELECT i FROM t LIMIT ?", [_int(-1)], 23, "whole number of rows")
+    # Values SQL has no literal for are refused before the query is read.
+    _refused(
+        "SELECT ?",
+        [AnyValue.temporal(DataType.duration("us"), 5)],
+        0,
+        "sql(): parameter 1 is a",
+    )
+    _refused(
+        "SELECT ?",
+        [AnyValue.temporal(DataType.datetime("ns", ""), 1500)],
+        0,
+        "finer than a microsecond",
+    )
+
+
+def test_float_parameters_stand_for_written_numbers() raises:
+    """A float passed where the query must write a number, as a quantile's
+    fraction, is read as the digits that write it would be."""
+    _given(
+        "SELECT quantile_cont(f, ?) a, quantile_cont(j, ?) b FROM t",
+        [AnyValue(Float64(0.5)), AnyValue(Float32(0.25))],
+        "a,b / 1.5,5.0",
+    )
+    _given(
+        "SELECT g, quantile_cont(j, ?) q FROM t GROUP BY g ORDER BY g",
+        [AnyValue(Float64(0.5))],
+        "g,q / x,-5.0 / y,30.0 / ,5.0",
+    )
+    _refused(
+        "SELECT quantile_cont(f, ?) q FROM t",
+        [AnyValue(Float64(1.5))],
+        25,
+        "the quantile must be a number from 0 to 1",
+    )
+    _refused(
+        "SELECT quantile_cont(f, ?) q FROM t",
+        [AnyValue(Float64(FloatLiteral.nan))],
+        25,
+        "the quantile must be a number from 0 to 1",
+    )
+    # A subquery that keeps its first row by ORDER BY refuses a parameter
+    # key as every ORDER BY does.
+    _refused(
+        "SELECT i, (SELECT u.j FROM t u WHERE u.i = t.i ORDER BY ? LIMIT 1) x"
+        " FROM t",
+        [_int(1)],
+        57,
+        "ORDER BY cannot take",
+    )
+    _refused(
+        "SELECT i FROM t WHERE i > ALL (SELECT u.i FROM t u WHERE u.j = t.j"
+        " ORDER BY ?)",
+        [_int(1)],
+        77,
+        "ORDER BY cannot take",
+    )
+    _refused(
+        "SELECT i FROM t WHERE i > ALL (SELECT u.i FROM t u ORDER BY ?)",
+        [_int(1)],
+        61,
+        "ORDER BY cannot take",
+    )
