@@ -1,5 +1,5 @@
 """Standalone fixed-row numeric extrema and native rolling order statistics."""
-from max.gpu.globals import WARP_SIZE
+from .accelerator.gpu.target import METAL_SIMD32
 from .accelerator.gpu.short_window import SHORT_WINDOW
 from dataframe import BoolColumn, DataType, LazyFrame, Series
 from .general_sort_plan import SORT_DTYPES
@@ -129,7 +129,7 @@ def plan_rolling_extrema(
                 or options.rank_method == "random"
             )
             and (
-                WARP_SIZE != 32
+                not METAL_SIMD32
                 or (
                     window.op == ROLLING_RANK
                     and options.rank_method == "dense"

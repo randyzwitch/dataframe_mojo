@@ -10,7 +10,7 @@ from dataframe import (
     lit,
 )
 from max.gpu.host import DeviceBuffer
-from max.gpu.globals import WARP_SIZE
+from .accelerator.gpu.target import METAL_SIMD32
 from std.memory import ArcPointer
 from .resident_text import ResidentText
 from .resident_counts import (
@@ -298,7 +298,7 @@ struct ResidentFrame(Movable):
     ) -> Bool:
         # A single unselected text row can be larger than the rest of the
         # page. Retain tickets even for short tails when collecting text.
-        if (rows < TICKET_BLOCK and not variable) or WARP_SIZE != 32:
+        if (rows < TICKET_BLOCK and not variable) or not METAL_SIMD32:
             return False
         var live, _, budget = self._scope.info()
         if budget < 0:
@@ -647,7 +647,7 @@ struct ResidentFrame(Movable):
                     return self._summaries(
                         resident_region(self._schema), expressions, True, None
                     )
-                var only_counts = WARP_SIZE == 32 and Bool(expressions)
+                var only_counts = METAL_SIMD32 and Bool(expressions)
                 for expr in expressions:
                     if not direct_count(expr):
                         only_counts = False

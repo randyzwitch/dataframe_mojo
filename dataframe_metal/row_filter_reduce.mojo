@@ -1,7 +1,6 @@
 """Select stable logical rows on Metal and gather only the projected payload."""
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
-from max.gpu.globals import WARP_SIZE
 from .accelerator.gpu.row_selection import TICKET_BLOCK
 from dataframe import DataFrame, LazyFrame, Series
 from dataframe.execution_settings import is_device_memory_budget_error
@@ -15,7 +14,7 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.row_filter import filter_row_flags
-from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.target import METAL_TARGET, METAL_SIMD32
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .row_filter_plan import RowFilterPlan, plan_row_filter
 from .row_selection import compact_row_flags, gather_row_tickets
@@ -230,7 +229,7 @@ def _filter_window(
             memory[2] >= 0
             and memory[2] - memory[0] < descriptor + 4 * blocks + 8 * rows
         )
-        if WARP_SIZE == 32 and packed.or_else(tight):
+        if METAL_SIMD32 and packed.or_else(tight):
             tickets = _filter_tickets[True](
                 ctx, scope, plan, segments, empty, rows
             )
