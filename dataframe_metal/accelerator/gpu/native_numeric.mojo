@@ -35,6 +35,8 @@ from dataframe.expr import (
     SIN,
     COS,
     TAN,
+    CBRT,
+    COT,
     ARCSIN,
     ARCCOS,
     ARCTAN,
@@ -320,6 +322,41 @@ def float32_math_bits(
     var sign = raw >> 31
     if magnitude > 0x7F80_0000:
         return (raw, False)
+    if op == CBRT:
+        if magnitude == 0 or magnitude == 0x7F80_0000:
+            return (raw, False)
+        if magnitude < 0x0080_0000:
+            return (UInt32(0), True)
+        # Write the unbiased exponent as 3*k+r without signed division.
+        # E-127 = (E-1)-126, hence k+127 = (E-1)//3 + 85.
+        # Newton iteration on [1, 8) avoids extreme intermediate values.
+        var e = (magnitude >> 23) - 1
+        var scale = bitcast[DType.float32](((e // 3) + 85) << 23)
+        var a = bitcast[DType.float32](
+            ((127 + e % 3) << 23) | (magnitude & 0x007F_FFFF)
+        )
+        var root = 1 + (a - 1) / 7
+        comptime for _ in range(4):
+            root = (2 * root + a / (root * root)) / 3
+        return (
+            bitcast[DType.uint32](root * scale) | (raw & 0x8000_0000),
+            False,
+        )
+    if op == COT:
+        if magnitude == 0:
+            return ((raw & 0x8000_0000) | 0x7F80_0000, False)
+        if magnitude == 0x7F80_0000:
+            return (UInt32(0x7FC0_0000), False)
+        var angle = bitcast[DType.float32](raw)
+        # Guard both the tangent pole and division by a tiny tangent.
+        if (
+            magnitude < 0x0080_0000
+            or abs(angle) > 8
+            or abs(sin(angle)) < Float32(0.25)
+            or abs(cos(angle)) < Float32(0.25)
+        ):
+            return (UInt32(0), True)
+        return (bitcast[DType.uint32](Float32(1) / tan(angle)), False)
     if op == DEGREES or op == RADIANS:
         if magnitude == 0 or magnitude == 0x7F80_0000:
             return (raw, False)
