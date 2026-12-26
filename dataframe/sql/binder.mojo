@@ -4197,12 +4197,13 @@ struct _Binder(Movable):
         try:
             if name == "min" or name == "max":
                 return window_extreme(
-                    value, name == "max", frame, columns, steps
+                    value, name == "max", dtype, frame, columns, steps
                 )
             # As numbers, whose least and greatest say the same.
             return window_extreme(
                 value.cast(DataType.UINT8),
                 name == "bool_or",
+                DataType.UINT8,
                 frame,
                 columns,
                 steps,

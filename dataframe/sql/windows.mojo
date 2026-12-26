@@ -277,13 +277,42 @@ def window_mean(
 def window_extreme(
     value: Expr,
     greatest: Bool,
+    dtype: DataType,
     frame: WindowFrame,
     columns: WindowColumns,
     mut steps: WindowSteps,
 ) raises -> Expr:
     """The frame's least or greatest value, skipping nulls; null for a
-    frame without values. A frame that starts with the partition or ends
-    with it reads a running value at its other edge."""
+    frame without values. `dtype` is `value`'s type. For floats NaN orders
+    above every number, infinity included: the least value is NaN only in a
+    frame that holds nothing else, and the greatest is NaN in any frame that
+    holds one."""
+    if not dtype.is_float():
+        return _extreme(value, greatest, frame, columns, steps)
+    # The running values skip NaN and the rolling ones return it, so either
+    # would order NaN its own way. Both read the numbers alone, and how many
+    # NaN each frame holds decides the rest.
+    var numbers = when(value.is_not_nan()).then(value).end()
+    var best = _extreme(numbers, greatest, frame, columns, steps)
+    var nan_rows = when(value.is_nan()).then(lit(True)).end()
+    var nans = window_count(Optional[Expr](nan_rows^), frame, columns, steps)
+    var has_nan = nans > _number(0)
+    var nan = lit(Float64(FloatLiteral.nan)).cast(dtype)
+    if greatest:
+        return when(has_nan).then(nan).otherwise(best)
+    return when(best.is_null() & has_nan).then(nan).otherwise(best)
+
+
+def _extreme(
+    value: Expr,
+    greatest: Bool,
+    frame: WindowFrame,
+    columns: WindowColumns,
+    mut steps: WindowSteps,
+) raises -> Expr:
+    """The frame's least or greatest value, skipping nulls, for values
+    without NaN. A frame that starts with the partition or ends with it
+    reads a running value at its other edge."""
     if frame.first == PARTITION_EDGE:
         var running = value.cum_max() if greatest else value.cum_min()
         var best = steps.column(running.forward_fill().over(columns.partition))

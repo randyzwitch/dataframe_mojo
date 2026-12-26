@@ -348,6 +348,147 @@ def test_least_and_greatest_of_frames_bounded_on_both_sides() raises:
     )
 
 
+def _nan_frames() raises -> Dict[String, DataFrame]:
+    """Partitions of floats with NaN: among numbers, at the end, alone,
+    beside nulls, and beside the infinities."""
+    var nan = Float64(FloatLiteral.nan)
+    var inf = Float64(FloatLiteral.infinity)
+    var frames = Dict[String, DataFrame]()
+    frames["n"] = DataFrame(
+        [
+            Series(
+                "g",
+                Column[String](
+                    [
+                        "a",
+                        "a",
+                        "a",
+                        "a",
+                        "b",
+                        "b",
+                        "b",
+                        "c",
+                        "c",
+                        "c",
+                        "d",
+                        "d",
+                        "d",
+                        "d",
+                        "d",
+                        "f",
+                        "f",
+                        "f",
+                        "f",
+                    ]
+                ),
+            ),
+            Series(
+                "i",
+                Column[Int64](
+                    [0, 1, 2, 3, 0, 1, 2, 0, 1, 2, 0, 1, 2, 3, 4, 0, 1, 2, 3]
+                ),
+            ),
+            Series(
+                "x",
+                Column[Float64](
+                    [
+                        1,
+                        nan,
+                        2,
+                        3,
+                        1,
+                        2,
+                        nan,
+                        nan,
+                        nan,
+                        nan,
+                        0,
+                        nan,
+                        0,
+                        1,
+                        nan,
+                        inf,
+                        nan,
+                        -inf,
+                        1,
+                    ],
+                    [
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        False,
+                        True,
+                        False,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                    ],
+                ),
+            ),
+        ]
+    )
+    return frames^
+
+
+def _nan_gives(query: String, expected: String) raises:
+    var text = to_csv_string(sql(query, _nan_frames()).collect())
+    var rows = String(text[byte = 0 : text.byte_length() - 1]).replace(
+        "\n", " / "
+    )
+    assert_equal(rows, expected, query)
+
+
+def test_least_and_greatest_with_nan() raises:
+    """NaN orders above every number: the least value is NaN only in a
+    frame without numbers, and the greatest is NaN in any frame with a NaN,
+    whichever way the frame is computed."""
+
+    def over(frame: String) -> String:
+        return " OVER (PARTITION BY g ORDER BY i ROWS BETWEEN " + frame + ")"
+
+    var around = over("1 PRECEDING AND 1 FOLLOWING")
+    _nan_gives(
+        "SELECT g, i, min(x)"
+        + around
+        + " AS a, max(x)"
+        + around
+        + " AS b FROM n ORDER BY g, i",
+        "g,i,a,b / a,0,1.0,NaN / a,1,1.0,NaN / a,2,2.0,NaN / a,3,2.0,3.0"
+        " / b,0,1.0,2.0 / b,1,1.0,NaN / b,2,2.0,NaN / c,0,NaN,NaN"
+        " / c,1,NaN,NaN / c,2,NaN,NaN / d,0,NaN,NaN / d,1,NaN,NaN"
+        " / d,2,1.0,NaN / d,3,1.0,NaN / d,4,1.0,NaN / f,0,inf,NaN"
+        " / f,1,-inf,NaN / f,2,-inf,NaN / f,3,-inf,1.0",
+    )
+    _nan_gives(
+        "SELECT g, i, max(x)"
+        + over("UNBOUNDED PRECEDING AND CURRENT ROW")
+        + " AS a, min(x)"
+        + over("1 FOLLOWING AND UNBOUNDED FOLLOWING")
+        + " AS b, max(x)"
+        + over("2 PRECEDING AND 1 PRECEDING")
+        + " AS c, min(CAST(x AS FLOAT))"
+        + over("CURRENT ROW AND 2 FOLLOWING")
+        + " AS d FROM n ORDER BY g, i",
+        "g,i,a,b,c,d / a,0,1.0,2.0,,1.0 / a,1,NaN,2.0,1.0,2.0"
+        " / a,2,NaN,3.0,NaN,2.0 / a,3,NaN,,NaN,3.0 / b,0,1.0,2.0,,1.0"
+        " / b,1,2.0,NaN,1.0,2.0 / b,2,NaN,,2.0,NaN / c,0,NaN,NaN,,NaN"
+        " / c,1,NaN,NaN,NaN,NaN / c,2,NaN,,NaN,NaN / d,0,,1.0,,NaN"
+        " / d,1,NaN,1.0,,1.0 / d,2,NaN,1.0,NaN,1.0 / d,3,NaN,NaN,NaN,1.0"
+        " / d,4,NaN,,1.0,NaN / f,0,inf,-inf,,-inf / f,1,NaN,-inf,inf,-inf"
+        " / f,2,NaN,1.0,NaN,-inf / f,3,NaN,,NaN,1.0",
+    )
+
+
 def test_frames_without_rows() raises:
     """Offsets that leave nothing between them give every row an empty
     frame: its count is zero and everything else is null."""
