@@ -451,3 +451,68 @@ checks both limits, a rejected readback and a successful retry with the same
 input owners. It also checks reuse on the next query. Physical footprint
 can fluctuate independently of the query, so the test checks the headroom
 calculation without requiring a particular change in OS-reported bytes.
+
+### Measuring public counts
+
+The [public count benchmark](../../benchmarks/metal/bench_public_counts.mojo)
+filters nullable region labels by prefix, then keeps scores above 50 and
+counts total, valid and missing UInt64 readings. The text column has two
+unequal chunks. Every second or every 32nd row gets the prefix before
+nulls are applied. The benchmark checks each answer against a CPU result
+and independently derived counts. Inputs start in host memory.
+
+```sh
+pixi run --locked python scripts/build_package.py --output build/placement-package --provider metal
+pixi run --locked mojo build -O3 -j 1 --target-accelerator=metal:1 -I build/placement-package benchmarks/metal/bench_public_counts.mojo -o build/bench-public-counts
+unset DATAFRAME_ACCEL_MEMORY_LIMIT
+for pass in 1 2; do
+    for rows in 16384 262144 1048576; do
+        for stride in 2 32; do
+            DATAFRAME_HANDOFF_CALIBRATION='' DATAFRAME_THREADS=4 build/bench-public-counts "$rows" "$stride" 10
+        done
+    done
+done
+```
+
+The M1 Mac mini ran macOS 26.5.2, Mojo 1.3.0 (421b1046) and four CPU
+workers. Both passes used the same package at `bf62c97`. Each process
+rotated the first route per round. The table shows median elapsed
+milliseconds for 20 serial measurements per cell, excluding round zero
+in each process. The first forced Metal call in each process took 39.4 to 60.6
+ms. This includes initial GPU setup after the CPU reference run.
+The timer covers collection through the final host answer. Input
+construction, validation and profiling run outside it.
+
+| Rows | Stride | Selected | CPU | Auto | Metal | Metal 1 MiB | Split |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16,384 | 2 | 3,155 | 0.159 | 0.146 | 1.851 | 1.853 | 2.142 |
+| 16,384 | 32 | 197 | 0.151 | 0.145 | 1.845 | 1.827 | 1.996 |
+| 262,144 | 2 | 50,552 | 0.707 | 0.696 | 3.102 | 7.639 | 5.197 |
+| 262,144 | 32 | 3,160 | 0.639 | 0.635 | 3.104 | 7.685 | 3.116 |
+| 1,048,576 | 2 | 202,245 | 1.969 | 1.988 | 7.239 | 26.352 | 14.764 |
+| 1,048,576 | 32 | 12,639 | 1.839 | 1.768 | 7.213 | 26.261 | 6.288 |
+
+**Split** collects the score and reading columns after the Metal text
+filter and runs the remaining filter and counts on CPU. The other
+routes request the entire query in one call. Automatic placement
+reported `missing_calibration` with zero launches. CPU execution was
+faster than either forced Metal path for every input here. These
+measurements do not set a placement threshold.
+
+The largest input produced the following device counters. For split,
+only the first collection uses Metal. The peak is the maximum logical
+reservation within a scope, separate from process footprint.
+
+| Route | Completed launches | Waits | Upload bytes | Download bytes | Peak bytes |
+|---|---:|---:|---:|---:|---:|
+| Metal, either stride | 6 | 4 | 20,316,492 | 1,032 | 15,467,952 |
+| Metal 1 MiB, either stride | 90 | 60 | 20,321,184 | 1,184 | 1,048,570 |
+| Split, stride 2 | 6 | 4 | 15,876,123 | 1,813,948 | 10,934,061 |
+| Split, stride 32 | 6 | 4 | 15,876,123 | 128,736 | 10,091,453 |
+
+For the large input, combining the filters cut readback at both
+selectivities. It took less time than split with frequent matches and
+more time with sparse matches. The combined query uploads score data
+across the whole input. The split query only gathers scores for rows
+that passed the prefix test. The 1 MiB cap traded lower reservations
+for more windows and waits.
