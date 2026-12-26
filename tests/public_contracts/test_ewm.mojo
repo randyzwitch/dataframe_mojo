@@ -251,3 +251,169 @@ def test_ewm_variance_after_a_value_that_is_not_finite() raises:
         assert_equal(result.get(0).float64(), 0)
         for row in range(1, 4):
             assert_true(isnan(result.get(row).float64()))
+
+
+def _spread_frame(scale: Float64) raises -> DataFrame:
+    """1, 2, null, 4, 9, 3 times `scale`, in Float64 and in Float32."""
+    var base: List[Float64] = [1, 2, 0, 4, 9, 3]
+    var valid: List[Bool] = [True, True, False, True, True, True]
+    var wide = List[Float64]()
+    var narrow = List[Float32]()
+    for value in base:
+        wide.append(value * scale)
+        narrow.append(Float32(value * scale))
+    return DataFrame(
+        [
+            Series("x", Column[Float64](wide^, valid.copy())),
+            Series("n", Column[Float32](narrow^, valid.copy())),
+            Series("g", Column[Int64]([0, 0, 0, 0, 0, 0])),
+        ]
+    )
+
+
+def _spread_exprs(name: String) raises -> List[Expr]:
+    var x = col(name)
+    return [
+        x.ewm_std(alpha=0.5).alias("std"),
+        x.ewm_std(alpha=0.3, adjust=False, bias=True).alias("plain"),
+        x.ewm_std(alpha=0.5, ignore_nulls=True, min_samples=2).alias("skip"),
+        x.ewm_std(alpha=0.5).over("g").alias("over"),
+        x.ewm_var(alpha=0.5).alias("var"),
+        x.ewm_var(alpha=0.3, adjust=False, bias=True).alias("plain_var"),
+    ]
+
+
+def _assert_scaled(
+    result: DataFrame,
+    unit: DataFrame,
+    name: String,
+    factor: Float64,
+    tolerance: Float64,
+    label: String,
+) raises:
+    """`result`'s column is `unit`'s times `factor`, nulls where it has."""
+    var wanted = unit.column(name).cast(DataType.FLOAT64)
+    var found = result.column(name).cast(DataType.FLOAT64)
+    for row in range(unit.height()):
+        var expected = wanted.get(row)
+        var actual = found.get(row)
+        var place = label + " " + name + " row " + String(row)
+        assert_equal(actual.is_null(), expected.is_null(), place)
+        if expected.is_null():
+            continue
+        var e = expected.float64() * factor
+        var a = actual.float64()
+        assert_true(
+            abs(a - e) <= tolerance * abs(e),
+            place + ": " + String(a) + " != " + String(e),
+        )
+
+
+def test_ewm_deviation_and_variance_at_any_scale() raises:
+    """A deviation is as large as the values, so it is right wherever they
+    fit, though their squares do not; a variance wherever it fits."""
+    var unit = _spread_frame(1).select_exprs(_spread_exprs("x"))
+    assert_true(abs(unit.item(1, "std").float64() - 0.7071067811865476) < 1e-15)
+    for scale in [1e-300, 1e-200, 1e-150, 1.0, 1e150, 1e200, 1e300]:
+        var frame = _spread_frame(scale)
+        var label = "scale " + String(scale)
+        var eager = chunk_layout(frame).select_exprs(_spread_exprs("x"))
+        var lazy = frame.lazy().select_exprs(_spread_exprs("x")).collect()
+        for result in [eager.copy(), lazy^]:
+            for name in ["std", "plain", "skip", "over"]:
+                _assert_scaled(result, unit, name, scale, 1e-12, label)
+            if scale >= 1e-150 and scale <= 1e150:
+                for name in ["var", "plain_var"]:
+                    _assert_scaled(
+                        result, unit, name, scale * scale, 1e-12, label
+                    )
+        var column = frame.column("x").ewm_std(alpha=0.5).rename("std")
+        _assert_scaled(DataFrame([column^]), unit, "std", scale, 1e-12, label)
+    # A variance that does not fit is infinite or zero, not NaN.
+    var huge = _spread_frame(1e200).column("x").ewm_var(alpha=0.5)
+    var tiny = _spread_frame(1e-200).column("x").ewm_var(alpha=0.5)
+    for row in [1, 3, 4, 5]:
+        assert_true(huge.get(row).float64() > 1e308, "huge variance")
+        assert_equal(tiny.get(row).float64(), 0, "tiny variance")
+
+
+def test_ewm_deviation_at_any_scale_in_float32() raises:
+    """Float32 squares leave its range past about 1e19 and under 1e-19."""
+    var unit = _spread_frame(1).select_exprs(_spread_exprs("n"))
+    assert_true(unit.column("std").dtype() == DataType.FLOAT32)
+    for scale in [1e-38, 1e-30, 1e-12, 1.0, 1e12, 1e30, 1e37]:
+        var frame = _spread_frame(scale)
+        var label = "float32 scale " + String(scale)
+        var eager = chunk_layout(frame).select_exprs(_spread_exprs("n"))
+        var lazy = frame.lazy().select_exprs(_spread_exprs("n")).collect()
+        for result in [eager.copy(), lazy^]:
+            assert_true(result.column("std").dtype() == DataType.FLOAT32)
+            for name in ["std", "plain", "skip", "over"]:
+                _assert_scaled(result, unit, name, scale, 1e-5, label)
+            if scale >= 1e-12 and scale <= 1e12:
+                for name in ["var", "plain_var"]:
+                    _assert_scaled(
+                        result, unit, name, scale * scale, 1e-5, label
+                    )
+
+
+def test_ewm_deviation_scales_each_partition_on_its_own() raises:
+    """Partitions of very different sizes in one column, values of very
+    different sizes in one partition, zeros, and an infinity among large
+    values."""
+    var base: List[Float64] = [1, 2, 4, 9, 3]
+    var scales: List[Float64] = [1e250, 1, 1e-250, 0]
+    var values = List[Float64]()
+    var groups = List[Int64]()
+    for row in range(len(base)):
+        for g in range(len(scales)):
+            values.append(base[row] * scales[g])
+            groups.append(Int64(g))
+    var frame = DataFrame(
+        [
+            Series("x", Column[Float64](values^)),
+            Series("g", Column[Int64](groups^)),
+        ]
+    )
+    var unit = Series("x", Column[Float64](base.copy())).ewm_std(alpha=0.5)
+    var exprs: List[Expr] = [col("x").ewm_std(alpha=0.5).over("g").alias("s")]
+    var eager = chunk_layout(frame).select_exprs(exprs)
+    var lazy = frame.lazy().select_exprs(exprs).collect()
+    for result in [eager.copy(), lazy^]:
+        for row in range(1, len(base)):
+            for g in range(len(scales)):
+                var e = unit.get(row).float64() * scales[g]
+                var a = result.item(row * len(scales) + g, "s").float64()
+                assert_true(
+                    abs(a - e) <= 1e-12 * e,
+                    "group "
+                    + String(g)
+                    + " row "
+                    + String(row)
+                    + ": "
+                    + String(a)
+                    + " != "
+                    + String(e),
+                )
+    # Small values beside large ones count for nothing against them, and
+    # the deviation is that of the large ones.
+    var mixed = Series(
+        "x", Column[Float64]([1e200, 1e-200, 4e200, 1.0, 3e200])
+    ).ewm_std(alpha=0.5)
+    var alone = Series("x", Column[Float64]([1.0, 0, 4, 0, 3])).ewm_std(
+        alpha=0.5
+    )
+    for row in range(1, 5):
+        var e = alone.get(row).float64() * 1e200
+        var a = mixed.get(row).float64()
+        assert_true(abs(a - e) <= 1e-12 * e, String(a) + " != " + String(e))
+    # Before an infinity the large values still have their deviation; from
+    # it on there is none.
+    var inf = Float64(1) / Float64(0)
+    var broken = Series(
+        "x", Column[Float64]([1e200, 2e200, inf, 4e200])
+    ).ewm_std(alpha=0.5)
+    var e = unit.get(1).float64() * 1e200
+    assert_true(abs(broken.get(1).float64() - e) <= 1e-12 * e)
+    assert_true(isnan(broken.get(2).float64()))
+    assert_true(isnan(broken.get(3).float64()))
