@@ -285,6 +285,7 @@ def execute_row_filter(
         var base = 0
         var size = frame.height()
         var mapped = zero_copy
+        var predicate_frame = plan.predicate_frame(frame)
         timings.upload_ns = Int(perf_counter_ns()) - started
         while base < frame.height():
             size = min(size, frame.height() - base)
@@ -292,8 +293,8 @@ def execute_row_filter(
             # Retry only a checked budget refusal. Forced mask modes are used
             # to measure a single allocation and must not change shape.
             var window = (
-                frame.copy() if size
-                == frame.height() else frame.slice(base, size)
+                predicate_frame.copy() if size
+                == frame.height() else predicate_frame.slice(base, size)
             )
             var attempt = _filter_window(
                 ctx, scope, plan, window, mapped, packed, empty, timings
