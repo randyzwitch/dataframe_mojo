@@ -35,10 +35,15 @@ comptime CASE = 20
 comptime CAST = 21
 """Args: value, then the type's arguments; text: type; flag: TRY_CAST."""
 comptime CALL = 22
-"""Text: function in lower case; args; flag: DISTINCT; filter; window."""
+"""Text: function in lower case; args; flag: DISTINCT; filter; window;
+extra: `ignore nulls` when the call says IGNORE NULLS."""
 comptime SUBSCRIPT = 23  # args: value, index
 comptime TUPLE = 24  # args: items
 comptime LIST_LITERAL = 25  # args: items
+comptime FLOAT_LITERAL = 26
+"""Text: the value's 64 bits, read as a signed whole number. Only a parameter
+makes one: digits written in a query are a NUMBER_LITERAL, and text keeps
+every float exactly, NaN and the infinities included."""
 
 # Table kinds.
 comptime NAMED_TABLE = 0  # name
@@ -73,6 +78,9 @@ struct SqlExpr(Copyable):
     var column: Int
     """For a column that `*` stands for, its position among the columns in
     FROM; otherwise -1."""
+    var parameter: Int
+    """For a literal that a parameter's value became, the parameter's number
+    from 1; otherwise 0."""
     var depth: Int
 
     def __init__(
@@ -103,7 +111,21 @@ struct SqlExpr(Copyable):
         self.window = -1
         self.query = query
         self.column = -1
+        self.parameter = 0
         self.depth = 1
+
+
+@fieldwise_init
+struct SqlParameter(Copyable):
+    """A value passed beside the query, as the literal that would write it:
+    `kind` is a literal kind, and `text` and `flag` are what a node of that
+    kind holds. A number's `text` has no sign; `negative` carries it, as a
+    written `-5` is a minus applied to `5`."""
+
+    var kind: Int
+    var text: String
+    var flag: Bool
+    var negative: Bool
 
 
 @fieldwise_init

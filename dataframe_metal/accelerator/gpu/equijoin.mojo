@@ -219,7 +219,7 @@ def locate_join_ranges(
     while lo < hi:
         var mid = lo + (hi - lo) // 2
         var other = Int(sorted_build[unsafe_offset=mid])
-        var order = compare_codes(
+        var order = compare_codes[DType.uint64](
             build, probe, Int(nbuild), Int(nprobe), planes, other, row
         )
         if order < 0:
@@ -238,7 +238,7 @@ def locate_join_ranges(
         var mid = lo + (hi - lo) // 2
         var other = Int(sorted_build[unsafe_offset=mid])
         if (
-            compare_codes(
+            compare_codes[DType.uint64](
                 build, probe, Int(nbuild), Int(nprobe), planes, other, row
             )
             <= 0

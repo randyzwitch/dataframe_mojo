@@ -3,6 +3,7 @@ from dataframe.binding import (
     BoundExpr,
     bind,
 )
+from dataframe.column_names import ColumnNames
 from dataframe.expr import (
     ALL,
     ANY,
@@ -54,6 +55,7 @@ from dataframe.expr import (
     _set_node_children,
     col,
     node_children,
+    reduces_no_rows,
     subtree,
 )
 from dataframe.selector_expansion import (
@@ -62,7 +64,7 @@ from dataframe.selector_expansion import (
 from dataframe.series import (
     Series,
 )
-from std.memory import bitcast
+from std.memory import ArcPointer, bitcast
 from std.collections import (
     Dict,
     Optional,
@@ -76,11 +78,14 @@ def _bind_all(
     var expanded = expand_all(expressions, columns)
     var bound = List[BoundExpr]()
     var names = Dict[String, Bool]()
+    # Every expression reads the same list: where its names are, found
+    # once for all of them.
+    var positions = Optional(ArcPointer(ColumnNames()))
     for expression in expanded:
         if expression._name in names:
             raise Error("Duplicate expression output name: " + expression._name)
         names[expression._name] = True
-        bound.append(bind(expression, columns))
+        bound.append(bind(expression, columns, names=positions))
     return bound^
 
 
@@ -274,6 +279,10 @@ def _stream_reductions(
     if len(expressions) == 0:
         return False
     for expression in expressions:
+        # A reduction of a value that no row gives is of that one value;
+        # a streamed reduction would take it once per row.
+        if reduces_no_rows(expression):
+            return False
         ref nodes = expression._nodes
         var reachable = List[Bool](length=len(nodes), fill=False)
         reachable[len(nodes) - 1] = True
