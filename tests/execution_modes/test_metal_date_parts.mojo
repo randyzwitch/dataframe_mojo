@@ -114,3 +114,117 @@ def test_metal_naive_datetime_fields_negative_and_fractional_seconds() raises:
             [values.with_dtype(DataType.datetime(unit, "UTC"))]
         )
         assert_true(not plan_date_part(zoned.lazy().select(dt.hour())))
+
+
+# requires: metal
+def test_metal_extended_calendar_iso_and_clock_fields() raises:
+    from dataframe.time.calendar import days_from_civil
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var days = Series(
+        "t",
+        Column[Int64](
+            [
+                0,
+                days_from_civil(2000, 2, 29),
+                days_from_civil(2021, 1, 1),
+                days_from_civil(2019, 12, 30),
+                days_from_civil(1900, 2, 28),
+                0,
+            ],
+            [True, True, True, True, True, False],
+        ),
+    ).with_dtype(DataType.DATE)
+    var frame = DataFrame([days.slice(1, 5)])
+    var dt = col("t").dt()
+    var fields = [
+        dt.week(),
+        dt.iso_year(),
+        dt.century(),
+        dt.millennium(),
+        dt.days_in_month(),
+        dt.ordinal_day(),
+    ]
+    var answers: List[List[Int64]] = [
+        [9, 53, 1, 9],
+        [2000, 2020, 2020, 1900],
+        [20, 21, 21, 19],
+        [2, 3, 3, 2],
+        [29, 31, 31, 28],
+        [60, 1, 364, 59],
+    ]
+    for i in range(len(fields)):
+        var q = frame.lazy().select(fields[i].alias("value"))
+        var actual = execute_date_part(q)[0].copy()
+        for j in range(4):
+            assert_equal(actual.item(j, "value").int64(), answers[i][j])
+        assert_true(actual.item(4, "value").is_null())
+        assert_true(q.collect(engine="cpu").equals(actual))
+    var leap = frame.lazy().select(dt.is_leap_year())
+    var actual = execute_date_part(leap, False)[0].copy()
+    assert_true(
+        actual.equals(
+            DataFrame(
+                [
+                    Series(
+                        "t",
+                        Column[Bool](
+                            [True, False, False, False, False],
+                            [True, True, True, True, False],
+                        ),
+                    )
+                ]
+            )
+        )
+    )
+    assert_true(actual.equals(leap.collect(engine="cpu")))
+    for unit in ["ms", "us", "ns"]:
+        var dtype = DataType.datetime(unit)
+        var rate = dtype.per_second()
+        var ticks = Series("t", Column[Int64]([-1, 0, rate + 1])).with_dtype(
+            dtype
+        )
+        var times = DataFrame([ticks.copy()])
+        var nanos = Int64(1000000000) // rate
+        var exprs = [
+            dt.millisecond(),
+            dt.microsecond(),
+            dt.nanosecond(),
+            dt.date(),
+            dt.time(),
+        ]
+        var expected = Int64(1000000000) - nanos
+        var before: List[Int64] = [
+            expected // 1000000,
+            expected // 1000,
+            expected,
+            -1,
+            Int64(86400000000000) - nanos,
+        ]
+        for i in range(len(exprs)):
+            var q = times.lazy().select(exprs[i])
+            var result = execute_date_part(q)[0].copy()
+            var kind = (
+                DataType.DATE if i
+                == 3 else DataType.TIME if i
+                == 4 else DataType.INT64
+            )
+            assert_true(result.column("t").dtype() == kind)
+            assert_equal(
+                result.column("t").with_dtype(DataType.INT64).int64().value(0),
+                before[i],
+            )
+            assert_true(result.equals(q.collect(engine="cpu")))
+            var empty = times.clear()
+            var zero = execute_date_part(empty.lazy().select(exprs[i]))
+            assert_true(zero[0].column("t").dtype() == kind)
+    var clock = DataFrame(
+        [Series("t", Column[Int64]([123456789])).with_dtype(DataType.TIME)]
+    )
+    var micro = clock.lazy().select(dt.microsecond())
+    assert_equal(
+        execute_date_part(micro)[0].item(0, "t").int64(), Int64(123456)
+    )
+    assert_true(not plan_date_part(clock.lazy().select(dt.week())))
+    assert_true(not plan_date_part(frame.lazy().select(dt.date())))
