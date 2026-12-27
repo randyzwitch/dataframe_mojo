@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+  # Stacked pull requests into other branches run CI once retargeted to main.
   pull_request:
+    branches: [main]
   schedule:
     # Nightly full run on main: every contract area on both platforms.
     - cron: "0 7 * * *"
@@ -127,14 +129,15 @@ jobs:
 
   unit-macos:
     name: unit-macos (${{ matrix.area }}${{ matrix.shard > 0 && format('-{0}', matrix.shard) || '' }})
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests run the API and file-format areas on macOS; pushes to
-        # main, the nightly schedule and manual runs cover every area there.
-        # The public area is split into six shards, as on Linux: one job took
-        # over 100 minutes and set the wall time of a pull request.
-        area: ${{ fromJSON(github.event_name == 'pull_request' && '["public", "interchange"]' || '["public", "storage", "kernels", "planner", "execution", "interchange"]') }}
+        # macOS runs on pushes to main, the nightly schedule and manual runs,
+        # not on pull requests: GitHub runs few macOS jobs at once, and pull
+        # request jobs queued long enough to expire. The public area is split
+        # into six shards, as on Linux: one job took over 100 minutes.
+        area: [public, storage, kernels, planner, execution, interchange]
         shard: [0]
         include:
           - area: public
@@ -254,7 +257,7 @@ jobs:
   test-macos:
     # The existing check name, aggregating every macOS area job.
     name: test (macos-latest)
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     needs: unit-macos
     runs-on: ubuntu-latest
     steps:

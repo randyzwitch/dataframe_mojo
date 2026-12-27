@@ -311,6 +311,298 @@ def test_many_rows_in_shuffled_order() raises:
     assert_equal(to_csv_string(kept), "n,low\n14,299986\n")
 
 
+def test_least_and_greatest_of_frames_bounded_on_both_sides() raises:
+    """Frames near a partition's first or last row hold fewer rows, and a
+    frame with only nulls, or outside the partition, gives null."""
+    var around = " OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)"
+    _gives(
+        "SELECT id, min(v)"
+        + around
+        + " AS a, max(f)"
+        + around
+        + " AS b, max(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1"
+        " PRECEDING) AS c, min(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING"
+        " AND 3 FOLLOWING) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,10,1.5,,20 / 2,10,2.5,10,5 / 3,20,4.0,20,5"
+        " / 4,5,4.0,20,5 / 5,5,4.0,20,7 / 6,5,3.0,5,",
+    )
+    # Inside partitions, of text, wider than the table, and of one row.
+    _gives(
+        "SELECT id, max(v) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND CURRENT ROW) AS a, min(g)"
+        + around
+        + " AS b, max(v) OVER (ORDER BY id ROWS BETWEEN 10 PRECEDING AND 10"
+        " FOLLOWING) AS c, min(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW"
+        " AND CURRENT ROW) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,10,x,20,10 / 2,20,x,20,20 / 3,20,x,20,20 / 4,,x,20,"
+        " / 5,5,y,20,5 / 6,7,y,20,7",
+    )
+    _gives(
+        "SELECT id, bool_or(v > 10)"
+        + around
+        + " AS a, bool_and(v > 5)"
+        + around
+        + " AS b FROM t ORDER BY id",
+        "id,a,b / 1,true,true / 2,true,true / 3,true,true / 4,true,false"
+        " / 5,false,false / 6,false,false",
+    )
+
+
+def _nan_frames() raises -> Dict[String, DataFrame]:
+    """Partitions of floats with NaN: among numbers, at the end, alone,
+    beside nulls, and beside the infinities."""
+    var nan = Float64(FloatLiteral.nan)
+    var inf = Float64(FloatLiteral.infinity)
+    var frames = Dict[String, DataFrame]()
+    frames["n"] = DataFrame(
+        [
+            Series(
+                "g",
+                Column[String](
+                    [
+                        "a",
+                        "a",
+                        "a",
+                        "a",
+                        "b",
+                        "b",
+                        "b",
+                        "c",
+                        "c",
+                        "c",
+                        "d",
+                        "d",
+                        "d",
+                        "d",
+                        "d",
+                        "f",
+                        "f",
+                        "f",
+                        "f",
+                    ]
+                ),
+            ),
+            Series(
+                "i",
+                Column[Int64](
+                    [0, 1, 2, 3, 0, 1, 2, 0, 1, 2, 0, 1, 2, 3, 4, 0, 1, 2, 3]
+                ),
+            ),
+            Series(
+                "x",
+                Column[Float64](
+                    [
+                        1,
+                        nan,
+                        2,
+                        3,
+                        1,
+                        2,
+                        nan,
+                        nan,
+                        nan,
+                        nan,
+                        0,
+                        nan,
+                        0,
+                        1,
+                        nan,
+                        inf,
+                        nan,
+                        -inf,
+                        1,
+                    ],
+                    [
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        False,
+                        True,
+                        False,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                    ],
+                ),
+            ),
+        ]
+    )
+    return frames^
+
+
+def _nan_gives(query: String, expected: String) raises:
+    var text = to_csv_string(sql(query, _nan_frames()).collect())
+    var rows = String(text[byte = 0 : text.byte_length() - 1]).replace(
+        "\n", " / "
+    )
+    assert_equal(rows, expected, query)
+
+
+def test_least_and_greatest_with_nan() raises:
+    """NaN orders above every number: the least value is NaN only in a
+    frame without numbers, and the greatest is NaN in any frame with a NaN,
+    whichever way the frame is computed."""
+
+    def over(frame: String) -> String:
+        return " OVER (PARTITION BY g ORDER BY i ROWS BETWEEN " + frame + ")"
+
+    var around = over("1 PRECEDING AND 1 FOLLOWING")
+    _nan_gives(
+        "SELECT g, i, min(x)"
+        + around
+        + " AS a, max(x)"
+        + around
+        + " AS b FROM n ORDER BY g, i",
+        "g,i,a,b / a,0,1.0,NaN / a,1,1.0,NaN / a,2,2.0,NaN / a,3,2.0,3.0"
+        " / b,0,1.0,2.0 / b,1,1.0,NaN / b,2,2.0,NaN / c,0,NaN,NaN"
+        " / c,1,NaN,NaN / c,2,NaN,NaN / d,0,NaN,NaN / d,1,NaN,NaN"
+        " / d,2,1.0,NaN / d,3,1.0,NaN / d,4,1.0,NaN / f,0,inf,NaN"
+        " / f,1,-inf,NaN / f,2,-inf,NaN / f,3,-inf,1.0",
+    )
+    _nan_gives(
+        "SELECT g, i, max(x)"
+        + over("UNBOUNDED PRECEDING AND CURRENT ROW")
+        + " AS a, min(x)"
+        + over("1 FOLLOWING AND UNBOUNDED FOLLOWING")
+        + " AS b, max(x)"
+        + over("2 PRECEDING AND 1 PRECEDING")
+        + " AS c, min(CAST(x AS FLOAT))"
+        + over("CURRENT ROW AND 2 FOLLOWING")
+        + " AS d FROM n ORDER BY g, i",
+        "g,i,a,b,c,d / a,0,1.0,2.0,,1.0 / a,1,NaN,2.0,1.0,2.0"
+        " / a,2,NaN,3.0,NaN,2.0 / a,3,NaN,,NaN,3.0 / b,0,1.0,2.0,,1.0"
+        " / b,1,2.0,NaN,1.0,2.0 / b,2,NaN,,2.0,NaN / c,0,NaN,NaN,,NaN"
+        " / c,1,NaN,NaN,NaN,NaN / c,2,NaN,,NaN,NaN / d,0,,1.0,,NaN"
+        " / d,1,NaN,1.0,,1.0 / d,2,NaN,1.0,NaN,1.0 / d,3,NaN,NaN,NaN,1.0"
+        " / d,4,NaN,,1.0,NaN / f,0,inf,-inf,,-inf / f,1,NaN,-inf,inf,-inf"
+        " / f,2,NaN,1.0,NaN,-inf / f,3,NaN,,NaN,1.0",
+    )
+
+
+def test_frames_without_rows() raises:
+    """Offsets that leave nothing between them give every row an empty
+    frame: its count is zero and everything else is null."""
+    var before = " OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING)"
+    _gives(
+        "SELECT id, count(*)"
+        + before
+        + " AS n, count(v) OVER (ORDER BY id ROWS BETWEEN 3 FOLLOWING AND 2"
+        " FOLLOWING) AS m, sum(v)"
+        + before
+        + " AS s, avg(v)"
+        + before
+        + " AS a, max(v)"
+        + before
+        + " AS x, first_value(v)"
+        + before
+        + " AS f, nth_value(v, 1)"
+        + before
+        + " AS h FROM t ORDER BY id",
+        "id,n,m,s,a,x,f,h / 1,0,0,,,,, / 2,0,0,,,,, / 3,0,0,,,,, / 4,0,0,,,,,"
+        " / 5,0,0,,,,, / 6,0,0,,,,,",
+    )
+    # A frame written to run backward is an error, whatever its offsets.
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1"
+        " PRECEDING) FROM t",
+        20,
+        "a frame that starts at a FOLLOWING row cannot end",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND"
+        " CURRENT ROW) FROM t",
+        20,
+        "a frame that starts at a FOLLOWING row cannot end",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 1"
+        " PRECEDING) FROM t",
+        20,
+        "a frame that starts at the current row cannot end",
+    )
+
+
+def test_ignore_nulls() raises:
+    _gives(
+        "SELECT id, lag(f IGNORE NULLS) OVER (ORDER BY id) AS a, lead(v, 1,"
+        " -1 IGNORE NULLS) OVER (ORDER BY id) AS b, lag(v, 2 IGNORE NULLS)"
+        " OVER (PARTITION BY g ORDER BY id) AS c, lag(v RESPECT NULLS) OVER"
+        " (ORDER BY id) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,,20,, / 2,1.5,20,,10 / 3,1.5,5,10,20 / 4,2.5,5,,20"
+        " / 5,4.0,7,, / 6,0.5,-1,,5",
+    )
+    _gives(
+        "SELECT id, first_value(v IGNORE NULLS) OVER (ORDER BY id DESC) AS a,"
+        " last_value(f IGNORE NULLS) OVER (ORDER BY id) AS b, first_value(f"
+        " IGNORE NULLS) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1"
+        " FOLLOWING) AS c, last_value(v IGNORE NULLS) OVER (ORDER BY id ROWS"
+        " BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,7,1.5,1.5,20 / 2,7,1.5,1.5,20 / 3,7,2.5,2.5,20"
+        " / 4,7,4.0,2.5,5 / 5,7,0.5,4.0,7 / 6,7,3.0,0.5,7",
+    )
+    # Frames that start or end away from the current row, and by peers.
+    _gives(
+        "SELECT id, last_value(v IGNORE NULLS) OVER (ORDER BY id ROWS BETWEEN"
+        " 2 FOLLOWING AND UNBOUNDED FOLLOWING) AS a, first_value(v IGNORE"
+        " NULLS) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 3"
+        " PRECEDING) AS b, first_value(v IGNORE NULLS) OVER (PARTITION BY g"
+        " ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS c,"
+        " last_value(v IGNORE NULLS) OVER (ORDER BY f RANGE BETWEEN UNBOUNDED"
+        " PRECEDING AND CURRENT ROW) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,7,,10,10 / 2,7,,20,20 / 3,7,,20,20 / 4,7,10,5,7"
+        " / 5,,10,5,5 / 6,,10,7,7",
+    )
+    _gives(
+        "SELECT id, last_value(f IGNORE NULLS) OVER (ORDER BY v RANGE BETWEEN"
+        " CURRENT ROW AND CURRENT ROW) AS b FROM t ORDER BY id",
+        "id,b / 1,1.5 / 2,2.5 / 3,2.5 / 4,4.0 / 5,0.5 / 6,3.0",
+    )
+    _fails(
+        "SELECT sum(v IGNORE NULLS) OVER (ORDER BY id) FROM t",
+        8,
+        "IGNORE NULLS applies to LAG, LEAD, FIRST_VALUE and LAST_VALUE, not"
+        " to SUM",
+    )
+    _fails(
+        "SELECT rank(IGNORE NULLS) OVER (ORDER BY id) FROM t",
+        8,
+        "not to RANK",
+    )
+    _fails(
+        "SELECT abs(v IGNORE NULLS) FROM t",
+        14,
+        "IGNORE NULLS and RESPECT NULLS need a window function",
+    )
+
+
+def test_nth_value_of_frames_that_start_at_a_row() raises:
+    _gives(
+        "SELECT id, nth_value(v, 2) OVER (ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND CURRENT ROW) AS a, nth_value(v, 2) OVER (ORDER BY id"
+        " ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING) AS b, nth_value(v, 3) OVER"
+        " (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS c,"
+        " nth_value(v, 1) OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND 1 PRECEDING) AS d FROM t ORDER BY id",
+        "id,a,b,c,d / 1,,20,, / 2,20,20,5,10 / 3,20,20,7,20 / 4,,20,,"
+        " / 5,5,,, / 6,7,5,,",
+    )
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW EXCLUDE NO OTHERS) AS s FROM t ORDER BY id",
+        "id,s / 1,10 / 2,30 / 3,40 / 4,20 / 5,5 / 6,12",
+    )
+
+
 def test_window_errors_name_the_place() raises:
     _fails(
         "SELECT id FROM t WHERE row_number() OVER (ORDER BY id) = 1",
@@ -380,14 +672,32 @@ def test_window_forms_not_supported_yet_are_named() raises:
         "COUNT(DISTINCT ...) over a frame that is part of the partition",
     )
     _fails(
-        "SELECT min(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1"
-        " FOLLOWING) FROM t",
+        "SELECT median(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 3"
+        " PRECEDING) FROM t",
         8,
-        "a bound on both sides are not supported yet",
+        "MEDIAN over a frame that is part of the partition is not supported",
     )
     _fails(
-        "SELECT nth_value(v, 2) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING"
-        " AND CURRENT ROW) FROM t",
+        "SELECT nth_value(v, 2) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW"
+        " AND UNBOUNDED FOLLOWING) FROM t",
         8,
-        "NTH_VALUE over a frame that starts after its partition does",
+        "NTH_VALUE over a RANGE frame that starts at the current row is not"
+        " supported yet",
+    )
+    _fails(
+        "SELECT nth_value(v, 2 IGNORE NULLS) OVER (ORDER BY id) FROM t",
+        8,
+        "NTH_VALUE with IGNORE NULLS is not supported yet",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW EXCLUDE CURRENT ROW) FROM t",
+        74,
+        "EXCLUDE in a window is not supported yet",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN id PRECEDING AND"
+        " CURRENT ROW) FROM t",
+        46,
+        "a frame's offset must be a whole number",
     )
