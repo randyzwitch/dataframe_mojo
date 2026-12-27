@@ -228,19 +228,72 @@ def vector_fold(
     return _fold[DType.float64](left, right, kind, arrays)
 
 
+struct _QueryNorms[D: DType](Copyable, Movable):
+    """What cosine similarity needs from a vector that meets every row of
+    a column: its squared norm, its largest magnitude, and its squared
+    norm after dividing by that magnitude. Each is a sum over the query's
+    own elements in index order, so computing it once gives the bits a
+    per-row recomputation would."""
+
+    var norm: Scalar[Self.D]
+    var largest: Scalar[Self.D]
+    var scaled_norm: Scalar[Self.D]
+
+    def __init__(out self):
+        self.norm = 0
+        self.largest = 0
+        self.scaled_norm = 0
+
+    def __init__(out self, values: Column[Scalar[Self.D]]):
+        self.norm = 0
+        self.largest = 0
+        self.scaled_norm = 0
+        for k in range(len(values)):
+            var x = values._get(k)
+            self.norm += x * x
+            self.largest = max(self.largest, abs(x))
+        if self.largest != 0 and isfinite(self.largest):
+            for k in range(len(values)):
+                var x = values._get(k) / self.largest
+                self.scaled_norm += x * x
+
+
+def _first_null[
+    D: DType
+](values: Column[Scalar[D]], start: Int, count: Int) -> Int:
+    """The place of the first null among `count` values from `start`, or
+    `count` when every one is valid."""
+    for k in range(count):
+        if not values._valid(start + k):
+            return k
+    return count
+
+
 def _fold[
     D: DType
 ](left: Series, right: Series, kind: Int, arrays: Bool) raises -> Series:
     var name = vector_fold_name(kind, arrays)
-    var pair = _pair(left, right)
-    ref a = pair[0]
-    ref b = pair[1]
-    var n = len(a)
+    var a = _lists(left)
+    var b = _lists(right)
+    # A one-row operand is a query vector that meets every row of the
+    # other side. It stays one row: its elements are read again for each
+    # row, so nothing of size rows x width is built for it.
+    var query_a = len(a) == 1 and len(b) != 1
+    var query_b = len(b) == 1 and len(a) != 1
+    if not query_a and not query_b and len(a) != len(b):
+        raise Error(
+            "vector operands have different lengths: "
+            + String(len(a))
+            + " and "
+            + String(len(b))
+        )
+    var n = len(b) if query_a else len(a)
     var float_type = DataType.FLOAT32 if D == DType.float32 else (
         DataType.FLOAT64
     )
-    var xa = a.child()
-    var xb = b.child()
+    # The query's elements alone are cast, not the child they sit in.
+    var xa = a.row(0) if query_a else a.child()
+    var xb = b.row(0) if query_b else b.child()
     if xa.dtype() != float_type:
         xa = xa.cast(float_type)
     if xb.dtype() != float_type:
@@ -249,26 +302,52 @@ def _fold[
     ref cb = xb._data[Column[Scalar[D]]]
     var out = List[Scalar[D]](unsafe_uninit_length=n)
     var valid = List[Bool](unsafe_uninit_length=n)
+    var a_valid = a._valid(0) if query_a else True
+    var b_valid = b._valid(0) if query_b else True
+    # Where the query's first null element is (its length when it has
+    # none): found once, it fails every row the query meets.
+    var a_hole = _first_null[D](ca, 0, len(ca)) if query_a else 0
+    var b_hole = _first_null[D](cb, 0, len(cb)) if query_b else 0
+    var reuse = kind == VECTOR_COSINE_SIMILARITY and (query_a or query_b)
+    var norms = _QueryNorms[D]()
+    if reuse and query_a:
+        norms = _QueryNorms[D](ca)
+    elif reuse:
+        norms = _QueryNorms[D](cb)
     for i in range(n):
         out[i] = 0
-        valid[i] = a._valid(i) and b._valid(i)
+        valid[i] = (a_valid if query_a else a._valid(i)) and (
+            b_valid if query_b else b._valid(i)
+        )
         if not valid[i]:
             continue
-        var count = a._physical_count(i)
-        if count != b._physical_count(i):
-            raise _length_error(name, i, count, b._physical_count(i))
-        var sa = a._start(i)
-        var sb = b._start(i)
-        for k in range(count):
-            if not ca._valid(sa + k):
-                raise Error(name + ": left argument can not contain nulls")
-            if not cb._valid(sb + k):
-                raise Error(name + ": right argument can not contain nulls")
+        var count = len(ca) if query_a else a._physical_count(i)
+        var other = len(cb) if query_b else b._physical_count(i)
+        if count != other:
+            raise _length_error(name, i, count, other)
+        var sa = 0 if query_a else a._start(i)
+        var sb = 0 if query_b else b._start(i)
+        # The first null element of the row fails it, the left one when
+        # both sides hold one at the same place.
+        var hole_a = a_hole if query_a else _first_null[D](ca, sa, count)
+        var hole_b = b_hole if query_b else _first_null[D](cb, sb, count)
+        if hole_a < count and hole_a <= hole_b:
+            raise Error(name + ": left argument can not contain nulls")
+        if hole_b < count:
+            raise Error(name + ": right argument can not contain nulls")
         if kind == VECTOR_COSINE_SIMILARITY:
             if count == 0:
                 valid[i] = False
                 continue
-            out[i] = _cosine[D](ca, cb, sa, sb, count)
+            if reuse:
+                # Products commute exactly, so one routine serves a query
+                # on either side.
+                if query_a:
+                    out[i] = _cosine_query[D](ca, cb, sb, count, norms)
+                else:
+                    out[i] = _cosine_query[D](cb, ca, sa, count, norms)
+            else:
+                out[i] = _cosine[D](ca, cb, sa, sb, count)
         elif kind == VECTOR_DISTANCE:
             var total = Scalar[D](0)
             for k in range(count):
@@ -326,6 +405,53 @@ def _cosine[
         norm_a += x * x
         norm_b += y * y
     return _clamp(dot / sqrt(norm_a * norm_b))
+
+
+def _cosine_query[
+    D: DType
+](
+    query: Column[Scalar[D]],
+    rows: Column[Scalar[D]],
+    start: Int,
+    count: Int,
+    known: _QueryNorms[D],
+) -> Scalar[D]:
+    """_cosine of the whole of `query` with `count` elements of `rows`
+    from `start`, taking the query's sums from `known`. Each sum runs over
+    the same elements in the same order as in _cosine, and the products
+    that join the two sides commute, so the result has the same bits."""
+    var dot = Scalar[D](0)
+    var norm = Scalar[D](0)
+    for k in range(count):
+        var y = rows._get(start + k)
+        dot += query._get(k) * y
+        norm += y * y
+    # As in _cosine: below the smallest normal float the product has
+    # lost precision.
+    comptime TINY = Scalar[D](
+        1.1754943508222875e-38
+    ) if D == DType.float32 else Scalar[D](2.2250738585072014e-308)
+    var norms = known.norm * norm
+    if isfinite(dot) and isfinite(norms) and norms >= TINY:
+        return _clamp(dot / sqrt(norms))
+    var largest = Scalar[D](0)
+    for k in range(count):
+        largest = max(largest, abs(rows._get(start + k)))
+    if (
+        known.largest == 0
+        or largest == 0
+        or not isfinite(known.largest)
+        or not isfinite(largest)
+    ):
+        return nan[D]()
+    dot = 0
+    norm = 0
+    for k in range(count):
+        var x = query._get(k) / known.largest
+        var y = rows._get(start + k) / largest
+        dot += x * y
+        norm += y * y
+    return _clamp(dot / sqrt(known.scaled_norm * norm))
 
 
 def _clamp[D: DType](value: Scalar[D]) -> Scalar[D]:
