@@ -1211,11 +1211,12 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         `maintain_order` says (it is accepted for compatibility).
 
         Runs as a stable sort of this plan's rows followed by `other`'s.
-        Each input is then one ascending run, which the sort finds and
-        merges in one pass instead of sorting from scratch. Inputs that are
-        not sorted come out fully sorted by `key`, at the cost of a full
-        sort. A later sort on the same keys finds its input already in that
-        order and is dropped from the plan."""
+        With one key of a number, temporal or decimal type, the sort reads
+        the key once, finds each input as one ascending run and merges the
+        two: only keys are compared and rows copied. Other keys, and inputs
+        that are not sorted, take the full sort, so unsorted inputs still
+        come out sorted by `key`. A later sort on the same keys finds its
+        input already in that order and is dropped from the plan."""
         _ = maintain_order
         if len(key) == 0:
             raise Error("merge_sorted needs at least one key column")
