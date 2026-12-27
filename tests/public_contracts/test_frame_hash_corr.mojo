@@ -5,8 +5,10 @@ for the matrix."""
 from std.math import isnan
 from std.testing import assert_almost_equal, assert_equal, assert_raises
 from std.testing import assert_true
-from dataframe import Column, DataFrame, DataType, Series, as_struct, col
+from dataframe import Column, DataFrame, DataType, Expr, Series, as_struct
+from dataframe import col
 from dataframe import concat
+from tests.support.coverage_generators import chunk_layout, offset_layout
 
 
 def _ints(name: String, values: List[Int64]) raises -> Series:
@@ -67,6 +69,57 @@ def test_hash_rows_chunked_and_empty() raises:
     assert_equal(len(one.clear().hash_rows()), 0)
     with assert_raises(contains="at least one column"):
         _ = DataFrame(List[Series]()).hash_rows()
+
+
+def test_hash_rows_values_do_not_depend_on_layout() raises:
+    # Strings shorter and longer than a hash word, a null in each column,
+    # NaN and both zeros. The values are those of the release that hashed
+    # every row's stored key bytes: eager and lazy, contiguous, offset and
+    # chunked columns all give them.
+    var nan = Float64(0) / Float64(0)
+    var frame = DataFrame(
+        [
+            _nullable_ints(
+                "a", [1, 2, 1, 0, -5, 2], [True, True, True, False, True, True]
+            ),
+            _strings(
+                "s",
+                ["x", "", "x", "longer than eight bytes", "exactly8", ""],
+            ),
+            Series(
+                "f",
+                Column[Float64](
+                    [0.0, -0.0, nan, 1.5, 2.5, 0.0],
+                    [True, True, True, True, False, True],
+                ),
+            ),
+        ]
+    )
+    var recorded: List[UInt64] = [
+        UInt64(3809332212930673791),
+        UInt64(18337211379887186764),
+        UInt64(3004642530290611463),
+        UInt64(7613214004805188341),
+        UInt64(14947749742087654922),
+        UInt64(18337211379887186764),
+    ]
+    var fields: List[Expr] = [col("a"), col("s"), col("f")]
+    for source in [frame.copy(), offset_layout(frame), chunk_layout(frame)]:
+        var eager = source.hash_rows(seed=7)
+        var lazy = (
+            source.lazy()
+            .select_exprs([as_struct(fields).hash(7).alias("h")])
+            .collect(batch_size=4)
+            .column("h")
+        )
+        assert_equal(len(eager), 6)
+        assert_equal(len(lazy), 6)
+        for i in range(6):
+            assert_equal(eager.get(i).numeric[DType.uint64](), recorded[i])
+            assert_equal(lazy.get(i).numeric[DType.uint64](), recorded[i])
+    # Rows 1 and 5 are equal (-0.0 is 0.0); no other pair is.
+    assert_equal(recorded[1], recorded[5])
+    assert_true(recorded[0] != recorded[2])
 
 
 # corr
