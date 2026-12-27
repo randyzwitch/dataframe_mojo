@@ -2,6 +2,7 @@
 from std.memory import bitcast
 from std.random.philox import Random
 from dataframe import (
+    col,
     Column,
     DataFrame,
     DataType,
@@ -14,6 +15,11 @@ from dataframe.storage.buffer import _Buffer
 from dataframe.storage.boolean import BoolColumn
 from dataframe.expr import (
     COL,
+    DROP_NANS,
+    DROP_NULLS,
+    EXPR_FILTER,
+    EXPR_SLICE,
+    subtree,
     LIT_BOOL,
     CAST,
     NOT,
@@ -23,7 +29,15 @@ from dataframe.expr import (
 )
 from .filter_plan import FilterSum
 from .membership_plan import integer_key, MAX_MEMBERS
-from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
+from dataframe.lazy import (
+    DROP,
+    FILTER,
+    SCAN_FRAME,
+    SELECT,
+    SLICE,
+    TAIL,
+    GATHER_EVERY,
+)
 from .predicate_program import (
     MAX_CLAUSES,
     MEMBERSHIP_CLAUSE,
@@ -41,12 +55,23 @@ from .row_selection_layout import (
 
 
 @fieldwise_init
+struct FilterPage(Copyable, Movable):
+    # Relative to the selected end of the filtered rows. Never based on
+    # physical input positions, since the predicate can discard any row.
+    var backward: Bool
+    var skip: Int
+    var stop: Int
+    var stride: Int
+
+
+@fieldwise_init
 struct RowFilterPlan(Copyable, Movable):
     var predicate: PredicateProgram
     var inputs: List[String]
     var sources: List[String]
     var outputs: List[String]
     var code_views: List[Series]
+    var page: Optional[FilterPage]
 
     def predicate_frame(self, frame: DataFrame) raises -> DataFrame:
         # Only the filter sees the physical codes. Gather the original payload.
@@ -159,11 +184,17 @@ def _label_membership(
             )
         )
     # Placement probes an empty schema before materializing input rows.
-    # Categorical dtype retains its dictionary even without a data chunk.
-    if not owner and at == 2 and not len(source):
-        owner = dtype
+    # A categorical keeps its domain on the dtype. A decoded string
+    # may instead carry dictionary codes on the underlying string slice.
+    if not owner and not len(source):
+        if at == 2:
+            owner = dtype
+        elif source._data.isa[StringColumn]():
+            ref text = source._data[StringColumn]
+            if text._codes and not text._codes.value()[].rows:
+                owner = text._codes.value()[].dtype
         parts.append(Series.full_null(col.text, DataType.INT32, 0))
-    if not owner:
+    if not owner or not owner.value().has_dictionary():
         return False
     var labels = owner.value().dictionary()
     # Every admitted UInt32 code fits the signed Int32 membership kernel.
@@ -212,7 +243,9 @@ def _physical_predicate_buffers(part: Series) -> Bool:
     return False
 
 
-def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
+def plan_row_filter(
+    region: LazyFrame, *, allow_page: Bool = False
+) raises -> Optional[RowFilterPlan]:
     ref plan = region._plan
     var n = len(plan._nodes)
     if (
@@ -224,12 +257,110 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     var terminal = n - 1
     ref root = plan._nodes[terminal]
     var project = root.kind == SELECT
-    var end = terminal if project else n
-    if end < 2 or (project and root.left != terminal - 1):
+    var dropping = allow_page and root.kind == DROP
+    # Predicate consumers such as Top-K and paired reductions cannot
+    # discard a row limit when borrowing only the predicate program.
+    var paged = allow_page and root.kind in [SLICE, TAIL, GATHER_EVERY]
+    # A single sequence projection may change height. Its predicate
+    # uses the same input coordinates as any preceding row filters.
+    var sequence = Optional[Expr]()
+    var direct_page = False
+    if project and allow_page and len(root.exprs) == 1:
+        ref expr = root.exprs[0]
+        ref tree = expr._nodes
+        if len(tree) >= 2 and tree[0].op == COL:
+            ref last = tree[len(tree) - 1]
+            if last.left == 0:
+                if (
+                    last.op == EXPR_FILTER
+                    and last.right == len(tree) - 2
+                    and last.right > 0
+                ):
+                    sequence = subtree(expr, last.right)
+                elif len(tree) == 2 and last.op == DROP_NULLS:
+                    sequence = col(tree[0].text).is_not_null()
+                elif len(tree) == 2 and last.op == DROP_NANS:
+                    var field = col(tree[0].text)
+                    sequence = field.is_not_nan() | field.is_null()
+                elif len(tree) == 2 and last.op == EXPR_SLICE:
+                    direct_page = True
+    var end = (
+        terminal if (project and (not sequence or direct_page))
+        or paged
+        or dropping else n
+    )
+    if (end < 2 and not direct_page) or (
+        (project or paged or dropping) and root.left != terminal - 1
+    ):
         return None
     var frame = row_scan_frame(region, 0)
     if frame.height() >= Int(Int32.max):
         return None
+    var page = Optional[FilterPage]()
+    if paged:
+        var rows = frame.height()
+        if root.kind == GATHER_EVERY:
+            if root.gather_offset() < 0 or root.gather_stride() <= 0:
+                return None
+            page = FilterPage(
+                False, root.gather_offset(), rows, root.gather_stride()
+            )
+        elif root.kind == TAIL:
+            var count = root.tail_count()
+            if count < 0:
+                page = FilterPage(False, -max(-rows, count), rows, 1)
+            else:
+                page = FilterPage(True, 0, min(rows, count), 1)
+        else:
+            var offset = root.slice_offset()
+            var length = root.slice_length()
+            if length < -1 or offset == Int.min:
+                return None
+            if offset >= 0:
+                if length > 0 and offset > Int.max - length:
+                    return None
+                page = FilterPage(
+                    False,
+                    offset,
+                    rows if length == -1 else min(rows, offset + length),
+                    1,
+                )
+            else:
+                # For slice(-k, m), ranks from the end are [k-m, k).
+                # Clip each endpoint separately when there are fewer than k.
+                page = FilterPage(
+                    True,
+                    0 if length == -1 else max(0, -offset - length),
+                    min(rows, -offset),
+                    1,
+                )
+    elif direct_page:
+        ref slice_node = root.exprs[0]._nodes[1]
+        var offset = Int(slice_node.integer)
+        var length = slice_node.min_count
+        var rows = frame.height()
+        if length < -1 or (slice_node.text != "" and length < 0):
+            return None
+        elif offset >= 0:
+            if length >= 0 and offset > Int.max - length:
+                return None
+            page = FilterPage(
+                False,
+                offset,
+                rows if length == -1 else min(rows, offset + length),
+                1,
+            )
+        elif length == 0:
+            page = FilterPage(False, 0, 0, 1)
+        else:
+            var back = -Int128(offset)
+            var stop = rows if back >= Int128(rows) else Int(back)
+            if length == -1:
+                page = FilterPage(True, 0, stop, 1)
+            else:
+                var skip_wide = max(Int128(0), back - Int128(length))
+                var skip = rows if skip_wide >= Int128(rows) else Int(skip_wide)
+                page = FilterPage(True, skip, stop, 1)
     var names = frame.columns()
     var clauses = List[PredicateClause]()
     var code = List[Int]()
@@ -237,9 +368,25 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     var always_empty = False
     for i in range(1, end):
         ref node = plan._nodes[i]
-        if node.kind != FILTER or node.left != i - 1 or len(node.exprs) != 1:
+        var projected = i == terminal and Bool(sequence)
+        if (
+            (not projected and node.kind != FILTER)
+            or node.left != i - 1
+            or len(node.exprs) != 1
+        ):
             return None
-        ref expr = node.exprs[0]
+        var expr = (
+            sequence.value().copy() if projected else node.exprs[0].copy()
+        )
+        if projected:
+            ref field = root.exprs[0]._nodes[0]
+            if field.text not in names:
+                return None
+            if (
+                root.exprs[0]._nodes[1].op == DROP_NANS
+                and frame.column(field.text).dtype() != DataType.FLOAT32
+            ):
+                return None
         if not expr._nodes:
             return None
         var at = len(expr._nodes) - 1
@@ -281,24 +428,57 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
     var outputs = List[String]()
     if project:
         for expr in root.exprs:
+            var direct_sequence = (
+                direct_page
+                and len(expr._nodes) == 2
+                and expr._nodes[0].op == COL
+                and expr._nodes[1].op == EXPR_SLICE
+                and expr._nodes[1].left == 0
+            )
             if (
-                len(expr._nodes) != 1
+                (len(expr._nodes) != 1 and not sequence and not direct_sequence)
                 or expr._nodes[0].op != COL
                 or expr._name in outputs
             ):
                 return None
             sources.append(expr._nodes[0].text.copy())
             outputs.append(expr._name.copy())
+    elif dropping:
+        # Retain predicate inputs until selection, but never gather
+        # columns the caller drops. Leave invalid schemas to the CPU.
+        var seen = List[String]()
+        for name in root.names:
+            if name not in names or name in seen:
+                return None
+            seen.append(name.copy())
+        for name in names:
+            if name not in seen:
+                sources.append(name.copy())
+        if not sources:
+            return None
+        outputs = sources.copy()
     else:
         sources = names^
         outputs = sources.copy()
     if not gather_supported(frame, sources):
         return None
-    return RowFilterPlan(program^, inputs^, sources^, outputs^, views^)
+    return RowFilterPlan(program^, inputs^, sources^, outputs^, views^, page^)
 
 
 def row_filter_key(plan: RowFilterPlan) -> String:
     var key = String("row_filter:v1:outputs=") + String(len(plan.outputs))
+    if plan.page:
+        ref page = plan.page.value()
+        key += (
+            String(":page:v1:")
+            + String(page.backward)
+            + "/"
+            + String(page.skip)
+            + "/"
+            + String(page.stop)
+            + "/"
+            + String(page.stride)
+        )
     if plan.code_views:
         key += ":dictionary_labels_v1"
     ref p = plan.predicate
@@ -383,7 +563,7 @@ def _sample_density(
 
 
 def row_filter_layout_keys(region: LazyFrame) raises -> Tuple[String, String]:
-    var accepted = plan_row_filter(region)
+    var accepted = plan_row_filter(region, allow_page=True)
     if not accepted:
         return (String(), String())
     var plan = accepted.take()

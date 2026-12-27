@@ -248,6 +248,10 @@ def test_max_by_and_min_by_over_every_row_in_plans() raises:
             col("x").max_by("t").alias("max_x"),
             col("label").min_by("t").alias("min_label"),
             col("x").max_by([col("t"), -col("r")]).alias("max_x_by_keys"),
+            col("x").max_by(["t", "r"]).alias("max_x_by_columns"),
+            col("label")
+            .min_by([col("t"), col("r")])
+            .alias("min_label_by_exprs"),
             (col("r").min_by("x") + lit(Int64(1))).alias("after"),
         ]
         var expected = DataFrame(
@@ -255,6 +259,8 @@ def test_max_by_and_min_by_over_every_row_in_plans() raises:
                 Series("max_x", Column[Int64]([10])),
                 Series("min_label", Column[String](["c"])),
                 Series("max_x_by_keys", Column[Int64]([10])),
+                Series("max_x_by_columns", Column[Int64]([0], [False])),
+                Series("min_label_by_exprs", Column[String](["c"])),
                 Series("after", Column[Int64]([1])),
             ]
         )

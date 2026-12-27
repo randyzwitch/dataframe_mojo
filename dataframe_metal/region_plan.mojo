@@ -5,12 +5,39 @@ stages. Versioned bindings preserve overwrites and their dependencies. Every
 definition must feed an output; filters must precede definitions.
 """
 from dataframe import Expr, LazyFrame
+from dataframe.planning.properties import _same_expr
 from dataframe.expr import COL, SUM, COUNT, MEAN, MIN, MAX, WHEN, Node
 from dataframe.lazy import SCAN_FRAME, FILTER, WITH_COLUMNS, SELECT, AGG
 from .expression_plan import compile_expression
 from .expression_format import MAX_CASE_SOURCE_NODES
 from .conditional_plan import compile_conditional
 from .typed_expression_plan import compile_typed_expression
+
+
+def same_plan_shape(actual: LazyFrame, expected: LazyFrame) -> Bool:
+    if len(actual._plan._nodes) != len(expected._plan._nodes):
+        return False
+    for i in range(len(actual._plan._nodes)):
+        ref a = actual._plan._nodes[i]
+        ref b = expected._plan._nodes[i]
+        if (
+            a.kind != b.kind
+            or a.left != b.left
+            or a.right != b.right
+            or a.names != b.names
+            or a.names2 != b.names2
+            or a.flags != b.flags
+            or a.text != b.text
+            or a.offset != b.offset
+            or a.length != b.length
+            or a.maintain_order != b.maintain_order
+            or len(a.exprs) != len(b.exprs)
+        ):
+            return False
+        for j in range(len(a.exprs)):
+            if not _same_expr(a.exprs[j], b.exprs[j]):
+                return False
+    return True
 
 
 def _expand(

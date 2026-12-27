@@ -1,4 +1,4 @@
-"""Opt-in snapshots for repeated queries over the same numeric columns."""
+"""Opt-in snapshots for repeated queries over the same device columns."""
 from dataframe import (
     Column,
     DataFrame,
@@ -10,10 +10,31 @@ from dataframe import (
     lit,
 )
 from max.gpu.host import DeviceBuffer
+from .accelerator.gpu.target import METAL_SIMD32
+from std.memory import ArcPointer
+from .resident_text import ResidentText
+from .resident_counts import (
+    direct_count,
+    separate_counts,
+    resident_counts,
+    accumulate_counts,
+    COUNT_MIN_BYTES,
+)
 from .accelerator.gpu.erased_input import resident_view, NumericView
+from .accelerator.gpu.packed_bool_input import upload_resident_bitmap
 from .row_selection import compact_row_flags
-from .row_filter_plan import plan_row_filter, RowFilterPlan
-from .row_filter_reduce import enqueue_filter_mask, FilterMask
+from .accelerator.gpu.row_selection import (
+    TICKET_BLOCK,
+    row_flag_counts,
+    scan_ticket_counts,
+    scatter_row_flags,
+)
+from .resident_predicate import (
+    ResidentPredicate,
+    ResidentMask,
+    resident_predicate,
+    enqueue_resident_mask,
+)
 from dataframe.expr import COL, COUNT, NULL_COUNT, COV, CORR
 from .resident_pairs import resident_pairs
 from .composition_reduce import _scan, finish_composition, ComposedScan
@@ -27,13 +48,14 @@ from .accelerator.gpu.typed_storage import (
     NativeColumn,
     NativeColumnAny,
     _NativeReservation,
-    upload_native,
+    _upload_native_unpacked,
     wrap_native,
 )
 from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
 from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
+from .resident_payload import read_selected
 from .resident_plan import resident_region
 from .accelerator.gpu.topk import TOPK_LANES, CLASS_BIT, NO_TICKET
 
@@ -68,15 +90,19 @@ def _store[
                 mapped = None
             if mapped:
                 backing.append(source.copy())
-                return NativeColumnAny(mapped.take())
-    return NativeColumnAny(upload_native[D](scope, source))
+                return NativeColumnAny(mapped.take(), resident_payload=True)
+    return NativeColumnAny(
+        _upload_native_unpacked[D](scope, source, resident_payload=True),
+        resident_payload=True,
+    )
 
 
 struct ResidentFrame(Movable):
     """An immutable snapshot with copied or mapped device storage and a bounded scope.
 
     Selecting a projection before construction limits retained memory. The
-    schema has no host rows. Destruction releases the buffers and context.
+    packed Boolean buffers and variable-width payloads are copied even when
+    map_input is requested. The schema has no host rows. Destruction releases the buffers and context.
     """
 
     var _scope: Scope
@@ -84,6 +110,7 @@ struct ResidentFrame(Movable):
     var _schema: DataFrame
     var _backing: List[Series]
     var _columns: Dict[String, NativeColumnAny]
+    var _text: Dict[String, ArcPointer[ResidentText]]
     var _filters: List[Expr]
 
     def __init__(
@@ -99,29 +126,55 @@ struct ResidentFrame(Movable):
         var schema = List[Series]()
         var backing = List[Series]()
         var owners = Dict[String, NativeColumnAny]()
+        var text = Dict[String, ArcPointer[ResidentText]]()
         for name in frame.columns():
             var source = frame.column(name)
             var dtype = source.dtype()
-            if not supported_dtype(dtype):
+            # Selection and readback can preserve wider payloads than
+            # the individual arithmetic and ranking kernels accept.
+            comptime types: Array[DType, 11] = [
+                DType.int8,
+                DType.int16,
+                DType.int32,
+                DType.int64,
+                DType.uint8,
+                DType.uint16,
+                DType.uint32,
+                DType.uint64,
+                DType.float16,
+                DType.float32,
+                DType.float64,
+            ]
+            # Preserve the logical tag in both the typed owner and schema.
+            # Arithmetic must never infer that dictionary codes or decimal
+            # coefficients are plain numeric operands.
+            if dtype.is_categorical() and not dtype.has_dictionary():
                 raise Error(
-                    "ResidentFrame requires Int32, Int64 or Float32: " + name
+                    "Resident categorical requires a dictionary for " + name
                 )
-            schema.append(Series.full_null(name, dtype, 0))
-            if dtype == DataType.INT32:
-                owners[name] = _store[DType.int32](
-                    scope, source, map_input, backing
-                )
-            elif dtype == DataType.INT64:
-                owners[name] = _store[DType.int64](
-                    scope, source, map_input, backing
-                )
-            else:
-                owners[name] = _store[DType.float32](
-                    scope, source, map_input, backing
-                )
+            var physical = dtype.physical() if (
+                dtype.is_temporal()
+                or dtype.is_categorical()
+                or dtype.is_decimal()
+            ) else dtype
+            comptime for i in range(len(types)):
+                comptime D = types[i]
+                if physical == DataType.of(D):
+                    owners[name] = _store[D](scope, source, map_input, backing)
+            if dtype == DataType.BOOL:
+                owners[name] = upload_resident_bitmap(scope, source)
+            if dtype == DataType.STRING or dtype == DataType.BINARY:
+                if len(source):
+                    text[name] = ArcPointer(ResidentText(scope, source))
+            elif name not in owners:
+                raise Error("Unsupported resident column type for " + name)
+            var field = Series.full_null(name, dtype, 0)
+            field._field_metadata = source._field_metadata.copy()
+            schema.append(field^)
         self._rows = frame.height()
         self._schema = DataFrame(schema^)
         self._columns = owners^
+        self._text = text^
         self._scope = scope^
         self._filters = List[Expr]()
         self._backing = backing^
@@ -131,6 +184,7 @@ struct ResidentFrame(Movable):
         self._rows = _source._rows
         self._schema = _source._schema.copy()
         self._columns = _source._columns.copy()
+        self._text = _source._text.copy()
         self._filters = _source._filters.copy()
         self._filters.append(_predicate.copy())
         self._backing = _source._backing.copy()
@@ -157,30 +211,69 @@ struct ResidentFrame(Movable):
             for i in range(self._rows):
                 result.append(i)
             return result^
-        var plan = plan_row_filter(self._region())
+        var plan = resident_predicate(self._schema, self._filters)
         if not plan:
             raise Error("Unsupported resident filter")
         if not self._rows:
             return result^
+        # Keep the single-launch sequence for small selections, and let
+        # full windows use the device prefix scan at 16,384 blocks.
+        var window = self._selection_window(plan, 4194304)
+        if window == self._rows:
+            return self._selected_window(plan.value(), 0, self._rows)
+        for start in range(0, self._rows, window):
+            var count = min(window, self._rows - start)
+            var local = self._selected_window(plan.value(), start, count)
+            for row in local:
+                result.append(start + row)
+        return result^
+
+    def _selection_window(
+        self, plan: Optional[ResidentPredicate], maximum: Int
+    ) -> Int:
+        var window = min(self._rows, maximum)
+        var memory = self._scope.info()
+        if memory[2] >= 0:
+            var overhead = 0
+            var masks = 1
+            if plan:
+                masks = plan.value().masks
+                overhead = 1 + plan.value().metadata()
+            # One flag per live mask plus one ticket and at most one block count per row.
+            # Payload reads occur separately and need at most eight value
+            # bytes, two source bitmap bytes and a repack per row.
+            var available = memory[2] - memory[0] - overhead
+            window = min(window, max(1, available // (8 + 4 * masks)))
+        return window
+
+    def _selected_window(
+        self, plan: ResidentPredicate, start: Int, length: Int
+    ) raises -> List[Int]:
+        var result = List[Int]()
         var dummy = _NativeReservation(self._scope, 1)
         var ctx = self._scope.context()
         var bits = ctx.enqueue_create_buffer[DType.uint8](1)
         var inputs = List[NumericView]()
-        for name in plan.value().inputs:
-            inputs.append(resident_view(self._columns[name], bits))
-        var mask = Optional[FilterMask]()
+        for name in plan.inputs:
+            inputs.append(
+                resident_view(self._columns[name].view(start, length), bits)
+            )
+        var mask = Optional[ResidentMask]()
         var tickets: List[UInt32]
         try:
-            mask = enqueue_filter_mask(
+            mask = enqueue_resident_mask(
                 ctx,
                 self._scope,
-                plan.value(),
-                [inputs.copy()],
+                plan,
+                inputs,
                 bits,
-                self._rows,
+                self._columns,
+                self._text,
+                start,
+                length,
             )
             tickets = compact_row_flags(
-                ctx, self._scope, mask.value().flags, self._rows
+                ctx, self._scope, mask.value().flags, length
             )
         except error:
             try:
@@ -194,11 +287,291 @@ struct ResidentFrame(Movable):
         var previous = -1
         for ticket in tickets:
             var row = Int(ticket)
-            if row <= previous or row >= self._rows:
+            if row <= previous or row >= length:
                 raise Error("Invalid resident selection position")
             result.append(row)
             previous = row
         return result^
+
+    def _page_fits(
+        self, plan: ResidentPredicate, rows: Int, limit: Int, variable: Bool
+    ) -> Bool:
+        # A single unselected text row can be larger than the rest of the
+        # page. Retain tickets even for short tails when collecting text.
+        if (rows < TICKET_BLOCK and not variable) or not METAL_SIMD32:
+            return False
+        var live, _, budget = self._scope.info()
+        if budget < 0:
+            return True
+        var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+        var words = (rows + 31) // 32
+        var metadata = plan.metadata()
+        # Dummy bitmap, packed flags, prefix directory and two host words.
+        # Charge one ticket and both copies of the widest field plus
+        # validity for each requested row. Fields are read one at a time.
+        var fixed = 1 + metadata + 4 * (words * plan.masks + blocks + 2) + 8
+        return fixed + 22 * min(rows, limit) <= budget - live
+
+    def _filtered_page(
+        self,
+        plan: ResidentPredicate,
+        start: Int,
+        rows: Int,
+        skip: Int,
+        limit: Int,
+        schema: DataFrame,
+        mut pieces: List[List[Series]],
+    ) raises -> Int:
+        """Keep stable positions on the device. Return the entire match count."""
+        var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+        var capacity = min(rows, limit)
+        var size = 1 + 4 * (blocks + 2 + capacity)
+        var reservation = _NativeReservation(
+            self._scope, size + 8, owned=size, staging=8
+        )
+        var ctx = self._scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        var counts = ctx.enqueue_create_buffer[DType.uint32](blocks + 2)
+        var tickets = ctx.enqueue_create_buffer[DType.uint32](capacity)
+        var inputs = List[NumericView]()
+        for name in plan.inputs:
+            inputs.append(
+                resident_view(self._columns[name].view(start, rows), bits)
+            )
+        var mask = Optional[ResidentMask]()
+        var status = List[UInt32](length=2, fill=UInt32.max)
+        try:
+            mask = enqueue_resident_mask[True](
+                ctx,
+                self._scope,
+                plan,
+                inputs,
+                bits,
+                self._columns,
+                self._text,
+                start,
+                rows,
+            )
+            ctx.enqueue_function[row_flag_counts[True]](
+                mask.value().flags,
+                counts,
+                UInt32(rows),
+                grid_dim=blocks,
+                block_dim=TICKET_BLOCK,
+            )
+            self._scope.record_launches()
+            ctx.enqueue_function[scan_ticket_counts](
+                counts,
+                UInt32(rows),
+                grid_dim=1,
+                block_dim=TICKET_BLOCK,
+            )
+            self._scope.record_launches()
+            ctx.enqueue_memset(tickets, NO_TICKET)
+            ctx.enqueue_function[scatter_row_flags[True]](
+                mask.value().flags,
+                counts,
+                tickets,
+                UInt32(rows),
+                UInt32(skip),
+                UInt32(capacity),
+                grid_dim=blocks,
+                block_dim=TICKET_BLOCK,
+            )
+            self._scope.record_launches()
+            self._scope.enqueue_download(
+                ctx,
+                counts.create_sub_buffer[DType.uint32](blocks, 2),
+                status.unsafe_ptr(),
+            )
+            self._scope.synchronize()
+        except error:
+            try:
+                self._scope.synchronize()
+            except:
+                pass
+            _ = (
+                inputs^,
+                mask^,
+                bits^,
+                counts^,
+                tickets^,
+                status^,
+                reservation^,
+            )
+            raise error^
+        _ = (inputs^, mask^, bits^, counts^)
+        var total = Int(status[0])
+        if status[1] or total > rows:
+            raise Error("Invalid resident page count")
+        var take = min(total - skip, capacity)
+        if take > 0:
+            for i in range(schema.width()):
+                ref field = schema._columns[i]
+                if field.name() in self._text:
+                    pieces[i].append(
+                        self._text[field.name()][].read(
+                            self._scope,
+                            field,
+                            start,
+                            rows,
+                            take,
+                            tickets.copy(),
+                        )
+                    )
+                    continue
+                var view = self._columns[field.name()].view(start, rows)
+                pieces[i].append(
+                    read_selected(self._scope, view, field, tickets, take)
+                )
+        _ = (tickets^, reservation^)
+        return total
+
+    def _projected_schema(self, columns: List[String]) raises -> DataFrame:
+        var schema = self._schema.copy()
+        if columns:
+            var fields = List[Series]()
+            var seen = List[String]()
+            for name in columns:
+                if name in seen:
+                    raise Error("Duplicate resident column " + name)
+                fields.append(self._schema.column(name))
+                seen.append(name.copy())
+            schema = DataFrame(fields^)
+        return schema^
+
+    def collect(
+        self,
+        *,
+        columns: List[String] = List[String](),
+        offset: Int = 0,
+        limit: Int = -1,
+    ) raises -> DataFrame:
+        """Read a page in input order, counting the offset after filtering.
+
+        Empty columns select all fields. A limit of -1 reads the remainder.
+        Filter fields can be omitted from the result. Gather the requested
+        payload with device positions when the window budget permits.
+        """
+        if offset < 0 or limit < -1:
+            raise Error("Resident collect requires offset >= 0 and limit >= -1")
+        var schema = self._projected_schema(columns)
+        var plan = Optional[ResidentPredicate]()
+        if self._filters:
+            plan = resident_predicate(self._schema, self._filters)
+            if not plan:
+                raise Error("Unsupported resident filter")
+        if offset >= self._rows or limit == 0:
+            return schema^
+        var window = self._selection_window(plan, 65536)
+        var variable = False
+        for field in schema._columns:
+            if field.name() in self._text:
+                variable = True
+                break
+        var pieces = List[List[Series]]()
+        for _ in range(schema.width()):
+            pieces.append(List[Series]())
+        var height = 0
+        var skip = offset if plan else 0
+        var first = 0 if plan else offset
+        var end = self._rows
+        if not plan and limit >= 0:
+            end = first + min(limit, end - first)
+        for start in range(first, end, window):
+            var count = min(window, end - start)
+            var remaining = limit - height if limit >= 0 else count
+            if plan and self._page_fits(
+                plan.value(), count, remaining, variable
+            ):
+                var matches = self._filtered_page(
+                    plan.value(), start, count, skip, remaining, schema, pieces
+                )
+                height += min(max(0, matches - skip), remaining)
+                skip = max(0, skip - matches)
+                if limit >= 0 and height == limit:
+                    break
+                continue
+            var selected = List[Int]()
+            var left = 0
+            var span = count
+            var taken = count
+            if plan:
+                var matches = self._selected_window(plan.value(), start, count)
+                if skip >= len(matches):
+                    skip -= len(matches)
+                    continue
+                taken = len(matches) - skip
+                if limit >= 0:
+                    taken = min(taken, limit - height)
+                left = matches[skip]
+                span = matches[skip + taken - 1] + 1 - left
+                if taken != span:
+                    selected.reserve(taken)
+                    for j in range(skip, skip + taken):
+                        selected.append(matches[j] - left)
+                skip = 0
+            height += taken
+            # Bound the number of queued copies per column. Fragmented and
+            # dense selections keep the bulk readback and host take.
+            var sparse = span >= 256 and taken <= span // 4 and Bool(selected)
+            if sparse:
+                var runs = 1
+                for j in range(1, len(selected)):
+                    if selected[j] != selected[j - 1] + 1:
+                        runs += 1
+                        if runs > 16:
+                            sparse = False
+                            break
+            for i in range(schema.width()):
+                ref field = schema._columns[i]
+                if field.name() in self._text:
+                    ref text = self._text[field.name()][]
+                    if selected:
+                        # Ticket readback was necessary. Copy contiguous
+                        # runs without bringing skipped byte ranges home.
+                        var begin = 0
+                        while begin < taken:
+                            var stop = begin + 1
+                            while (
+                                stop < taken
+                                and selected[stop] == selected[stop - 1] + 1
+                            ):
+                                stop += 1
+                            var size = stop - begin
+                            pieces[i].append(
+                                text.read(
+                                    self._scope,
+                                    field,
+                                    start + left + selected[begin],
+                                    size,
+                                    size,
+                                )
+                            )
+                            begin = stop
+                    else:
+                        pieces[i].append(
+                            text.read(
+                                self._scope, field, start + left, span, span
+                            )
+                        )
+                    continue
+                var view = self._columns[field.name()].view(start + left, span)
+                if sparse and not view.is_packed_bool():
+                    pieces[i].append(view.readback_series(field, selected))
+                    continue
+                var part = view.readback_series(field)
+                if selected:
+                    part = part.take(selected)
+                pieces[i].append(part^)
+            if limit >= 0 and height == limit:
+                break
+        if height == 0:
+            return schema^
+        var output = List[Series]()
+        for chunks in pieces:
+            output.append(Series._from_chunks(chunks))
+        return DataFrame(output^, height=height)
 
     def memory_info(self) -> ScopeMemory:
         return self._scope.memory_info()
@@ -214,6 +587,7 @@ struct ResidentFrame(Movable):
         binding: PredicateComposition,
         mask: UInt32 = 0,
         proof: UInt32 = UInt32.max,
+        selection: Optional[DeviceBuffer[DType.uint32]] = None,
     ) raises -> ComposedScan:
         ref bundle = binding.bundle
         if needs_general_values(bundle):
@@ -223,6 +597,8 @@ struct ResidentFrame(Movable):
         var floats = 0
         var int32s = 0
         for field in bundle.fields:
+            if not supported_dtype(field.dtype):
+                raise Error("Unsupported resident summary type")
             floats += Int(field.dtype == DataType.FLOAT32)
             int32s += Int(field.dtype == DataType.INT32)
         # The field grid handles mixed types with one workgroup per field
@@ -250,25 +626,212 @@ struct ResidentFrame(Movable):
             floats,
             int32s,
             resident=self._columns,
+            selection=selection,
         )
 
     def select(
         self, expressions: List[Expr], *, predicate: Optional[Expr] = None
     ) raises -> DataFrame:
         """Compute one row of ordinary summaries and grouped pairs of measures."""
+        var filtered = Bool(self._filters) or Bool(predicate)
+        var counts = separate_counts(self._schema, expressions, filtered)
+        if filtered:
+            var predicates = self._filters.copy()
+            if predicate:
+                predicates.append(predicate.value().copy())
+            var plan = resident_predicate(self._schema, predicates)
+            if not plan and counts:
+                raise Error("Unsupported resident count filter")
+            if plan and (counts or plan.value().text or plan.value().validity):
+                if not self._rows:
+                    return self._summaries(
+                        resident_region(self._schema), expressions, True, None
+                    )
+                var only_counts = METAL_SIMD32 and Bool(expressions)
+                for expr in expressions:
+                    if not direct_count(expr):
+                        only_counts = False
+                        break
+                if only_counts:
+                    return self._count_windows(plan.value(), expressions)
+                return self._masked_summaries(plan.value(), expressions)
         var region = self._region()
         if predicate:
             region = region.filter(predicate.value())
-        var filtered = Bool(self._filters) or Bool(predicate)
+        return self._summaries(region^, expressions, filtered, None)
+
+    def _count_windows(
+        self, plan: ResidentPredicate, expressions: List[Expr]
+    ) raises -> DataFrame:
+        # Each window owns its packed masks until all distinct validity
+        # scans finish. Leave room for at least one partial and its copy.
+        var totals = Dict[String, Int]()
+        for expr in expressions:
+            if expr._name in totals:
+                raise Error("Duplicate resident output name")
+            totals[expr._name] = 0
+        var live, _, budget = self._scope.info()
+        var window = min(self._rows, 4194304)
+        if budget >= 0:
+            var fixed = 1 + plan.metadata() + COUNT_MIN_BYTES
+            var per_word = 4 * plan.masks
+            _ = self._scope.check(fixed + per_word)
+            window = min(
+                window, 32 * min((budget - live - fixed) // per_word, 131072)
+            )
+        var dummy = _NativeReservation(self._scope, 1, owned=1)
+        var ctx = self._scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        for start in range(0, self._rows, window):
+            var rows = min(window, self._rows - start)
+            var inputs = List[NumericView]()
+            for name in plan.inputs:
+                inputs.append(
+                    resident_view(self._columns[name].view(start, rows), bits)
+                )
+            var mask = enqueue_resident_mask[True](
+                ctx,
+                self._scope,
+                plan,
+                inputs,
+                bits,
+                self._columns,
+                self._text,
+                start,
+                rows,
+            )
+            try:
+                accumulate_counts(
+                    self._scope,
+                    rows,
+                    self._columns,
+                    self._text,
+                    expressions,
+                    Optional(mask.flags.copy()),
+                    totals,
+                    start=start,
+                    packed=True,
+                )
+            except error:
+                try:
+                    self._scope.synchronize()
+                except:
+                    pass
+                _ = (mask^, inputs^, dummy^, bits^)
+                raise error^
+            _ = (mask^, inputs^)
+        _ = (dummy^, bits^)
+        var columns = List[Series]()
+        for expr in expressions:
+            columns.append(
+                Series(expr._name, Column[Int64]([Int64(totals[expr._name])]))
+            )
+        return DataFrame(columns^)
+
+    def _masked_summaries(
+        self, plan: ResidentPredicate, expressions: List[Expr]
+    ) raises -> DataFrame:
+        # One selection feeds every ordinary field and every ordered pair.
+        # Retain uploads through the first queue drain even on binding errors.
+        var dummy = _NativeReservation(self._scope, 1, owned=1)
+        var ctx = self._scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        var inputs = List[NumericView]()
+        for name in plan.inputs:
+            inputs.append(resident_view(self._columns[name], bits))
+        var mask = enqueue_resident_mask(
+            ctx,
+            self._scope,
+            plan,
+            inputs,
+            bits,
+            self._columns,
+            self._text,
+            0,
+            self._rows,
+        )
+        var result: DataFrame
+        try:
+            result = self._summaries(
+                resident_region(self._schema),
+                expressions,
+                True,
+                Optional(mask.flags.copy()),
+            )
+        except error:
+            try:
+                self._scope.synchronize()
+            except:
+                pass
+            _ = (mask^, inputs^, bits^, dummy^)
+            raise error^
+        _ = (mask^, inputs^, bits^, dummy^)
+        return result^
+
+    def _summaries(
+        self,
+        var region: LazyFrame,
+        expressions: List[Expr],
+        filtered: Bool,
+        selection: Optional[DeviceBuffer[DType.uint32]],
+    ) raises -> DataFrame:
+        if separate_counts(self._schema, expressions, filtered):
+            var names = List[String]()
+            var ordinary = List[Expr]()
+            for expr in expressions:
+                if expr._name in names:
+                    raise Error("Duplicate resident output name")
+                names.append(expr._name.copy())
+                if not direct_count(expr):
+                    ordinary.append(expr.copy())
+            var outputs = Dict[String, Series]()
+            if ordinary:
+                var result = self._numeric_summaries(
+                    region^, ordinary, filtered, selection
+                )
+                for field in result._columns:
+                    outputs[field.name()] = field.copy()
+            resident_counts(
+                self._scope,
+                self._rows,
+                self._columns,
+                self._text,
+                expressions,
+                selection,
+                outputs,
+            )
+            var columns = List[Series]()
+            for name in names:
+                columns.append(outputs[name].copy())
+            return DataFrame(columns^)
+        return self._numeric_summaries(
+            region^, expressions, filtered, selection
+        )
+
+    def _numeric_summaries(
+        self,
+        var region: LazyFrame,
+        expressions: List[Expr],
+        filtered: Bool,
+        selection: Optional[DeviceBuffer[DType.uint32]],
+    ) raises -> DataFrame:
         for expression in expressions:
             if expression._nodes and expression._nodes[
                 len(expression._nodes) - 1
             ].op in [CORR, COV]:
-                return self._mixed_summaries(region, expressions, filtered)
-        return self._ordinary_summaries(region^, expressions, filtered)
+                return self._mixed_summaries(
+                    region, expressions, filtered, selection
+                )
+        return self._ordinary_summaries(
+            region^, expressions, filtered, selection
+        )
 
     def _mixed_summaries(
-        self, region: LazyFrame, expressions: List[Expr], filtered: Bool
+        self,
+        region: LazyFrame,
+        expressions: List[Expr],
+        filtered: Bool,
+        selection: Optional[DeviceBuffer[DType.uint32]],
     ) raises -> DataFrame:
         # Preserve the requested output order while sharing a scan for each
         # ordered pair. All groups use the same snapshot and predicate chain.
@@ -301,18 +864,18 @@ struct ResidentFrame(Movable):
             groups[group].append(expression.copy())
         if not ordinary and len(groups) == 1:
             return resident_pairs(
-                self._scope, self._columns, region, expressions
+                self._scope, self._columns, region, expressions, selection
             )
         var outputs = Dict[String, Series]()
         if ordinary:
             var result = self._ordinary_summaries(
-                region.copy(), ordinary, filtered
+                region.copy(), ordinary, filtered, selection
             )
             for field in result._columns:
                 outputs[field.name()] = field.copy()
         for group in groups:
             var result = resident_pairs(
-                self._scope, self._columns, region, group
+                self._scope, self._columns, region, group, selection
             )
             for field in result._columns:
                 outputs[field.name()] = field.copy()
@@ -322,7 +885,11 @@ struct ResidentFrame(Movable):
         return DataFrame(columns^)
 
     def _ordinary_summaries(
-        self, var region: LazyFrame, expressions: List[Expr], filtered: Bool
+        self,
+        var region: LazyFrame,
+        expressions: List[Expr],
+        filtered: Bool,
+        selection: Optional[DeviceBuffer[DType.uint32]],
     ) raises -> DataFrame:
         var requested = expressions.copy()
         var nulls = List[String]()
@@ -346,12 +913,37 @@ struct ResidentFrame(Movable):
             if not self._columns:
                 raise Error("Expected a resident column")
             var name = self._schema.columns()[0].copy()
+            for candidate in self._schema.columns():
+                if candidate in self._columns and supported_dtype(
+                    self._columns[candidate].logical
+                ):
+                    name = candidate.copy()
+                    break
+            if name not in self._columns or not supported_dtype(
+                self._columns[name].logical
+            ):
+                raise Error("Unsupported resident summary type")
             var zero = lit(Int64(0))
             if self._columns[name].logical == DataType.FLOAT32:
                 zero = lit(Float32(0))
             elif self._columns[name].logical == DataType.INT32:
                 zero = lit(Int32(0))
             requested.append(col(name).fill_null(zero).count().alias(selected))
+        if selection:
+            # Bind a private schema-only predicate. Never let a missing
+            # user input accidentally bind to the internal mask.
+            var names = self._schema.columns()
+            for expr in requested:
+                for node in expr._nodes:
+                    if node.op == COL and node.text not in names:
+                        raise Error("Unknown resident summary input")
+            var name = String("__resident_mask")
+            while name in names:
+                name += "_"
+            var schema = self._schema.with_column(
+                Series.full_null(name, DataType.INT32, 0)
+            )
+            region = resident_region(schema).filter(col(name) == 1)
         region = region.select_exprs(requested)
         var moments = plan_moments(region)
         var result: DataFrame
@@ -359,7 +951,7 @@ struct ResidentFrame(Movable):
             ref plan = moments.value()
             var masks = moment_masks(plan)
             var scan = self._summary_scan[True](
-                plan.selected, masks[0], masks[1]
+                plan.selected, masks[0], masks[1], selection
             )
             result = finish_global_moments_math(plan, scan, cpu_compatible=True)
         else:
@@ -367,7 +959,7 @@ struct ResidentFrame(Movable):
             if not matched:
                 raise Error("Unsupported resident summary")
             ref plan = matched.value()
-            var scan = self._summary_scan[False](plan)
+            var scan = self._summary_scan[False](plan, selection=selection)
             result = finish_composition(
                 plan.bundle,
                 (
@@ -379,7 +971,7 @@ struct ResidentFrame(Movable):
             )
         if not nulls:
             return result^
-        var rows = self._columns[self._schema.columns()[0]].length
+        var rows = self._rows
         if filtered:
             rows = Int(result.column(selected).int64().value(0))
         var columns = List[Series]()
@@ -461,7 +1053,37 @@ struct ResidentFrame(Movable):
         descending: Bool = True,
         nulls_last: Bool = False,
     ) raises -> List[Int]:
-        """Stable original positions for a signed integer key, suitable for take()."""
+        """Stable original positions for a resident numeric key, suitable for take()."""
+        var fields = List[Series]()
+        return self._ranked(name, k, descending, nulls_last, fields)
+
+    def topk(
+        self,
+        name: String,
+        k: Int,
+        *,
+        columns: List[String] = List[String](),
+        descending: Bool = True,
+        nulls_last: Bool = False,
+    ) raises -> DataFrame:
+        """Gather up to 128 winning rows in stable rank order.
+
+        The sort key and predicate columns may be omitted from the result.
+        An empty projection requests all snapshot columns.
+        """
+        var schema = self._projected_schema(columns)
+        var fields = schema._columns.copy()
+        var rows = self._ranked(name, k, descending, nulls_last, fields)
+        return DataFrame(fields^, height=len(rows))
+
+    def _ranked(
+        self,
+        name: String,
+        k: Int,
+        descending: Bool,
+        nulls_last: Bool,
+        mut fields: List[Series],
+    ) raises -> List[Int]:
         if k < 1 or k > TOPK_LANES:
             raise Error("Resident Top-K requires k in [1, 128]")
         if name not in self._columns:
@@ -473,6 +1095,7 @@ struct ResidentFrame(Movable):
                 k,
                 descending,
                 nulls_last,
+                fields,
             )
         if owner.logical == DataType.INT64:
             return self._rank[DType.int64](
@@ -480,8 +1103,17 @@ struct ResidentFrame(Movable):
                 k,
                 descending,
                 nulls_last,
+                fields,
             )
-        raise Error("Resident Top-K requires Int32 or Int64")
+        if owner.logical == DataType.FLOAT32:
+            return self._rank[DType.float32](
+                owner._storage[NativeColumn[DType.float32]],
+                k,
+                descending,
+                nulls_last,
+                fields,
+            )
+        raise Error("Resident Top-K requires Int32, Int64 or Float32")
 
     def _rank[
         D: DType
@@ -491,10 +1123,11 @@ struct ResidentFrame(Movable):
         limit: Int,
         descending: Bool,
         nulls_last: Bool,
+        mut fields: List[Series],
     ) raises -> List[Int]:
-        var plan = Optional[RowFilterPlan]()
+        var plan = Optional[ResidentPredicate]()
         if self._filters:
-            plan = plan_row_filter(self._region())
+            plan = resident_predicate(self._schema, self._filters)
             if not plan:
                 raise Error("Unsupported resident filter")
         var k = min(limit, column.length)
@@ -512,19 +1145,22 @@ struct ResidentFrame(Movable):
             DType.uint8
         ](1)
         var ids = List[UInt32](length=k, fill=NO_TICKET)
-        var mask = Optional[FilterMask]()
+        var mask = Optional[ResidentMask]()
         var selected = Optional[DeviceBuffer[DType.uint32]]()
         var inputs = List[NumericView]()
         try:
             if plan:
                 for name in plan.value().inputs:
                     inputs.append(resident_view(self._columns[name], bits))
-                mask = enqueue_filter_mask(
+                mask = enqueue_resident_mask(
                     ctx,
                     self._scope,
                     plan.value(),
-                    [inputs.copy()],
+                    inputs,
                     bits,
+                    self._columns,
+                    self._text,
+                    0,
                     column.length,
                 )
                 selected = mask.value().flags.copy()
@@ -549,7 +1185,7 @@ struct ResidentFrame(Movable):
             self._scope.synchronize()
             _ = (inputs^, mask^, bits^, rank^, staging^, ids^)
             raise error^
-        _ = (inputs^, mask^, bits^, rank^, staging^)
+        _ = (inputs^, mask^, bits^, staging^)
         for ticket in ids:
             if ticket == NO_TICKET:
                 continue
@@ -557,4 +1193,26 @@ struct ResidentFrame(Movable):
             if row >= column.length:
                 raise Error("Invalid Metal Top-K row")
             result.append(row)
+        # The merge places unused tickets last. Keep rank buffers live
+        # while projected columns gather in the same device order.
+        for i in range(len(fields)):
+            var field = fields[i].copy()
+            if field.name() in self._text:
+                fields[i] = self._text[field.name()][].read(
+                    self._scope,
+                    field,
+                    0,
+                    self._rows,
+                    len(result),
+                    rank.ids.copy(),
+                )
+                continue
+            fields[i] = read_selected(
+                self._scope,
+                self._columns[field.name()],
+                field,
+                rank.ids,
+                len(result),
+            )
+        _ = rank^
         return result^

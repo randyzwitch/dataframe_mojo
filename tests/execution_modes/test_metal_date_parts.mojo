@@ -286,3 +286,489 @@ def test_metal_duration_total_nanoseconds_extreme_ticks() raises:
         )
     )
     assert_true(not plan_date_part(frame.lazy().select(col("d").dt().week())))
+
+
+# requires: metal
+def test_metal_month_edges_preserve_date_and_datetime_time() raises:
+    from dataframe.time.calendar import days_from_civil
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var date_days: List[Int64] = [
+        days_from_civil(2024, 2, 29),
+        days_from_civil(1900, 2, 28),
+        -1,
+        0,
+    ]
+    var date_col = Series(
+        "d", Column[Int64](date_days^, [True, True, True, False])
+    ).with_dtype(DataType.DATE)
+    var date_frame = DataFrame([date_col^])
+    var date_start = date_frame.lazy().select(col("d").dt().month_start())
+    var date_end = date_frame.lazy().select(col("d").dt().month_end())
+    var actual_start = execute_date_part(date_start)[0].copy()
+    var actual_end = execute_date_part(date_end)[0].copy()
+    assert_true(actual_start.equals(date_start.collect(engine="cpu")))
+    assert_true(actual_end.equals(date_end.collect(engine="cpu")))
+    assert_true(actual_start.column("d").dtype() == DataType.DATE)
+    assert_true(actual_end.column("d").dtype() == DataType.DATE)
+    assert_equal(
+        actual_start.column("d").with_dtype(DataType.INT64).int64().value(0),
+        days_from_civil(2024, 2, 1),
+    )
+    assert_equal(
+        actual_end.column("d").with_dtype(DataType.INT64).int64().value(0),
+        days_from_civil(2024, 2, 29),
+    )
+    assert_true(actual_start.item(3, "d").is_null())
+    assert_true(actual_end.item(3, "d").is_null())
+
+    for unit in ["ms", "us", "ns"]:
+        var dtype = DataType.datetime(unit)
+        var per_day = dtype.per_second() * 86400
+        var wall = (
+            dtype.per_second() * 12 * 3600
+            + dtype.per_second() * 34 * 60
+            + 56 * dtype.per_second()
+            + dtype.per_second() // 2
+        )
+        var ticks: List[Int64] = [
+            -1,
+            days_from_civil(2000, 2, 29) * per_day + wall,
+            days_from_civil(1900, 2, 28) * per_day + wall,
+            0,
+        ]
+        var source = Series(
+            "t", Column[Int64](ticks^, [True, True, True, False])
+        ).with_dtype(dtype)
+        var frame = DataFrame([source^])
+        var start_query = frame.lazy().select(col("t").dt().month_start())
+        var end_query = frame.lazy().select(col("t").dt().month_end())
+        var start = execute_date_part(start_query)[0].copy()
+        var end = execute_date_part(end_query)[0].copy()
+        assert_true(start.equals(start_query.collect(engine="cpu")))
+        assert_true(end.equals(end_query.collect(engine="cpu")))
+        assert_true(start.column("t").dtype() == dtype)
+        assert_true(end.column("t").dtype() == dtype)
+        assert_equal(
+            start.column("t").with_dtype(DataType.INT64).int64().value(0),
+            days_from_civil(1969, 12, 1) * per_day + per_day - 1,
+        )
+        assert_equal(
+            end.column("t").with_dtype(DataType.INT64).int64().value(0),
+            days_from_civil(1969, 12, 31) * per_day + per_day - 1,
+        )
+        assert_equal(
+            start.column("t").with_dtype(DataType.INT64).int64().value(1),
+            days_from_civil(2000, 2, 1) * per_day + wall,
+        )
+        assert_equal(
+            end.column("t").with_dtype(DataType.INT64).int64().value(1),
+            days_from_civil(2000, 2, 29) * per_day + wall,
+        )
+        assert_true(start.item(3, "t").is_null())
+        assert_true(end.item(3, "t").is_null())
+
+        var empty = frame.slice(0, 0)
+        var empty_q = empty.lazy().select(col("t").dt().month_end())
+        assert_true(execute_date_part(empty_q)[0].column("t").dtype() == dtype)
+    var zoned = DataFrame(
+        [
+            Series("t", Column[Int64]([0])).with_dtype(
+                DataType.datetime("ms", "UTC")
+            )
+        ]
+    )
+    assert_true(
+        not plan_date_part(zoned.lazy().select(col("t").dt().month_start()))
+    )
+
+    var extremes = DataFrame(
+        [
+            Series("t", Column[Int64]([Int64.min, Int64.max])).with_dtype(
+                DataType.datetime("ns")
+            )
+        ]
+    )
+    for expr in [col("t").dt().month_start(), col("t").dt().month_end()]:
+        var q = extremes.lazy().select(expr)
+        with assert_raises(contains="overflows Int64"):
+            _ = execute_date_part(q)
+        with assert_raises(contains="overflows Int64"):
+            _ = q.collect(engine="cpu")
+
+
+# requires: metal
+def test_metal_epoch_timestamp_match_cpu() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var source = Series(
+        "t",
+        Column[Int64](
+            [-1, 0, 1, -1001, 1500, 0], [True, True, True, True, True, False]
+        ),
+    ).with_dtype(DataType.datetime("ms", "+05:30"))
+    var frame = DataFrame([source^])
+    var dt = col("t").dt()
+    var expressions = [
+        dt.epoch("d").alias("days"),
+        dt.epoch("s").alias("seconds"),
+        dt.epoch("ms").alias("milliseconds"),
+        dt.epoch("us").alias("microseconds"),
+        dt.epoch("ns").alias("nanoseconds"),
+        dt.timestamp("ms").alias("timestamp_ms"),
+        dt.timestamp("ns").alias("timestamp_ns"),
+    ]
+    for i in range(len(expressions)):
+        var query = frame.lazy().select(expressions[i])
+        var plan = plan_date_part(query)
+        assert_true(Bool(plan))
+        var actual = execute_date_part(query)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+    var seconds = execute_date_part(
+        frame.lazy().select(dt.epoch("s").alias("seconds"))
+    )[0].copy()
+    assert_equal(seconds.item(0, "seconds").int64(), Int64(-1))
+    assert_equal(seconds.item(3, "seconds").int64(), Int64(-2))
+    var days = execute_date_part(
+        frame.lazy().select(dt.epoch("d").alias("days"))
+    )[0].copy()
+    assert_equal(days.item(0, "days").int64(), Int64(-1))
+    assert_true(seconds.item(5, "seconds").is_null())
+    # Retagging changes metadata only and stays on the host.
+    assert_true(
+        not plan_date_part(frame.lazy().select(dt.with_time_unit("us")))
+    )
+    assert_true(not plan_date_part(frame.lazy().select(dt.timestamp("s"))))
+
+    var dates = Series(
+        "d", Column[Int64]([-1, 0, 1, 0], [True, True, True, False])
+    ).with_dtype(DataType.DATE)
+    var date_frame = DataFrame([dates^])
+    for unit in ["d", "s", "ms", "us", "ns"]:
+        var query = date_frame.lazy().select(
+            col("d").dt().epoch(unit).alias("epoch")
+        )
+        var actual = execute_date_part(query)[0].copy()
+        assert_true(actual.equals(query.collect(engine="cpu")))
+        assert_equal(
+            actual.item(0, "epoch").int64(),
+            Int64(-1) if unit
+            == "d" else Int64(-86400) if unit
+            == "s" else Int64(-86400000) if unit
+            == "ms" else Int64(-86400000000) if unit
+            == "us" else Int64(-86400000000000),
+        )
+
+
+# requires: metal
+def test_metal_epoch_reports_checked_scale_overflow() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var values = Series(
+        "t", Column[Int64]([Int64.max, 0], [True, False])
+    ).with_dtype(DataType.datetime("ms"))
+    var query = DataFrame([values^]).lazy().select(col("t").dt().epoch("ns"))
+    with assert_raises(contains="overflow"):
+        _ = execute_date_part(query)
+
+
+# requires: metal
+def test_metal_date_replace_literal() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe import lit
+
+    var frame = DataFrame(
+        [
+            Series(
+                "d", Column[Int64]([11016, -1, 0], [True, True, False])
+            ).with_dtype(DataType.DATE)
+        ]
+    )
+    var query = frame.lazy().select(
+        col("d").dt().replace(year=lit(Int64(2024))).alias("updated")
+    )
+    var expected = query.collect(engine="cpu")
+    var routed = query.profile(accelerator=require_metal())
+    assert_true(routed[0].equals(expected))
+    assert_true(routed[1].item(routed[1].height() - 1, "result_used").bool())
+    ref report = routed[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    assert_true(execute_date_part(query)[0].equals(expected))
+    var invalid = frame.lazy().select(
+        col("d").dt().replace(year=lit(Int64(1900)))
+    )
+    with assert_raises():
+        _ = execute_date_part(invalid)
+    with assert_raises():
+        _ = invalid.collect(engine="cpu")
+    assert_true(
+        not Bool(
+            plan_date_part(
+                frame.lazy().select(col("d").dt().replace(month=lit(Int64(13))))
+            )
+        )
+    )
+    assert_true(
+        not Bool(
+            plan_date_part(
+                frame.lazy().select(col("d").dt().replace(day=col("d")))
+            )
+        )
+    )
+
+
+# requires: metal
+def test_metal_fixed_offset_localization() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    for unit in ["ms", "us", "ns"]:
+        var stamps = (
+            Series("t", Column[Int64]([9, -1, 0, 1], [True, True, False, True]))
+            .with_dtype(DataType.datetime(unit))
+            .slice(1, 3)
+        )
+        var frame = DataFrame([stamps.copy()])
+        for zone in ["+05:30", "-03:45"]:
+            var expr = col("t").dt().replace_time_zone(zone).alias("local")
+            var query = frame.lazy().select(expr)
+            assert_true(Bool(plan_date_part(query)))
+            var cpu = query.collect(engine="cpu")
+            assert_true(execute_date_part(query)[0].equals(cpu))
+            var routed = query.profile(accelerator=require_metal())
+            assert_true(routed[0].equals(cpu))
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+            var empty = DataFrame([stamps.slice(0, 0)]).lazy().select(expr)
+            assert_true(
+                execute_date_part(empty)[0].equals(empty.collect(engine="cpu"))
+            )
+            var aware = DataFrame(
+                [stamps.with_dtype(DataType.datetime(unit, zone))]
+            )
+            assert_true(not Bool(plan_date_part(aware.lazy().select(expr))))
+            var edge = Int64.min if zone == "+05:30" else Int64.max
+            var extreme = DataFrame(
+                [
+                    Series("t", Column[Int64]([edge])).with_dtype(
+                        DataType.datetime(unit)
+                    )
+                ]
+            )
+            assert_true(not Bool(plan_date_part(extreme.lazy().select(expr))))
+        for name in ["Not/A_Zone", "UTC", "", "+25:00"]:
+            assert_true(
+                not Bool(
+                    plan_date_part(
+                        frame.lazy().select(
+                            col("t").dt().replace_time_zone(name)
+                        )
+                    )
+                )
+            )
+
+
+# requires: metal
+def test_metal_wall_clock_gaps_folds_and_future_rules() raises:
+    from dataframe.time.calendar import days_from_civil
+    from tests.support.metal_outcomes import require_metal, same_outcome
+
+    var runtime = require_metal()
+    var x = col("t").dt()
+    for unit in ["ms", "us", "ns"]:
+        var dtype = DataType.datetime(unit)
+        var rate = dtype.per_second()
+        var ticks = List[Int64]()
+        var valid = List[Bool]()
+        ticks.append(42)
+        valid.append(True)
+        for day in [
+            days_from_civil(1883, 11, 18),
+            days_from_civil(1969, 12, 31),
+            days_from_civil(2011, 12, 30),
+            days_from_civil(2024, 3, 10),
+            days_from_civil(2024, 11, 3),
+            days_from_civil(2048, 3, 8),
+            days_from_civil(2048, 11, 1),
+            days_from_civil(2100, 3, 14),
+        ]:
+            for seconds in [
+                -1,
+                0,
+                3599,
+                3600,
+                5400,
+                7199,
+                7200,
+                9000,
+                10799,
+                10800,
+                43200,
+                86399,
+            ]:
+                ticks.append((day * 86400 + Int64(seconds)) * rate + rate - 1)
+                valid.append(True)
+        ticks.append(Int64.min)
+        valid.append(False)
+        var count = len(ticks) - 1
+        var t = (
+            Series("t", Column[Int64](ticks^, valid))
+            .with_dtype(dtype)
+            .slice(1, count)
+        )
+        var frame = DataFrame([t.copy()])
+        for name in [
+            "America/New_York",
+            "Australia/Lord_Howe",
+            "Pacific/Apia",
+            "Asia/Kathmandu",
+            "Europe/London",
+        ]:
+            for fold in ["earliest", "latest", "null"]:
+                var query = frame.lazy().select(
+                    x.replace_time_zone(name, fold, "null").alias("utc")
+                )
+                assert_true(Bool(plan_date_part(query)))
+                var want = query.collect(engine="cpu")
+                var observed = ArcPointer(DeviceObservation())
+                query._plan._device_observation = observed
+                var got = execute_date_part(query, fold == "latest")[0].copy()
+                assert_true(got.equals(want), name)
+                assert_true(observed[].completed_launches.load() > 0)
+                assert_equal(observed[].download_bytes.load(), Int64(count * 8))
+                var peak = Int(observed[].peak_reserved_bytes.load())
+                query._plan._device_memory_limit = peak - 1
+                with assert_raises(contains="memory budget"):
+                    _ = execute_date_part(query, fold == "latest")
+                query._plan._device_memory_limit = peak
+                assert_true(
+                    execute_date_part(query, fold == "latest")[0].equals(want)
+                )
+        var routed = frame.lazy().select(
+            x.replace_time_zone("America/New_York", "latest", "null")
+        )
+        var profile = routed.profile(accelerator=runtime)
+        assert_true(profile[0].equals(routed.collect(engine="cpu")))
+        var last = profile[1].height() - 1
+        assert_equal(profile[1].item(last, "result_device").string(), "metal")
+        assert_true(profile[1].item(last, "gpu_completed_launches").int64() > 0)
+        for policies in [
+            x.replace_time_zone("America/New_York"),
+            x.replace_time_zone("America/New_York", "raise", "null"),
+        ]:
+            same_outcome(frame.lazy().select(policies))
+        var extreme = DataFrame(
+            [Series("t", Column[Int64]([Int64.max])).with_dtype(dtype)]
+        )
+        assert_true(
+            not Bool(
+                plan_date_part(
+                    extreme.lazy().select(
+                        x.replace_time_zone("America/New_York")
+                    )
+                )
+            )
+        )
+        var already = DataFrame([t.with_dtype(dtype.with_time_zone("UTC"))])
+        var from_utc = already.lazy().select(
+            x.replace_time_zone("America/New_York", "earliest", "null")
+        )
+        assert_true(Bool(plan_date_part(from_utc)))
+        assert_true(
+            execute_date_part(from_utc)[0].equals(
+                from_utc.collect(engine="cpu")
+            )
+        )
+
+
+# requires: metal
+def test_metal_reinterpret_zoned_instants_and_drop_zone() raises:
+    from tests.support.metal_outcomes import require_metal, same_outcome
+
+    var runtime = require_metal()
+    var x = col("t").dt()
+    for unit in ["ms", "us", "ns"]:
+        var rate = DataType.datetime(unit).per_second()
+        var values = List[Int64]()
+        var valid = List[Bool]()
+        # Include both occurrences of 01:30 in New York, a missing wall
+        # time when read from UTC, subsecond tails, and future rules.
+        for sec in [
+            -2208988800,
+            -1,
+            0,
+            1710037800,
+            1710054000,
+            1730597400,
+            1730611800,
+            1730613600,
+            1730615400,
+            4150182600,
+        ]:
+            for delta in [-1, 0, 1]:
+                values.append(Int64(sec) * rate + Int64(delta))
+                valid.append(True)
+        values.append(Int64.min)
+        valid.append(False)
+        var t = Series("t", Column[Int64](values^, valid)).slice(
+            1, len(valid) - 1
+        )
+        for original in [
+            "America/New_York",
+            "Pacific/Apia",
+            "Australia/Lord_Howe",
+            "+05:30",
+            "UTC",
+        ]:
+            var frame = DataFrame(
+                [t.with_dtype(DataType.datetime(unit, original))]
+            )
+            for name in [
+                "America/New_York",
+                "Australia/Lord_Howe",
+                "-03:45",
+                "UTC",
+                "",
+            ]:
+                if original == "UTC" and name in ["UTC", ""]:
+                    continue
+                for fold in ["earliest", "latest", "null"]:
+                    var query = frame.lazy().select(
+                        x.replace_time_zone(name, fold, "null").alias("result")
+                    )
+                    assert_true(Bool(plan_date_part(query)))
+                    var want = query.collect(engine="cpu")
+                    var got = execute_date_part(query, fold == "latest")[
+                        0
+                    ].copy()
+                    assert_true(got.equals(want), original + " -> " + name)
+                    assert_equal(got.column("result").dtype().time_zone(), name)
+            if original == "UTC" or original == "America/New_York":
+                same_outcome(
+                    frame.lazy().select(x.replace_time_zone("America/New_York"))
+                )
+        var ny = DataFrame(
+            [t.with_dtype(DataType.datetime(unit, "America/New_York"))]
+        )
+        var drop = ny.lazy().select(x.replace_time_zone("").alias("local"))
+        var result = drop.profile(accelerator=runtime)
+        assert_true(result[0].equals(drop.collect(engine="cpu")))
+        var last = result[1].height() - 1
+        assert_equal(result[1].item(last, "result_device").string(), "metal")
+        assert_equal(
+            result[1].item(last, "gpu_completed_launches").int64(), Int64(1)
+        )
+        drop._plan._device_memory_limit = 1
+        with assert_raises(contains="memory budget"):
+            _ = execute_date_part(drop)
+        assert_true(drop.collect(accelerator=runtime).equals(result[0]))
+        drop._plan._device_memory_limit = -1
+        assert_true(execute_date_part(drop)[0].equals(result[0]))

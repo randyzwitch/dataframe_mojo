@@ -1,11 +1,19 @@
 """Unweighted fixed-row windows on native integer columns."""
-from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col
+from dataframe.planning.model import FILL_NULL_STRATEGY
+from dataframe.kernels.bitmap_input import _validity_window
 from dataframe.expr import (
+    FORWARD_FILL,
+    BACKWARD_FILL,
     COL,
     CUM_COUNT,
     CUM_SUM,
+    CUM_MIN,
+    CUM_MAX,
     ROLLING_SUM,
     ROLLING_MEAN,
+    ROLLING_VAR,
+    ROLLING_STD,
     rolling_options,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT, WITH_COLUMNS
@@ -35,6 +43,10 @@ struct RowWindow(Copyable, Movable):
     var cumulative: Bool
     var reverse: Bool
     var count: Bool
+    var extreme: Int  # 1 minimum, 2 maximum, 0 otherwise
+    var moment: Bool
+    var std: Bool
+    var ddof: Int
 
 
 @fieldwise_init
@@ -43,6 +55,7 @@ struct RowRolling(Copyable, Movable):
     var types: List[DataType]
     var outputs: List[RowWindow]
     var with_columns: Bool
+    var fill: Bool
 
 
 def row_rolling_frame(region: LazyFrame) raises -> DataFrame:
@@ -66,6 +79,102 @@ def _native_input[D: DType](source: Series) raises -> Bool:
     return True
 
 
+def plan_frame_mean(region: LazyFrame) raises -> Optional[String]:
+    if len(region._plan._nodes) != 2:
+        return None
+    ref scan = region._plan._nodes[0]
+    ref root = region._plan._nodes[1]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or root.kind != FILL_NULL_STRATEGY
+        or root.left != 0
+        or root.text != "mean"
+        or root.fill_limit() != -1
+        or len(root.names) != 1
+    ):
+        return None
+    var frame = row_rolling_frame(region)
+    ref name = root.names[0]
+    # Every prefix sum is exactly representable as Float64 at this bound.
+    if name not in frame.columns() or frame.height() > 4_194_304:
+        return None
+    var source = frame.column(name)
+    if source.dtype() != DataType.INT32 or not _native_input[DType.int32](
+        source
+    ):
+        return None
+    return name.copy()
+
+
+def _plan_directional_fill(
+    region: LazyFrame, frame: DataFrame
+) raises -> Optional[RowRolling]:
+    ref root = region._plan._nodes[1]
+    var expressions = root.exprs.copy()
+    if root.kind == FILL_NULL_STRATEGY:
+        if root.text not in [String("forward"), "backward"]:
+            return None
+        # Use the same direct expressions for schema-only probes and
+        # execution. A zero-row probe cannot tell which fields have nulls.
+        var keys = root.names.copy() if root.names else frame.columns()
+        for key in keys:
+            var source = col(key)
+            expressions.append(
+                source.forward_fill(root.fill_limit()) if root.text
+                == "forward" else source.backward_fill(root.fill_limit())
+            )
+    var fields = List[String]()
+    var types = List[DataType]()
+    var outputs = List[RowWindow]()
+    var names = List[String]()
+    for expression in expressions:
+        ref nodes = expression._nodes
+        if len(nodes) != 2 or nodes[0].op != COL or expression._name in names:
+            return None
+        ref name = nodes[0].text
+        ref op = nodes[1]
+        if (
+            name not in frame.columns()
+            or op.op not in [FORWARD_FILL, BACKWARD_FILL]
+            or op.left != 0
+            or op.right >= 0
+            or op.extra >= 0
+        ):
+            return None
+        var source = frame.column(name)
+        if source.dtype().is_nested():
+            return None
+        # A repeating bitmap cannot be borrowed as a flat span.
+        for chunk in source.chunks():
+            if len(chunk) and _validity_window(chunk._data)[0].repeats():
+                return None
+        names.append(expression._name.copy())
+        fields.append(name.copy())
+        types.append(source.dtype())
+        outputs.append(
+            RowWindow(
+                name.copy(),
+                expression._name.copy(),
+                len(fields) - 1,
+                Int(op.integer),
+                0,
+                False,
+                False,
+                False,
+                op.op == BACKWARD_FILL,
+                False,
+                0,
+                False,
+                False,
+                0,
+            )
+        )
+    if not outputs:
+        return None
+    return RowRolling(fields^, types^, outputs^, root.kind != SELECT, True)
+
+
 def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
     if len(region._plan._nodes) != 2:
         return None
@@ -75,12 +184,18 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
         scan.kind != SCAN_FRAME
         or scan.source_failure
         or root.left != 0
-        or root.kind not in [SELECT, WITH_COLUMNS]
+        or root.kind not in [SELECT, WITH_COLUMNS, FILL_NULL_STRATEGY]
     ):
         return None
     var frame = row_rolling_frame(region)
     if frame.height() > Int(Int32.max):
         return None
+    if root.kind == FILL_NULL_STRATEGY or (
+        root.exprs
+        and len(root.exprs[0]._nodes) == 2
+        and root.exprs[0]._nodes[1].op in [FORWARD_FILL, BACKWARD_FILL]
+    ):
+        return _plan_directional_fill(region, frame)
     var columns = frame.columns()
     var fields = List[String]()
     var types = List[DataType]()
@@ -106,13 +221,25 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                     False,
                     False,
                     False,
+                    0,
+                    False,
+                    False,
+                    0,
                 )
             )
             continue
         ref node = expr._nodes[1]
         var dtype = frame.column(leaf.text).dtype()
-        var cumulative = node.op in [CUM_SUM, CUM_COUNT]
+        var cumulative = node.op in [CUM_SUM, CUM_COUNT, CUM_MIN, CUM_MAX]
         if node.left != 0 or not dtype.is_integer() or dtype.bit_width() > 64:
+            return None
+        var extreme = (
+            1 if node.op == CUM_MIN else 2 if node.op == CUM_MAX else 0
+        )
+        if extreme and (
+            dtype not in [DataType.INT32, DataType.INT64]
+            or len(root.exprs) != 1
+        ):
             return None
         var center = False
         if cumulative:
@@ -120,7 +247,8 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                 return None
         else:
             if (
-                node.op not in [ROLLING_SUM, ROLLING_MEAN]
+                node.op
+                not in [ROLLING_SUM, ROLLING_MEAN, ROLLING_VAR, ROLLING_STD]
                 or node.integer < 1
                 or node.integer > Int64(Int32.max)
                 or node.floating < -1
@@ -132,8 +260,20 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
             if opts.weights:
                 return None
             center = opts.center
+        var moment = node.op == ROLLING_VAR or node.op == ROLLING_STD
+        if moment and (
+            dtype != DataType.INT32
+            or node.integer > 128
+            or root.kind != SELECT
+            or len(root.exprs) != 1
+            or node.min_count < 0
+            or node.min_count > Int(Int32.max)
+        ):
+            return None
         if leaf.text not in fields:
             var source = frame.column(leaf.text)
+            if moment and source.n_chunks() != 1:
+                return None
             comptime for k in range(len(ROW_INTEGER_TYPES)):
                 comptime D = ROW_INTEGER_TYPES[k]
                 if dtype == DataType.of(D) and not _native_input[D](source):
@@ -153,11 +293,17 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                 cumulative,
                 cumulative and node.min_count == 1,
                 node.op == CUM_COUNT,
+                extreme,
+                moment,
+                node.op == ROLLING_STD,
+                Int(node.min_count),
             )
         )
     if not fields:
         return None
-    return RowRolling(fields^, types^, outputs^, root.kind == WITH_COLUMNS)
+    return RowRolling(
+        fields^, types^, outputs^, root.kind == WITH_COLUMNS, False
+    )
 
 
 def row_rolling_key(plan: RowRolling) -> String:
@@ -168,12 +314,32 @@ def row_rolling_key(plan: RowRolling) -> String:
     for o in plan.outputs:
         if o.field < 0:
             key += ":pass"
+        elif plan.fill:
+            key += (
+                ":backward_fill=" if o.reverse else ":forward_fill="
+            ) + String(o.size)
         elif o.cumulative:
             key += (
                 ":f"
                 + String(o.field)
-                + (":count" if o.count else ":sum")
+                + (
+                    ":min" if o.extreme
+                    == 1 else ":max" if o.extreme
+                    == 2 else (":count" if o.count else ":sum")
+                )
                 + (":reverse" if o.reverse else ":forward")
+            )
+        elif o.moment:
+            key += (
+                ":f"
+                + String(o.field)
+                + ("v" if not o.std else "d")
+                + String(o.size)
+                + "/"
+                + String(o.needed)
+                + "/ddof="
+                + String(o.ddof)
+                + ("c" if o.center else "t")
             )
         else:
             key += (
@@ -191,7 +357,7 @@ def row_rolling_key(plan: RowRolling) -> String:
 def row_rolling_layout_keys(
     region: LazyFrame, plan: RowRolling
 ) raises -> Tuple[String, String]:
-    if region._plan._nodes[0].source_failure:
+    if plan.fill or region._plan._nodes[0].source_failure:
         return (String(), String())
     var frame = row_rolling_frame(region)
     var key = row_rolling_key(plan)

@@ -6,13 +6,13 @@ from dataframe.execution_observation import DeviceObservation
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe.dtype import DataType
-from dataframe.expr import COUNT, MAX, MEAN, MIN
+from dataframe.expr import COUNT, LEN, NULL_COUNT, MAX, MEAN, MIN
 from dataframe.frame import DataFrame
 from dataframe.planning.context import QueryContext
 from dataframe.series import Series
 from dataframe.storage.column import Column
 from dataframe.vector.selection_batches import SelectionBatches
-from .selection_plan import SelectionReduction, plan_selection
+from .selection_plan import SelectionField, SelectionReduction, plan_selection
 from .selection_group_plan import plan_selection_group
 from .selection_group_reduce import (
     grouped_selection_inputs_supported,
@@ -51,6 +51,7 @@ def _page_bytes(count: Int, width: Int, page: Int) raises -> Int:
 struct _Total(Movable):
     var integer: Int128
     var count: Int
+    var selected: Int
     var numeric: Int
     var minimum: Int64
     var maximum: Int64
@@ -65,6 +66,7 @@ struct _Total(Movable):
     def __init__(out self):
         self.integer = 0
         self.count = 0
+        self.selected = 0
         self.numeric = 0
         self.minimum = Int64.max
         self.maximum = Int64.min
@@ -115,7 +117,13 @@ def _finish(plan: SelectionReduction, totals: List[_Total]) raises -> DataFrame:
     for output in plan.outputs:
         ref total = totals[output.field]
         var dtype = plan.fields[output.field].dtype
-        if output.op == COUNT:
+        if output.op == LEN or output.op == NULL_COUNT:
+            var n = (
+                total.selected if output.op
+                == LEN else total.selected - total.count
+            )
+            columns.append(Series(output.name, Column[Int64]([Int64(n)])))
+        elif output.op == COUNT:
             columns.append(
                 Series(output.name, Column[Int64]([Int64(total.count)]))
             )
@@ -186,8 +194,39 @@ def _finish(plan: SelectionReduction, totals: List[_Total]) raises -> DataFrame:
     return DataFrame(columns^)
 
 
+def _merge_partials(
+    mut total: _Total,
+    field: SelectionField,
+    group: SelectionGroup,
+    host: Span[Int64, _],
+    host_bins: Span[Int64, _],
+    host_specials: Span[UInt32, _],
+) raises:
+    for p in range(group.partial, group.partial + group.grid):
+        var at = p * SELECTION_STATE_WORDS
+        if host[at + 2] < 0:
+            raise Error("Metal selected kernel did not complete on the device")
+        total.count += Int(host[at + 2])
+        total.numeric += Int(host[at + 5])
+        total.minimum = min(total.minimum, host[at + 3])
+        total.maximum = max(total.maximum, host[at + 4])
+        total.flags |= UInt32(host[at + 6])
+        if field.dtype == DataType.INT64:
+            total.integer += (Int128(host[at]) << 32) + Int128(host[at + 1])
+        elif field.dtype == DataType.INT32:
+            total.integer += Int128(host[at])
+        elif field.needs_sum:
+            for b in range(9):
+                total.bins[b] += Int128(host_bins[p * 9 + b])
+            total.nan |= host_specials[p * 6] != 0
+            total.positive |= host_specials[p * 6 + 1] != 0
+            total.negative |= host_specials[p * 6 + 2] != 0
+            total.least = min(total.least, Int(host_specials[p * 6 + 3]))
+            total.greatest = max(total.greatest, Int(host_specials[p * 6 + 4]))
+
+
 def _launch[
-    D: DType, sums: Bool, extrema: Bool
+    D: DType, sums: Bool, extrema: Bool, masked: Bool = False
 ](
     scope: Scope,
     view: NumericView,
@@ -198,7 +237,9 @@ def _launch[
     bins: DeviceBuffer[DType.int64],
     specials: DeviceBuffer[DType.uint32],
 ) raises:
-    scope.context().enqueue_function[selection_partials[D, sums, extrema]](
+    scope.context().enqueue_function[
+        selection_partials[D, sums, extrema, masked]
+    ](
         view.values,
         view.bits,
         UInt32(view.bit_offset),
@@ -217,7 +258,7 @@ def _launch[
 
 
 def _field[
-    D: DType
+    D: DType, masked: Bool = False
 ](
     plan: SelectionReduction,
     scope: Scope,
@@ -232,7 +273,7 @@ def _field[
     ref field = plan.fields[group.field]
     if field.needs_sum:
         if field.needs_extrema:
-            _launch[D, True, True](
+            _launch[D, True, True, masked](
                 scope,
                 view,
                 group,
@@ -243,7 +284,7 @@ def _field[
                 specials,
             )
         else:
-            _launch[D, True, False](
+            _launch[D, True, False, masked](
                 scope,
                 view,
                 group,
@@ -254,11 +295,11 @@ def _field[
                 specials,
             )
     elif field.needs_extrema:
-        _launch[D, False, True](
+        _launch[D, False, True, masked](
             scope, view, group, selections, descriptors, states, bins, specials
         )
     else:
-        _launch[D, False, False](
+        _launch[D, False, False, masked](
             scope, view, group, selections, descriptors, states, bins, specials
         )
 
@@ -458,35 +499,7 @@ def _execute_selection_validated(
             ref group = inputs.groups[group_index]
             ref field = plan.fields[group.field]
             ref total = totals[group.field]
-            for p in range(group.partial, group.partial + group.grid):
-                var at = p * SELECTION_STATE_WORDS
-                if host[at + 2] < 0:
-                    raise Error(
-                        "Metal selected kernel did not complete on the device"
-                    )
-                total.count += Int(host[at + 2])
-                total.numeric += Int(host[at + 5])
-                total.minimum = min(total.minimum, host[at + 3])
-                total.maximum = max(total.maximum, host[at + 4])
-                total.flags |= UInt32(host[at + 6])
-                if field.dtype == DataType.INT64:
-                    total.integer += (Int128(host[at]) << 32) + Int128(
-                        host[at + 1]
-                    )
-                elif field.dtype == DataType.INT32:
-                    total.integer += Int128(host[at])
-                elif field.needs_sum:
-                    for b in range(9):
-                        total.bins[b] += Int128(host_bins[p * 9 + b])
-                    total.nan |= host_specials[p * 6] != 0
-                    total.positive |= host_specials[p * 6 + 1] != 0
-                    total.negative |= host_specials[p * 6 + 2] != 0
-                    total.least = min(
-                        total.least, Int(host_specials[p * 6 + 3])
-                    )
-                    total.greatest = max(
-                        total.greatest, Int(host_specials[p * 6 + 4])
-                    )
+            _merge_partials(total, field, group, host, host_bins, host_specials)
         # The source columns, selection arrays and reservations outlive the
         # last device read on both the normal and failed paths.
         _ = (

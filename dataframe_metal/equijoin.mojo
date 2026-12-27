@@ -13,7 +13,6 @@ from dataframe.vector.selection_batches import SelectionBatch, SelectionBatches
 from dataframe.joins.validate import check_side_unique, key_columns
 from .accelerator.faults import data_fault
 from .accelerator.gpu.equijoin import (
-    encode_join_field,
     locate_join_ranges,
     emit_join_pairs,
     emit_single_outer_build_tickets,
@@ -39,7 +38,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .equijoin_inputs import JoinInputs, JoinWindow
+from .equijoin_inputs import JoinInputs, JoinWindow, _encode_join_windows
 from .equijoin_plan import EquiJoinPlan, equijoin_key, plan_equijoin
 from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
@@ -315,6 +314,77 @@ def _emit_single_outer_build(
     return _read_outer_build(ctx, scope, tickets, nbuild)
 
 
+def _emit_windows(
+    ctx: MetalContext,
+    scope: Scope,
+    starts: DeviceBuffer[DType.uint32],
+    ends: DeviceBuffer[DType.uint32],
+    order: DeviceBuffer[DType.uint32],
+    probes: Int,
+    total: Int,
+    width: Int,
+) raises -> Tuple[_JoinTickets, _JoinTickets]:
+    """Stream sorted ranges into their final host ticket vectors.
+
+    Prefixes refer to the whole join. Each output window can therefore
+    start inside a single probe's duplicate run. Keep the complete host
+    tickets for the payload gather, but reuse two small device buffers.
+    """
+    from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
+
+    if (
+        width < 1
+        or checked_mul(total, 8) > scope.memory_info().process.headroom()
+    ):
+        raise Error(DEVICE_MEMORY_BUDGET_ERROR)
+    var hold = _NativeReservation(
+        scope, checked_mul(width, 8), owned=checked_mul(width, 8)
+    )
+    var left = ctx.enqueue_create_buffer[DType.uint32](width)
+    var right = ctx.enqueue_create_buffer[DType.uint32](width)
+    var a = List[UInt32](length=total, fill=UInt32.max)
+    var b = List[UInt32](length=total, fill=UInt32.max)
+    try:
+        for first in range(0, total, width):
+            var size = min(width, total - first)
+            var workers = (
+                size + JOIN_PAIRS_PER_THREAD - 1
+            ) // JOIN_PAIRS_PER_THREAD
+            ctx.enqueue_memset(left, UInt32.max)
+            ctx.enqueue_function[emit_join_pairs[JOIN_PAIRS_PER_THREAD]](
+                starts,
+                ends,
+                order,
+                UInt32(probes),
+                UInt32(first),
+                UInt32(size),
+                left,
+                right,
+                grid_dim=(workers + 255) // 256,
+                block_dim=256,
+            )
+            scope.record_launches(1)
+            ctx.enqueue_copy(
+                a.unsafe_ptr().unsafe_offset(first),
+                left.create_sub_buffer[DType.uint32](0, size),
+            )
+            ctx.enqueue_copy(
+                b.unsafe_ptr().unsafe_offset(first),
+                right.create_sub_buffer[DType.uint32](0, size),
+            )
+            scope.synchronize()
+            scope.record_download(8 * size)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (a^, b^, left^, right^, hold^)
+        raise error^
+    _ = (left^, right^, hold^)
+    return (_JoinTickets(a^), _JoinTickets(b^))
+
+
 def _emit(
     ctx: MetalContext,
     scope: Scope,
@@ -329,6 +399,21 @@ def _emit(
 ) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     if not total:
         return (_JoinTickets(), _JoinTickets(), False)
+    var live, _, limit = scope.info()
+    if sorted_build and limit >= 0 and checked_mul(total, 8) > limit - live:
+        var left_rows, right_rows = _emit_windows(
+            ctx,
+            scope,
+            starts,
+            ends,
+            sorted_build.value(),
+            probes,
+            total,
+            (limit - live) // 8,
+        )
+        return _validated_pairs(
+            left_rows^, right_rows^, probes, nbuild, total, outer
+        )
     var a = _JoinTicketBuffer(ctx, scope, total, shared_output)
     var b = _JoinTicketBuffer(ctx, scope, total, shared_output)
     try:
@@ -344,6 +429,7 @@ def _emit(
                 ends,
                 sorted_build.value(),
                 UInt32(probes),
+                UInt32(0),
                 UInt32(total),
                 a.device(),
                 b.device(),
@@ -371,8 +457,19 @@ def _emit(
             pass
         _ = (a^, b^)
         raise error^
-    var probe = a.take_rows()
-    var build = b.take_rows()
+    return _validated_pairs(
+        a.take_rows(), b.take_rows(), probes, nbuild, total, outer
+    )
+
+
+def _validated_pairs(
+    var probe: _JoinTickets,
+    var build: _JoinTickets,
+    probes: Int,
+    nbuild: Int,
+    total: Int,
+    outer: Bool,
+) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     var probe_rows = probe.span()
     var build_rows = build.span()
     var last_row = -1
@@ -394,43 +491,6 @@ def _emit(
     if outer and last_row != probes - 1:
         raise Error("Incomplete outer equijoin tickets")
     return (probe^, build^, False)
-
-
-def _encode_join_windows(
-    ctx: MetalContext,
-    scope: Scope,
-    windows: List[JoinWindow],
-    lut: DeviceBuffer[DType.uint64],
-    probe_codes: DeviceBuffer[DType.uint64],
-    build_codes: DeviceBuffer[DType.uint64],
-    fault: DeviceBuffer[DType.uint32],
-    probes: Int,
-    builds: Int,
-    *,
-    build_only: Bool = False,
-) raises:
-    for window in windows:
-        if build_only and not window.build:
-            continue
-        ref v = window.view
-        var output = build_codes.copy() if window.build else probe_codes.copy()
-        ctx.enqueue_function[encode_join_field](
-            v.values,
-            v.bits,
-            lut,
-            window.descriptor,
-            window.domain,
-            window.lookup,
-            UInt32(v.rows),
-            UInt32(window.base),
-            UInt32(builds if window.build else probes),
-            UInt32(window.field),
-            output,
-            fault,
-            grid_dim=(v.rows + 255) // 256,
-            block_dim=256,
-        )
-        scope.record_launches(1)
 
 
 def _enqueue_join_hash[
@@ -1061,6 +1121,23 @@ def execute_equijoin(
         ] and plan.how == JOIN_RIGHT else _gather(
             right, plan.right_output, b, probe_order=plan.how == JOIN_RIGHT
         )
+        if plan.how == JOIN_FULL and plan.coalesce:
+            # _join_rows appends right-only rows after all left tickets.
+            # Preserve the matched key's left payload (including NaN bits).
+            # Only gather the missing tail from the right and keep the left
+            # field metadata even when every result came from the right.
+            var split = len(a)
+            while split and a[split - 1] == UInt32.max:
+                split -= 1
+            if split < len(a):
+                var tail = List[Int](capacity=len(a) - split)
+                for i in range(split, len(a)):
+                    tail.append(Int(b[i]))
+                for k in range(len(plan.left_keys)):
+                    var c = left._index(plan.left_keys[k])
+                    var suffix = right.column(plan.right_keys[k]).take(tail)
+                    suffix._field_metadata = left._columns[c]._field_metadata
+                    columns[c] = columns[c].slice(0, split).append(suffix)
         for i in range(len(extra)):
             columns.append(extra[i].rename(plan.right_names[i]))
         var result = DataFrame(columns^, height=max(len(a), len(b)))

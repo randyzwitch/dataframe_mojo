@@ -1,5 +1,6 @@
 """Bind native casts without changing CPU promotion or checked intermediates."""
 from std.memory import bitcast
+from std.math import log
 from dataframe import DataFrame, DataType, Expr
 from dataframe.binding import bind, BoundExpr
 from dataframe.expr import (
@@ -25,6 +26,27 @@ from dataframe.expr import (
     CLIP_HIGH,
     FILL_NULL,
     FILL_NAN,
+    SIN,
+    COS,
+    TAN,
+    CBRT,
+    COT,
+    ARCSIN,
+    ARCCOS,
+    ARCTAN,
+    TANH,
+    SINH,
+    COSH,
+    ARCSINH,
+    ARCCOSH,
+    ARCTANH,
+    LOG1P,
+    SQRT,
+    EXP,
+    LOG,
+    LOG_BASE,
+    DEGREES,
+    RADIANS,
 )
 from .expression_plan import ValueNode, ExpressionTree
 from .expression_format import (
@@ -46,8 +68,48 @@ def numeric_tag(dtype: DataType) -> Int:
     )
 
 
+def _safe_log_base(base: Float64) -> Bool:
+    # Preserve the explicit base-one decline. Other bases that round
+    # to one in Float32 have a device path for the zero denominator.
+    return (
+        base >= 1.1754943508222875e-38
+        and base <= Float64(Float32.max_finite)
+        and base != 1
+    )
+
+
+def _projection_math(op: Int) -> Bool:
+    return op in [
+        SQRT,
+        EXP,
+        LOG,
+        SIN,
+        COS,
+        TAN,
+        CBRT,
+        COT,
+        ARCSIN,
+        ARCCOS,
+        ARCTAN,
+        TANH,
+        SINH,
+        COSH,
+        ARCSINH,
+        ARCCOSH,
+        ARCTANH,
+        LOG1P,
+        LOG_BASE,
+        DEGREES,
+        RADIANS,
+    ]
+
+
 def compile_typed_expression(
-    expression: Expr, frame: DataFrame, root: Int = -1
+    expression: Expr,
+    frame: DataFrame,
+    root: Int = -1,
+    *,
+    projection_math: Bool = False,
 ) raises -> Optional[ExpressionTree]:
     var last = len(expression._nodes) - 1 if root < 0 else root
     if (
@@ -56,8 +118,24 @@ def compile_typed_expression(
         or last >= MAX_EXPRESSION_NODES
     ):
         return None
+    var standalone_math = False
     var has_native_program = False
     for i in range(last + 1):
+        if _projection_math(expression._nodes[i].op):
+            if (
+                not projection_math
+                or i != 1
+                or last != 1
+                or expression._nodes[0].op != COL
+                or (
+                    expression._nodes[i].op == LOG_BASE
+                    and not _safe_log_base(expression._nodes[i].floating)
+                )
+            ):
+                return None
+            standalone_math = True
+            has_native_program = True
+            continue
         has_native_program = has_native_program or expression._nodes[i].op in [
             CAST,
             DIV,
@@ -142,18 +220,27 @@ def compile_typed_expression(
                     tag,
                 )
             )
-        elif node.op in [NEG, ABS, SIGN, FLOOR, CEIL, TRUNCATE, ROUND]:
+        elif node.op in [
+            NEG,
+            ABS,
+            SIGN,
+            FLOOR,
+            CEIL,
+            TRUNCATE,
+            ROUND,
+        ] or _projection_math(node.op):
             if not stack or node.right >= 0 or original.left != stack.pop():
                 return None
             # Decimal scaling currently requires CPU Float64 arithmetic.
             # Integer round retains the existing identity semantics.
             if tag == 2 and node.op == ROUND and node.integer != 0:
                 return None
-            nodes.append(
-                ValueNode(
-                    node.op, "", -1, bitcast[DType.uint64](node.integer), tag
+            var parameter = bitcast[DType.uint64](node.integer)
+            if node.op == LOG_BASE:
+                parameter = UInt64(
+                    bitcast[DType.uint32](log(Float32(node.floating)))
                 )
-            )
+            nodes.append(ValueNode(node.op, "", -1, parameter, tag))
         elif node.op in [
             ADD,
             SUB,
@@ -188,6 +275,15 @@ def compile_typed_expression(
             return None
     if len(stack) != 1 or stack[0] != last or not seed:
         return None
+    if standalone_math:
+        # Only the checked stack evaluator implements these instructions.
+        # Do not flag a register or scalar-chain program.
+        if (
+            bound.dtypes[0] != DataType.FLOAT32
+            or bound.dtypes[last] != DataType.FLOAT32
+        ):
+            return None
+        return ExpressionTree(bound.dtypes[last], nodes^, seed^)
     var chain = scalar_chain_schedule(nodes)
     if chain:
         nodes[0].literal |= chain

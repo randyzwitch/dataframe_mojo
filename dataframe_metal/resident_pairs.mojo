@@ -1,5 +1,6 @@
 """Exact paired statistics over owned resident Int32 columns."""
 from std.math import nan, sqrt
+from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, Expr, Column, DataType, Series, LazyFrame
 from dataframe.expr import CORR, COV, COL
 from .accelerator.gpu.erased_input import NumericView, resident_view
@@ -23,6 +24,7 @@ def _partials_on_device(
     region: LazyFrame,
     x: NativeColumn[DType.int32],
     y: NativeColumn[DType.int32],
+    selection: Optional[DeviceBuffer[DType.uint32]],
 ) raises -> List[Int64]:
     comptime if not METAL_TARGET:
         raise Error("Resident paired statistics require Metal")
@@ -30,6 +32,8 @@ def _partials_on_device(
         var rows = x.length
         var filtered = len(region._plan._nodes) > 1
         var filter_plan = plan_row_filter(region)
+        if selection and (filtered or len(selection.value()) != rows):
+            raise Error("Invalid resident pair selection")
         if filtered and not filter_plan:
             raise Error("Unsupported resident pair filter")
         if not rows:
@@ -62,13 +66,15 @@ def _partials_on_device(
                 y.values().create_sub_buffer[DType.int32](y.value_offset, rows),
                 xb.value() if xb else dummy,
                 yb.value() if yb else dummy,
-                mask.value().flags if mask else flags,
+                selection.value() if selection else (
+                    mask.value().flags if mask else flags
+                ),
                 device,
                 UInt32(rows),
                 UInt32(groups * BLOCK_SIZE),
                 UInt32(Bool(xb))
                 | (UInt32(Bool(yb)) << 1)
-                | (UInt32(filtered) << 2),
+                | (UInt32(filtered or Bool(selection)) << 2),
                 UInt32(x.validity_bit_offset),
                 UInt32(y.validity_bit_offset),
                 grid_dim=groups,
@@ -121,6 +127,7 @@ def resident_pairs(
     columns: Dict[String, NativeColumnAny],
     region: LazyFrame,
     exprs: List[Expr],
+    selection: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises -> DataFrame:
     var pair = paired_columns(exprs)
     if not pair:
@@ -130,17 +137,34 @@ def resident_pairs(
     for name in pair:
         if name not in columns or columns[name].logical != DataType.INT32:
             raise Error("Expected one pair of resident Int32 columns")
+    var totals = List[Int128](length=PAIR_WORDS, fill=0)
+    accumulate_pair(scope, columns, region, pair, selection, totals)
+    return finish_pair(totals, exprs)
+
+
+def accumulate_pair(
+    scope: Scope,
+    columns: Dict[String, NativeColumnAny],
+    region: LazyFrame,
+    pair: List[String],
+    selection: Optional[DeviceBuffer[DType.uint32]],
+    mut totals: List[Int128],
+) raises:
+    """Accumulate uncentered sums so a window boundary cannot affect results."""
     var parts = _partials_on_device(
         scope,
         columns,
         region,
-        columns[exprs[0]._nodes[0].text]._storage[NativeColumn[DType.int32]],
-        columns[exprs[0]._nodes[1].text]._storage[NativeColumn[DType.int32]],
+        columns[pair[0]]._storage[NativeColumn[DType.int32]],
+        columns[pair[1]]._storage[NativeColumn[DType.int32]],
+        selection,
     )
-    var totals = List[Int128](length=PAIR_WORDS, fill=0)
     for at in range(0, len(parts), PAIR_WORDS):
         for i in range(PAIR_WORDS):
             totals[i] += Int128(parts[at + i])
+
+
+def finish_pair(totals: List[Int128], exprs: List[Expr]) raises -> DataFrame:
     # With fewer than 2**31 rows the centered numerators require at most
     # 126 signed bits. Center exactly before converting to Float64.
     var n = totals[0]

@@ -9,6 +9,27 @@ from dataframe.expr import (
     MUL,
     FILL_NULL,
     FILL_NAN,
+    SIN,
+    COS,
+    TAN,
+    CBRT,
+    COT,
+    ARCSIN,
+    ARCCOS,
+    ARCTAN,
+    TANH,
+    SINH,
+    COSH,
+    ARCSINH,
+    ARCCOSH,
+    ARCTANH,
+    LOG1P,
+    SQRT,
+    EXP,
+    LOG,
+    LOG_BASE,
+    DEGREES,
+    RADIANS,
 )
 from ...expression_format import (
     EXPRESSION_NODE_WORDS,
@@ -28,6 +49,7 @@ from .native_cast import native_cast_bits
 from .native_numeric import (
     numeric_unary,
     float32_unary_bits,
+    float32_math_bits,
     integer_unary_bits,
     native_numeric_binary,
 )
@@ -151,6 +173,39 @@ def typed_expression_value(
                     if descriptor & 1:
                         fault |= 1
                     present = False
+        elif (
+            op == UInt32(SQRT)
+            or op == UInt32(EXP)
+            or op == UInt32(LOG)
+            or op == UInt32(SIN)
+            or op == UInt32(COS)
+            or op == UInt32(TAN)
+            or op == UInt32(CBRT)
+            or op == UInt32(COT)
+            or op == UInt32(ARCSIN)
+            or op == UInt32(ARCCOS)
+            or op == UInt32(ARCTAN)
+            or op == UInt32(TANH)
+            or op == UInt32(SINH)
+            or op == UInt32(COSH)
+            or op == UInt32(ARCSINH)
+            or op == UInt32(ARCCOSH)
+            or op == UInt32(ARCTANH)
+            or op == UInt32(LOG1P)
+            or op == UInt32(LOG_BASE)
+            or op == UInt32(DEGREES)
+            or op == UInt32(RADIANS)
+        ):
+            top -= 1
+            present = Bool(validity[top])
+            if present:
+                var math = float32_math_bits(
+                    UInt32(values[top]),
+                    Int(op),
+                    UInt32(program[unsafe_offset=at + 3]),
+                )
+                bits = UInt64(math[0])
+                fault |= UInt32(math[1]) << 2
         elif numeric_unary(Int(op)):
             top -= 1
             present = Bool(validity[top])

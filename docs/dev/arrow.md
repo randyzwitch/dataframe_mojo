@@ -5,7 +5,7 @@
 fill. Polars, DuckDB, pyarrow, nanoarrow, and marrow can exchange data with a
 `DataFrame` this way. No Arrow library or Python is involved at run time.
 
-For Arrow IPC/Feather files and IPC streams, see [IPC I/O](ipc.md).
+For Arrow IPC/Feather files and IPC streams, see [IPC I/O](ipc.md). For a split-first model preparation example using IPC and FeatureMatrix, see [model-ready numeric features](model-inputs.md).
 
 [cdi]: https://arrow.apache.org/docs/format/CDataInterface.html
 

@@ -1,5 +1,6 @@
 """Native byte/packed-bit input windows and their independent validity offsets."""
 from max.gpu.host import DeviceBuffer
+from ...group_key_format import INT8_TAG, INT16_TAG
 from std.memory import ArcPointer
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
 
@@ -55,9 +56,9 @@ struct NumericView(Copyable, Movable):
         var width = 4
         if self.tag == 1 or self.tag == 4 or self.tag == 8:
             width = 8
-        elif self.tag == 5:
+        elif self.tag == 5 or self.tag == INT8_TAG:
             width = 1
-        elif self.tag == 6 or self.tag == 9:
+        elif self.tag == 6 or self.tag == 9 or self.tag == INT16_TAG:
             width = 2
         return Self(
             self.values.create_sub_buffer[DType.uint8](

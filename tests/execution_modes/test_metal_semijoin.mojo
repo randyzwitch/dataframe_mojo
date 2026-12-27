@@ -1,15 +1,16 @@
-"""Native integer membership joins preserve exactly the matching input tickets."""
+"""Native membership joins preserve exactly the matching input tickets."""
 # contract-group: execution.backends
 
 from std.memory import ArcPointer, bitcast
 from std.testing import assert_equal, assert_raises, assert_true
-from dataframe import Column, DataFrame, Series
+from dataframe import Column, DataFrame, Series, StringColumn, BoolColumn
 from dataframe.execution_observation import DeviceObservation
 from dataframe.join_type import JOIN_RIGHT_ANTI, JOIN_RIGHT_SEMI
 from dataframe_metal.semijoin import (
     execute_semijoin,
     plan_semijoin,
     semijoin_layout_keys,
+    semijoin_key,
 )
 
 
@@ -246,10 +247,19 @@ def test_metal_membership_plan_declines_other_join_contracts() raises:
     assert_true(
         not plan_semijoin(lhs.lazy().join(wide.lazy(), on=["a"], how="semi"))
     )
+    var pair = lhs.lazy().join(lhs.lazy(), on=["a", "b"], how="anti")
+    assert_true(Bool(plan_semijoin(pair)))
+    var mixed = DataFrame(
+        [Series("a", Column[Int32]([1])), Series("b", Column[Int64]([2]))]
+    )
     assert_true(
         not plan_semijoin(
-            lhs.lazy().join(lhs.lazy(), on=["a", "b"], how="anti")
+            lhs.lazy().join(mixed.lazy(), on=["a", "b"], how="anti")
         )
+    )
+    var text = DataFrame([Series("a", StringColumn(["x"]))])
+    assert_true(
+        not plan_semijoin(text.lazy().join(text.lazy(), on=["a"], how="semi"))
     )
     assert_true(
         not plan_semijoin(lhs.lazy().join(lhs.lazy(), on=["a"], how="inner"))
@@ -366,3 +376,210 @@ def test_metal_membership_declines_repeat_storage_on_either_key_before_mapping()
                 ),
             )
             assert_true(actual.equals(expected.sort(["k"])))
+
+
+# requires: metal
+def test_metal_membership_tuple_preserves_positions_and_bounds() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var p = List[Int64]()
+    var q = List[Int32]()
+    var a = List[Bool]()
+    var b = List[Bool]()
+    var ids = List[Int32]()
+    var hit = List[Int]()
+    var miss = List[Int]()
+    for i in range(779):
+        var group = i % 19
+        var member = i % 13
+        p.append((Int64(group) << 40) + 7)
+        q.append(Int32(member))
+        a.append(i % 23 != 2)
+        b.append(i % 31 != 7)
+        ids.append(Int32(i))
+        if i % 23 != 2 and i % 31 != 7 and member == group % 13:
+            hit.append(i)
+        else:
+            miss.append(i)
+    var probe = DataFrame(
+        [
+            _parts[DType.int64]("user", p^, a^, 101),
+            _parts[DType.int32]("day", q^, b^, 498),
+            Series("id", Column[Int32](ids^)),
+        ]
+    )
+    var u = List[Int64]()
+    var d = List[Int32]()
+    var known = List[Bool]()
+    for i in range(1311):
+        var group = i % 19
+        u.append((Int64(group) << 40) + 7)
+        d.append(Int32((group + Int(i % 7 == 0)) % 13))
+        known.append(i % 7 != 0)
+    var build = DataFrame(
+        [
+            Series("u", Column[Int64](u^)),
+            _parts[DType.int32]("when", d^, known^, 129),
+        ]
+    )
+    for anti in [False, True]:
+        var how = String("anti" if anti else "semi")
+        var expected = probe.take(miss if anti else hit)
+        var query = probe.lazy().join(
+            build.lazy(),
+            left_on=["user", "day"],
+            right_on=["u", "when"],
+            how=how,
+        )
+        assert_true(query.collect(engine="cpu").sort(["id"]).equals(expected))
+        for optimize in [True, False]:
+            var report = query.profile(accelerator=runtime, optimize=optimize)
+            assert_true(report[0].equals(expected))
+            var last = report[1].height() - 1
+            assert_equal(
+                report[1].item(last, "result_device").string(), "metal"
+            )
+            assert_true(
+                report[1].item(last, "gpu_completed_launches").int64() >= 7
+            )
+        for flipped in [True, False]:
+            var physical = query.copy()
+            if flipped:
+                physical = build.lazy().join(
+                    probe.lazy(),
+                    left_on=["u", "when"],
+                    right_on=["user", "day"],
+                    how=how,
+                )
+                physical._plan._nodes[
+                    2
+                ].how = JOIN_RIGHT_ANTI if anti else JOIN_RIGHT_SEMI
+            var plan = plan_semijoin(physical)
+            assert_true(Bool(plan))
+            assert_true(
+                semijoin_key(plan.value()).startswith("sorted_membership_join:")
+            )
+            assert_true(not semijoin_layout_keys(physical, plan.value())[0])
+            for mapped in [True, False]:
+                var obs = ArcPointer(DeviceObservation())
+                physical._plan._device_observation = obs
+                var result = execute_semijoin(physical, mapped)
+                assert_true(result[0].equals(expected))
+                assert_equal(
+                    obs[].launches.load(), obs[].completed_launches.load()
+                )
+                # A two-word status, one short scan and preserved tickets.
+                assert_true(
+                    obs[].download_bytes.load()
+                    <= Int64(32 + 4 * expected.height())
+                )
+        # The 85,000-byte allowance holds the build and 98 of 779
+        # probe rows at a time. Selected positions must cross tile seams.
+        var tiled = query.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=85000)
+        )
+        assert_true(tiled[0].equals(expected))
+        var end = tiled[1].height() - 1
+        assert_equal(tiled[1].item(end, "result_device").string(), "metal")
+        assert_true(tiled[1].item(end, "peak_reserved_bytes").int64() <= 85000)
+        assert_true(tiled[1].item(end, "gpu_completed_launches").int64() > 30)
+        var limited = query.copy()
+        var observation = ArcPointer(DeviceObservation())
+        limited._plan._device_observation = observation
+        limited._plan._device_memory_limit = 4096
+        with assert_raises(contains="budget"):
+            _ = execute_semijoin(limited)
+        assert_equal(observation[].launches.load(), Int64(0))
+        # Supplying the accelerator explicitly forces eligible work.
+        # A budget rejection remains visible to that caller.
+        with assert_raises(contains="budget"):
+            _ = query.profile(accelerator=MetalRuntime(memory_limit_bytes=4096))
+
+
+# requires: metal
+def test_metal_membership_labels_nan_signed_zero_and_null_components() raises:
+    from tests.support.metal_outcomes import require_metal
+    from .test_metal_dictionary_group import _coded_key
+
+    var runtime = require_metal()
+    var nan = bitcast[DType.float64](UInt64(0x7FF8000000000001))
+    var other = bitcast[DType.float64](UInt64(0xFFF8000000000011))
+    var probe = DataFrame(
+        [
+            _coded_key(
+                "country",
+                ["uk", "us", "ca"],
+                [0, 0, 1, 1, 2, 0, 2, 0],
+                [True, True, True, True, True, True, False, True],
+            ),
+            _parts[DType.float64](
+                "price",
+                [-0.0, 0.0, nan, nan, 2.0, 3.0, 2.0, 0.0],
+                [True, True, True, True, True, True, True, False],
+                3,
+            ),
+            Series(
+                "active",
+                BoolColumn(
+                    [True, False, True, True, False, False, False, True],
+                    [True, True, True, False, True, True, True, True],
+                ),
+            ),
+            Series("id", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7])),
+        ]
+    )
+    var build = DataFrame(
+        [
+            _coded_key(
+                "country",
+                ["ca", "uk", "us"],
+                [1, 2, 0, 1, 1, 2],
+                [True, True, True, True, True, True],
+            ),
+            Series(
+                "price",
+                Column[Float64]([Float64(0.0), other, 2.0, 0.0, 3.0, other]),
+            ),
+            Series(
+                "active",
+                BoolColumn(
+                    [True, True, False, True, False, True],
+                    [True, True, True, True, False, True],
+                ),
+            ),
+        ]
+    )
+    var keys: List[String] = ["country", "price", "active"]
+    for anti in [False, True]:
+        var how = String("anti" if anti else "semi")
+        var expected = probe.take([1, 3, 5, 6, 7]) if anti else probe.take(
+            [0, 2, 4]
+        )
+        var q = probe.lazy().join(build.lazy(), on=keys, how=how)
+        assert_true(Bool(plan_semijoin(q)))
+        assert_true(q.collect(engine="cpu").sort(["id"]).equals(expected))
+        for mapped in [True, False]:
+            var result = execute_semijoin(q, mapped)
+            assert_true(result[0].equals(expected))
+        var profiled = q.profile(accelerator=runtime)
+        assert_true(profiled[0].equals(expected))
+        assert_equal(
+            profiled[1]
+            .item(profiled[1].height() - 1, "result_device")
+            .string(),
+            "metal",
+        )
+        var empty = probe.lazy().join(build.clear().lazy(), on=keys, how=how)
+        var obs = ArcPointer(DeviceObservation())
+        empty._plan._device_observation = obs
+        var none = execute_semijoin(empty)
+        assert_true(none[0].equals(probe.copy() if anti else probe.clear()))
+        assert_equal(obs[].launches.load(), Int64(0))
+        for key in keys:
+            var single = probe.lazy().join(
+                build.lazy(), on=[key.copy()], how=how
+            )
+            var wanted = single.collect(engine="cpu").sort(["id"])
+            assert_true(execute_semijoin(single)[0].equals(wanted))

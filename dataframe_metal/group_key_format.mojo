@@ -2,7 +2,7 @@
 
 # The first five tags match the existing NumericView value ABI. Boolean
 # values have their own packed bit offset, independent of their validity.
-comptime KEY_TYPES: Array[DType, 10] = [
+comptime KEY_TYPES: Array[DType, 12] = [
     DType.int32,
     DType.int64,
     DType.float32,
@@ -13,7 +13,12 @@ comptime KEY_TYPES: Array[DType, 10] = [
     DType.uint32,
     DType.uint64,
     DType.float16,
+    DType.int8,
+    DType.int16,
 ]
+# Append tags so existing descriptors keep the same meaning.
+comptime INT8_TAG = 10
+comptime INT16_TAG = 11
 comptime EXTENDED_KEY = UInt64(1) << 63
 
 

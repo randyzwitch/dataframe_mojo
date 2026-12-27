@@ -1,11 +1,19 @@
 """Gregorian components of physical days and naive timestamp ticks."""
 from max.gpu import global_idx
 from std.memory import Pointer, bitcast
-from dataframe.time.calendar import civil_from_days, days_in_month, is_leap
+from dataframe.time.calendar import (
+    civil_from_days,
+    days_from_civil,
+    days_in_month,
+    is_leap,
+)
 from dataframe.kernels.temporal import _iso_fields
 from dataframe.expr import (
     DT_YEAR,
+    DT_REPLACE,
     DT_MONTH,
+    DT_MONTH_START,
+    DT_MONTH_END,
     DT_DAY,
     DT_WEEKDAY,
     DT_HOUR,
@@ -22,6 +30,7 @@ from dataframe.expr import (
     DT_MICROSECOND,
     DT_NANOSECOND,
     DT_DATE,
+    DT_REPLACE_TZ,
     DT_TIME,
 )
 
@@ -37,6 +46,30 @@ def date_part(
     if row >= Int(rows):
         return
     var ticks = values[unsafe_offset=row]
+    if part == DT_REPLACE:
+        var civil = civil_from_days(ticks)
+        var year = civil[0]
+        var month = civil[1]
+        var day = civil[2]
+        # Each field occupies a disjoint range in the scalar argument.
+        if per_second >= 20000:
+            day = per_second - 20000
+        elif per_second >= 10000:
+            month = per_second - 10000
+        else:
+            year = per_second
+        if day > days_in_month(year, month):
+            output[unsafe_offset=row] = Int64.min
+        else:
+            output[unsafe_offset=row] = days_from_civil(year, month, day)
+        return
+    if part == DT_REPLACE_TZ:
+        # The host supplies offset ticks and checks valid rows for overflow.
+        var utc = bitcast[DType.uint64](ticks) - bitcast[DType.uint64](
+            per_second
+        )
+        output[unsafe_offset=row] = bitcast[DType.int64](utc)
+        return
     var per_day = per_second * 86400
     if part == DT_TIME:
         output[unsafe_offset=row] = (ticks % per_day) * (
@@ -76,6 +109,17 @@ def date_part(
         output[unsafe_offset=row] = ((days % 7 + 3) % 7) + 1
         return
     var date = civil_from_days(days)
+    if part == DT_MONTH_START or part == DT_MONTH_END:
+        var target_day = Int64(1) if part == DT_MONTH_START else days_in_month(
+            date[0], date[1]
+        )
+        # The day displacement is at most 30 days at any resolution.
+        # Add in unsigned storage. The host checks the direction to
+        # distinguish Int64 wraparound from a valid change of month day.
+        var delta = (target_day - date[2]) * (per_day if per_day else Int64(1))
+        var moved = bitcast[DType.uint64](ticks) + bitcast[DType.uint64](delta)
+        output[unsafe_offset=row] = bitcast[DType.int64](moved)
+        return
     if part == DT_CENTURY:
         output[unsafe_offset=row] = (date[0] - 1) // 100 + 1
     elif part == DT_MILLENNIUM:
@@ -120,3 +164,23 @@ def duration_total(
         # Preserve the low 64 bits even for finer units at the Int64 limits.
         var product = bitcast[DType.uint64](value) * UInt64(multiply)
         output[unsafe_offset=row] = bitcast[DType.int64](product)
+
+
+def epoch_ticks(
+    values: Pointer[Int64, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    divisor: Int64,
+    multiply: Int64,
+    output: Pointer[Int64, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var value = values[unsafe_offset=row]
+    if multiply > 0:
+        # The host checks for signed overflow on valid source ticks.
+        var product = bitcast[DType.uint64](value) * UInt64(multiply)
+        output[unsafe_offset=row] = bitcast[DType.int64](product)
+    else:
+        # Epoch conversion floors negative ticks. Duration totals truncate.
+        output[unsafe_offset=row] = value // divisor
