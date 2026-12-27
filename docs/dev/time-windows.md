@@ -1,5 +1,9 @@
 # Time windows
 
+For a worked example that combines sorting, lags, trailing windows and a
+backward as-of join without reading future rows, see
+[Time-series features without future data](time-series-features.md).
+
 Row-count moments use a sliding Welford calculation with removal, translated
 by a finite input value to preserve small variance around a large common
 offset. Each value enters and leaves the state once. Null values do not count
