@@ -58,8 +58,8 @@ def _partials_on_device(
                     ctx, scope, plan, [inputs.copy()], dummy, rows
                 )
             ctx.enqueue_function[pair_partials](
-                x.values(),
-                y.values(),
+                x.values().create_sub_buffer[DType.int32](x.value_offset, rows),
+                y.values().create_sub_buffer[DType.int32](y.value_offset, rows),
                 xb.value() if xb else dummy,
                 yb.value() if yb else dummy,
                 mask.value().flags if mask else flags,

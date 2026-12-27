@@ -15,6 +15,7 @@ from .accelerator.gpu.typed_storage import (
 
 from .accelerator.gpu.logical_words import logical_word_partials
 from .accelerator.gpu.filter_sum import BLOCK_SIZE
+from .logical_plan import _is_has_nulls
 
 
 @fieldwise_init
@@ -40,16 +41,20 @@ def plan_packed_logical(
     var outputs = List[String]()
     for expression in root.exprs:
         var size = len(expression._nodes)
-        if size != 2 and size != 3:
+        var has_nulls = _is_has_nulls(expression)
+        if (size != 2 and size != 3) and not has_nulls:
             return None
         ref column = expression._nodes[0]
-        ref aggregate = expression._nodes[size - 1]
+        ref aggregate = expression._nodes[1 if has_nulls else size - 1]
         if column.op != COL or column.text not in frame.columns():
             return None
-        if (
-            aggregate.op not in [ANY, ALL, LEN, COUNT, NULL_COUNT]
-            or aggregate.left != size - 2
-        ):
+        if aggregate.op not in [
+            ANY,
+            ALL,
+            LEN,
+            COUNT,
+            NULL_COUNT,
+        ] or aggregate.left != (0 if has_nulls else size - 2):
             return None
         var dtype = frame.column(column.text).dtype()
         if dtype not in [
@@ -228,13 +233,23 @@ def execute_packed_logical(
         var columns = List[Series]()
         var rows = Int64(frame.height())
         for expression in region._plan._nodes[1].exprs:
+            var has_nulls = _is_has_nulls(expression)
             var slot = plan.inputs.index(expression._nodes[0].text)
-            ref aggregate = expression._nodes[len(expression._nodes) - 1]
+            ref aggregate = expression._nodes[
+                1 if has_nulls else len(expression._nodes) - 1
+            ]
             var n = valid[slot]
             var t = (
                 n - true[slot] if len(expression._nodes) == 3 else true[slot]
             )
-            if aggregate.op == ANY or aggregate.op == ALL:
+            if has_nulls:
+                columns.append(
+                    Series(
+                        expression._name.copy(),
+                        Column[Bool]([rows - n > 0]),
+                    )
+                )
+            elif aggregate.op == ANY or aggregate.op == ALL:
                 var answer = t > 0 if aggregate.op == ANY else t == n
                 var decisive = answer if aggregate.op == ANY else not answer
                 var present = Bool(aggregate.integer) or decisive or n == rows
