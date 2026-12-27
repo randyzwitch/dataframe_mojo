@@ -91,3 +91,65 @@ def test_metal_binary_size_bytes_preserves_dtype_and_nulls() raises:
             frame.lazy().select(col("payload").bin().size("kb"))
         )
     )
+
+
+# requires: metal
+def test_metal_category_lengths_enum_codes_and_sliced_nulls() raises:
+    from dataframe.dtype import CategoricalDictionary
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var labels = CategoricalDictionary()
+    labels.append("é")
+    labels.append("雪a")
+    labels.append("")
+    var cats = Series(
+        "s",
+        Column[UInt32](
+            [0, 1, 0, 2, UInt32.max, 1], [True, True, True, True, False, True]
+        ),
+    ).with_dtype(DataType.categorical(labels^))
+    var enums = Series(
+        "s",
+        Column[UInt8](
+            [0, 1, 0, 2, 255, 1], [True, True, True, True, False, True]
+        ),
+    ).with_dtype(DataType.enum(["é", "雪a", ""]))
+    var many: List[String] = ["é", "雪a", ""]
+    for i in range(260):
+        many.append(String(i))
+    var wide = Series(
+        "s",
+        Column[UInt16](
+            [0, 1, 0, 2, 65535, 1], [True, True, True, True, False, True]
+        ),
+    ).with_dtype(DataType.enum(many))
+    for source in [cats.copy(), enums.copy(), wide.copy()]:
+        var frame = DataFrame([source.slice(1, 5)])
+        for chars in [False, True]:
+            var cat = col("s").cat()
+            var expression = cat.len_chars() if chars else cat.len_bytes()
+            var query = frame.lazy().select(expression.alias("n"))
+            var obs = ArcPointer(DeviceObservation())
+            query._plan._device_observation = obs
+            var actual = execute_text_length(query)
+            var lengths: List[Int64] = [4, 2, 0, 0, 4]
+            if chars:
+                lengths = [2, 1, 0, 0, 2]
+            var expected = DataFrame(
+                [
+                    Series(
+                        "n",
+                        Column[Int64](
+                            lengths^, [True, True, True, False, True]
+                        ),
+                    )
+                ]
+            )
+            assert_true(actual[0].equals(expected))
+            assert_true(query.collect(engine="cpu").equals(expected))
+            assert_equal(obs[].completed_launches.load(), Int64(1))
+        var empty = frame.clear()
+        var q = empty.lazy().select(col("s").cat().len_bytes())
+        assert_true(Bool(plan_text_length(q)))
+        assert_equal(execute_text_length(q)[0].height(), 0)
