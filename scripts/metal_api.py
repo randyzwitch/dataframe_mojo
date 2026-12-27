@@ -1,0 +1,209 @@
+"""Inventory public dataframe entry points using the same metadata as api_docs.py.
+
+Run after pixi run docs-check. No GPU, package imports or third-party modules
+are needed to regenerate the inventory from the resulting build/api.json.
+"""
+
+import argparse
+import csv
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import api_docs as api
+
+OUT = api.ROOT / "docs/dev/metal-api-inventory.md"
+
+# A rule names a provider route for some combinations of the call's arguments.
+# Keep these positive lists narrow. New lazy operations default to unverified.
+RULES = {
+    "LazyFrame": {
+        "Dispatch": "collect fetch profile",
+        "Plan": "lazy explain collect_schema columns schema pipe __init__",
+        "Region": "select select_exprs with_columns group_by",
+        "Filter": "filter drop_nulls",
+        "Order": "sort top_k bottom_k",
+        "Join": "join",
+        "Reduction": "sum mean count min max",
+        "Moments": "std var",
+        "Logical": "null_count",
+        "Fused": "fill_null fill_nan",
+        "Host": "sink_csv sink_parquet",
+    },
+    "LazyGroupBy": {
+        "Region": "agg",
+        "Reduction": "len sum mean min max",
+        "Ordered": "first last",
+        "Distinct": "n_unique",
+    },
+    "Expr": {
+        "Plan": "__init__ alias name pipe arr bin cat dt list str struct",
+        "Predicate": (
+            "__eq__ __ne__ __lt__ __le__ __gt__ __ge__ eq ne eq_missing ne_missing "
+            "__and__ __or__ __invert__ and_ or_ not_ is_null is_not_null is_between is_in"
+        ),
+        "Fused": (
+            "__add__ __radd__ __sub__ __rsub__ __mul__ __rmul__ __truediv__ "
+            "__rtruediv__ __floordiv__ __rfloordiv__ __mod__ __rmod__ __neg__ "
+            "abs cast sign ceil floor truncate round clip clip_min clip_max fill_nan fill_null"
+        ),
+        "Reduction": "sum count mean min max",
+        "Logical": "len any all null_count",
+        "Ordered": "first last any_value arg_min arg_max drop_nulls",
+        "Distinct": "n_unique",
+        "Moments": "std var",
+        "Window": "rolling_mean rolling_sum",
+    },
+    "dataframe": {
+        "Plan": "all first last nth by_dtype exclude columns col lit null sql",
+        "Host": (
+            "concat scan_csv scan_parquet scan_ipc scan_ndjson new_series from_dict "
+            "from_dicts date_range datetime_range generate_temporary_column_name "
+            "is_ordered_categorical memory_limit memory_usage set_memory_limit "
+            "export_arrow export_arrow_series from_arrow import_arrow import_arrow_series "
+            "read_csv to_csv_string write_csv parquet_backend_version parquet_library_candidates "
+            "parquet_row_group_statistics read_parquet write_parquet write_geoparquet "
+            "read_ipc read_ipc_stream read_ipc_schema write_ipc write_ipc_stream "
+            "from_wkb to_wkb geometry_type crs bounding_box total_bounds read_geojson "
+            "from_geojson read_shapefile read_json read_ndjson write_json write_ndjson"
+        ),
+        "Reduction": "min max mean sum",
+        "Fused": "when coalesce",
+        "Logical": "len",
+    },
+    "DataFrame": {"Plan": "lazy"},
+}
+
+DEFAULTS = {
+    "Plan": "selectors dtypes NameNamespace",
+    "Fused": "When Then",
+    "Eager": (
+        "DataFrame GroupBy GroupingSets TimeGroupBy Series SeriesArr SeriesBin "
+        "SeriesCat SeriesDt SeriesList SeriesStr SeriesStruct"
+    ),
+    "Host": (
+        "AnyValue ArrowArray ArrowSchema BoolColumn Column ColumnIterator CsvBuffer "
+        "CsvField CsvOptions CsvSchema DataType Field GeometryBounds GroupIndices "
+        "ListColumn NamedRowIterator RowIterator RowView Schema SliceIterator "
+        "StringBuilder StringColumn StructColumn"
+    ),
+    "Unmatched": (
+        "dataframe Expr LazyFrame LazyGroupBy LazyGroupingSets LazyTimeGroupBy "
+        "ArrNamespace BinNamespace CatNamespace DtNamespace ListNamespace "
+        "StrNamespace StructNamespace"
+    ),
+}
+
+ROUTES = {
+    "Host": "Storage, I/O, iteration, configuration or a host operation. A later region may run on Metal.",
+    "Eager": "No Metal engine argument here. Look for the corresponding lazy expression before assuming a capability gap.",
+    "Plan": "Builds or inspects a query, name or type. No device work implied.",
+    "Dispatch": "Can request the provider. Actual execution is per region, including under forced execution.",
+    "Region": "Groups expressions. Eligibility depends on the entire region and its input layout.",
+    "Filter": "Native numeric predicates or supported Boolean forms. Row gathering can finish on the host.",
+    "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter.",
+    "Fused": "A value inside a supported aggregate or conditional. This does not promise a standalone GPU projection.",
+    "Reduction": "Compatible numeric outputs or native/dictionary groups. No general Float64 arithmetic.",
+    "Logical": "Supported Boolean or validity counts. Null policy and column representation matter.",
+    "Ordered": "First/last and positions, including supported drop-null compositions. Includes binary64 comparison.",
+    "Distinct": "Exact bounded distinct counts. This does not implement general frame deduplication.",
+    "Moments": "Native variance and standard deviation with CPU adjudication when required.",
+    "Order": "Eligible numeric/Boolean ticket sort or bounded filtered Top-K. Preserve the original row on ties.",
+    "Join": "Direct frame equality joins or restricted single-key semi/anti joins. See the shape matrix.",
+    "Window": "Native fixed-row integer windows. Check weights, direction and null policy.",
+    "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
+}
+
+
+def inventory(decl):
+    table = api.index(decl)
+    defaults = {owner: route for route, owners in DEFAULTS.items() for owner in owners.split()}
+    overrides = {}
+    for owner, rules in RULES.items():
+        for route, names in rules.items():
+            for name in names.split():
+                key = owner, name
+                if key in overrides or route not in ROUTES:
+                    raise ValueError(f"Ambiguous or unknown route for {key}")
+                overrides[key] = route
+    items = []
+    for name in api.exported_names():
+        kind, obj = table[name]
+        if kind == "function":
+            items.append(("dataframe", obj))
+        else:
+            items.extend((name, item) for item in api.public_methods(obj))
+    for owner in api.MODULES:
+        items.extend((owner, f) for f in api.module_functions(decl, owner))
+        items.extend((owner, a) for a in api.module_aliases(decl, owner))
+    rows = []
+    seen = set()
+    for owner, item in items:
+        key = owner, item["name"]
+        if key in seen:
+            raise ValueError(f"Duplicate API entry {key}")
+        seen.add(key)
+        route = overrides.get(key, defaults[owner])
+        if "overloads" in item:
+            for overload in api.overloads(item):
+                rows.append((*key, route, overload["signature"]))
+        else:
+            rows.append((*key, route, "comptime " + item["name"] + " = " + item["value"]))
+    if stale := overrides.keys() - seen:
+        raise ValueError(f"Stale Metal API rules {sorted(stale)}")
+    return sorted(rows)
+
+
+def render(rows):
+    counts = Counter(row[2] for row in rows)
+    grouped = defaultdict(Counter)
+    for owner, name, route, _ in rows:
+        grouped[owner, route][name] += 1
+    names = sum(map(len, grouped.values()))
+    lines = [
+        "# Metal routes across the public API",
+        "",
+        "Generated by `scripts/metal_api.py` from the CPU package's `mojo doc` metadata.",
+        f"Includes {names:,} qualified names and {len(rows):,} signatures or module aliases.",
+        "Each name appears once under its owner. A number in parentheses counts overloads.",
+        "An operation with a Metal route has a candidate shape. This does not certify every overload,",
+        "dtype or execution. Counts below are inventory sizes, not GPU coverage percentages.",
+        "See the [audit and verification guide](metal-api.md) and [API signatures](../api.md).",
+        "",
+        "| Route | Signatures or aliases | Interpretation |",
+        "|---|---:|---|",
+    ]
+    for route, note in ROUTES.items():
+        lines.append(f"| {route} | {counts[route]} | {note} |")
+    for owner in sorted({o for o, _ in grouped}, key=lambda x: (x.casefold(), x)):
+        lines += ["", f"## `{owner}`", ""]
+        for route in ROUTES:
+            entries = grouped.get((owner, route))
+            if entries:
+                fields = [f"`{name}`" + (f" ({n})" if n > 1 else "") for name, n in sorted(entries.items())]
+                lines += [f"**{route}**", "", ", ".join(fields), ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("metadata", type=Path)
+    parser.add_argument("--csv", type=Path, help="Also export one row per signature or alias")
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    rows = inventory(json.loads(args.metadata.read_text())["decl"])
+    if args.csv:
+        with args.csv.open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("owner", "name", "route", "signature"))
+            writer.writerows(rows)
+    content = render(rows)
+    if args.check:
+        if OUT.read_text() != content:
+            raise SystemExit("Regenerate docs/dev/metal-api-inventory.md with scripts/metal_api.py")
+    else:
+        OUT.write_text(content)
+
+
+if __name__ == "__main__":
+    main()
