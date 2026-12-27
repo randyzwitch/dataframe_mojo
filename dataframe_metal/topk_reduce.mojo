@@ -81,10 +81,11 @@ def _tickets[
             if plan.selection:
                 var start = Int(perf_counter_ns())
                 ref selection = plan.selection.value()
+                var predicate_frame = selection.predicate_frame(frame)
                 for name in selection.inputs:
                     views.append(
                         numeric_views(
-                            frame,
+                            predicate_frame,
                             name,
                             scope,
                             zero_copy,

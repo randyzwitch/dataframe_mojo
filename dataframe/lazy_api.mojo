@@ -1211,11 +1211,12 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         `maintain_order` says (it is accepted for compatibility).
 
         Runs as a stable sort of this plan's rows followed by `other`'s.
-        Each input is then one ascending run, which the sort finds and
-        merges in one pass instead of sorting from scratch. Inputs that are
-        not sorted come out fully sorted by `key`, at the cost of a full
-        sort. A later sort on the same keys finds its input already in that
-        order and is dropped from the plan."""
+        With one key of a number, temporal or decimal type, the sort reads
+        the key once, finds each input as one ascending run and merges the
+        two: only keys are compared and rows copied. Other keys, and inputs
+        that are not sorted, take the full sort, so unsorted inputs still
+        come out sorted by `key`. A later sort on the same keys finds its
+        input already in that order and is dropped from the plan."""
         _ = maintain_order
         if len(key) == 0:
             raise Error("merge_sorted needs at least one key column")
@@ -4671,8 +4672,17 @@ struct LazyTimeGroupBy(Copyable):
     def agg(self, exprs: List[Expr], *, batch_size: Int = 1024) -> LazyFrame:
         """One row per window: the `group_by` keys, the index column (the
         window's label) and the aggregations; see TimeGroupBy.agg."""
+        # A window's output row holds one value per expression, as a
+        # group's does: an expression that still has a value per row gives
+        # the list of them.
+        var prepared = List[Expr](capacity=len(exprs))
+        for expression in exprs:
+            if group_sequence_rows(expression):
+                prepared.append(expression.implode())
+            else:
+                prepared.append(expression.copy())
         var node = self._node.copy()
-        node.set_window_aggregations(exprs.copy(), batch_size)
+        node.set_window_aggregations(prepared^, batch_size)
         return self._frame._push(node^)
 
     def agg(self, expr: Expr, *, batch_size: Int = 1024) -> LazyFrame:

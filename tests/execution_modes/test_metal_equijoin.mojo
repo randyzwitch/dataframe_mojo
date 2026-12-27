@@ -79,6 +79,131 @@ def _frames() raises -> Tuple[DataFrame, DataFrame]:
 
 
 # requires: metal
+def test_metal_full_join_uncoalesced_matches_public_cpu_join() raises:
+    _ = require_metal()
+    var left = DataFrame(
+        [
+            Series("lk", Column[Int32]([1, 2])),
+            Series("lid", Column[Int32]([10, 20])),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("rk", Column[Int32]([2, 3])),
+            Series("rid", Column[Int32]([200, 300])),
+        ]
+    )
+    var query = left.lazy().join(
+        right.lazy(),
+        left_on=["lk"],
+        right_on=["rk"],
+        how="full",
+        coalesce=False,
+        suffix="_build",
+    )
+    assert_true(Bool(plan_equijoin(query)))
+    var actual = execute_equijoin(query)[0].copy()
+    var expected = left.join(
+        right,
+        left_on=["lk"],
+        right_on=["rk"],
+        how="full",
+        coalesce=False,
+        suffix="_build",
+    )
+    assert_true(
+        actual.sort(["lid", "rid"], nulls_last=True).equals(
+            expected.sort(["lid", "rid"], nulls_last=True)
+        )
+    )
+
+
+# requires: metal
+def test_metal_full_join_sliced_null_duplicate_and_unmatched_rows() raises:
+    var runtime = require_metal()
+    var frames = _frames()
+    var query = (
+        frames[0]
+        .lazy()
+        .join(
+            frames[1].lazy(),
+            left_on=["k", "tag"],
+            right_on=["rk", "rt"],
+            how="full",
+            coalesce=False,
+            suffix="_build",
+        )
+    )
+    assert_true(Bool(plan_equijoin(query)))
+    var expected = query.collect(engine="cpu")
+    assert_equal(expected.height(), 13)
+    var obs = ArcPointer(DeviceObservation())
+    query._plan._device_observation = obs
+    var actual = execute_equijoin(query)[0].copy()
+    var order: List[String] = ["id", "id_build"]
+    assert_true(
+        actual.sort(order, nulls_last=True).equals(
+            expected.sort(order, nulls_last=True)
+        )
+    )
+    assert_true(execute_equijoin(query, False)[0].equals(actual))
+    assert_true(obs[].completed_launches.load() > 0)
+    var profile = query.profile(accelerator=runtime)
+    assert_true(
+        profile[0]
+        .sort(order, nulls_last=True)
+        .equals(expected.sort(order, nulls_last=True))
+    )
+    var used = False
+    for row in range(profile[1].height()):
+        if (
+            profile[1].item(row, "result_used").bool()
+            and profile[1].item(row, "result_device").string() == "metal"
+        ):
+            used = True
+            assert_true(
+                profile[1].item(row, "gpu_completed_launches").int64() > 0
+            )
+    assert_true(used)
+
+
+# requires: metal
+def test_metal_full_join_empty_inputs_matches_public_cpu_join() raises:
+    _ = require_metal()
+    var frames = _frames()
+    var empty_left = (
+        frames[0]
+        .clear()
+        .lazy()
+        .join(
+            frames[1].lazy(),
+            left_on=["k"],
+            right_on=["rk"],
+            how="full",
+            coalesce=False,
+        )
+    )
+    var empty_right = (
+        frames[0]
+        .lazy()
+        .join(
+            frames[1].clear().lazy(),
+            left_on=["k"],
+            right_on=["rk"],
+            how="full",
+            coalesce=False,
+        )
+    )
+    for query in [empty_left^, empty_right^]:
+        var actual = execute_equijoin(query)[0].copy()
+        assert_true(
+            actual.equals(
+                query.collect(engine="cpu", optimize=False, streaming=False)
+            )
+        )
+
+
+# requires: metal
 def test_metal_multi_key_join_materializes_all_pairs_and_outer_nulls() raises:
     var runtime = require_metal()
     var frames = _frames()
@@ -642,12 +767,12 @@ def test_metal_join_filter_sum_keeps_match_tickets_on_device() raises:
     for i in range(len(cases)):
         var obs = ArcPointer(DeviceObservation())
         cases[i]._plan._device_observation = obs
-        var total = Int32(19 if i == 0 else (12 if i == 1 else 0))
+        var total = Int64(19 if i == 0 else (12 if i == 1 else 0))
         var expected = DataFrame(
             [
                 Series(
                     "total",
-                    Column[Int32]([total], [i != 2]),
+                    Column[Int64]([total], [i != 2]),
                 )
             ]
         )

@@ -1,6 +1,7 @@
 """Nested values have separate parent and child validity and ordered contents."""
 # contract-group: expr.nested
 from std.testing import assert_equal, assert_true, assert_raises
+from std.sys import size_of
 from dataframe import (
     AnyValue,
     Column,
@@ -14,7 +15,6 @@ from dataframe import (
     as_struct,
     col,
     lit,
-    when,
 )
 from tests.support.coverage_generators import chunk_layout, offset_layout
 
@@ -188,10 +188,8 @@ def numeric_lists[D: DType]() raises:
                 batch_size=batch,
             )
             var expected_sum_type = (
-                DataType.INT64 if D == DType.int8
-                or D == DType.int16
-                or D == DType.uint8
-                or D == DType.uint16 else DataType.of(D)
+                DataType.INT64 if D.is_integral()
+                and size_of[Scalar[D]]() <= 4 else DataType.of(D)
             )
             assert_equal(
                 actual.dtypes(),
@@ -211,7 +209,7 @@ def numeric_lists[D: DType]() raises:
                             Float64(actual.item(row, "sum").numeric[D]()),
                             Float64(expected),
                         )
-                    elif D == DType.int8 or D == DType.int16 or D == DType.uint8 or D == DType.uint16:
+                    elif size_of[Scalar[D]]() <= 4:
                         assert_equal(
                             actual.item(row, "sum").int64(), Int64(expected)
                         )
@@ -795,10 +793,6 @@ def test_nested_unsupported_operations_fail_for_nonempty_and_empty_inputs() rais
                 _ = source.select(col("xs").sum())
             with assert_raises():
                 _ = source.select(col("xs").min())
-            with assert_raises():
-                _ = source.select(
-                    when(lit(True)).then(col("xs")).otherwise(col("xs"))
-                )
     # List keys join: four distinct lists and a null, which matches nothing.
     assert_equal(lists.join(lists, on="xs").height(), 4)
     assert_equal(lists.clear().join(lists, on="xs").height(), 0)

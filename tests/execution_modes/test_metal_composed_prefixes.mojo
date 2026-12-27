@@ -85,7 +85,7 @@ def check_prefix[
                 )
                 fields.append(_field(name, DataType.INT32, field, False))
                 expected.append(
-                    Series(name + "_sum", Column[Int32]([Int32(total)]))
+                    Series(name + "_sum", Column[Int64]([Int64(total)]))
                 )
                 expected.append(
                     Series(name + "_min", Column[Int32]([Int32(least)]))

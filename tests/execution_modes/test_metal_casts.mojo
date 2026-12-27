@@ -554,7 +554,7 @@ def test_metal_cast_faults_and_non_strict_nulls_keep_cpu_outcomes() raises:
         var groups = execute_timed(grouped)[0].copy()
         assert_equal(groups.height(), 2)
         assert_equal(groups.item(0, "count").int64(), Int64(0))
-        assert_equal(groups.item(0, "sum").int32(), Int32(0))
+        assert_equal(groups.item(0, "sum").int64(), Int64(0))
         for output in ["mean", "min", "max"]:
             assert_true(groups.item(0, output).is_null())
         assert_equal(groups.item(1, "count").int64(), Int64(1))
@@ -565,8 +565,8 @@ def test_metal_cast_faults_and_non_strict_nulls_keep_cpu_outcomes() raises:
             .select(col(name).cast(DataType.INT32).sum())
         )
         assert_equal(
-            execute_timed(safe)[0].item().int32(),
-            Int32(2 if name == "w" else 3),
+            execute_timed(safe)[0].item().int64(),
+            Int64(2 if name == "w" else 3),
         )
     var overflow = (
         (col("n") + 1).cast(DataType.INT64) * col("nullable")

@@ -1,7 +1,7 @@
 """Flat native grouped output columns, independent of input owners."""
 from std.memory import bitcast
 from dataframe import Column, DataType, Series
-from dataframe.expr import COUNT, MEAN, MIN, MAX
+from dataframe.expr import COUNT, MEAN, MIN, MAX, SUM
 from .multi_plan import ReductionOutput
 from .extrema_value import float_extrema_bits
 from .accelerator.faults import data_fault
@@ -40,7 +40,7 @@ struct GroupOutput(Movable):
                 self.double.reserve(capacity)
             elif dtype == DataType.FLOAT32:
                 self.single.reserve(capacity)
-            elif dtype == DataType.INT32:
+            elif dtype == DataType.INT32 and output.op != SUM:
                 self.narrow.reserve(capacity)
             else:
                 self.wide.reserve(capacity)
@@ -86,16 +86,12 @@ struct GroupOutput(Movable):
             self.single.append(Float32(floating))
         else:
             # A sum below min_count is null even when a mean over the same
-            # wide accumulator is valid. Only a returned sum must fit.
+            # wide accumulator is valid. Only a returned sum must fit. An
+            # Int32 sum is Int64, as an Int64 sum is (`DataType.sum_type`).
             var total = integer if present else Int128(0)
-            if self.dtype == DataType.INT32:
-                if total > Int128(Int32.max) or total < Int128(Int32.min):
-                    raise data_fault("int32 expression sum overflow")
-                self.narrow.append(total.cast[DType.int32]())
-            else:
-                if total > Int128(Int64.max) or total < Int128(Int64.min):
-                    raise data_fault("int64 expression sum overflow")
-                self.wide.append(total.cast[DType.int64]())
+            if total > Int128(Int64.max) or total < Int128(Int64.min):
+                raise data_fault("int64 expression sum overflow")
+            self.wide.append(total.cast[DType.int64]())
         self.valid.append(present)
 
     def finish(deinit self) raises -> Series:
@@ -109,7 +105,7 @@ struct GroupOutput(Movable):
             return Series(
                 self.output.name, Column[Float32](self.single^, self.valid)
             )
-        if self.dtype == DataType.INT32:
+        if self.dtype == DataType.INT32 and self.output.op != SUM:
             return Series(
                 self.output.name, Column[Int32](self.narrow^, self.valid)
             )

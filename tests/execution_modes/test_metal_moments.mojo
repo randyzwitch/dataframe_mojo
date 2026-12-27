@@ -1576,7 +1576,8 @@ def test_metal_moments_public_native_nullable_slices_chunks_and_groups() raises:
                             ]
                         )
                     var column = Series(name, Column[Int64](values.copy()))
-                    if dtype == 0:
+                    # A sum of Int32 values is Int64; extrema keep Int32.
+                    if dtype == 0 and statistic != 0:
                         var narrow = List[Int32]()
                         for value in values:
                             narrow.append(Int32(value))

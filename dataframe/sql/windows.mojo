@@ -39,6 +39,15 @@ struct WindowFrame(Copyable):
         """Whether every row reads exactly the rows that tie with it."""
         return self.first == PEER_EDGE and self.last == PEER_EDGE
 
+    def empty(self) -> Bool:
+        """Whether no row reads any row: the frame's last row comes before
+        its first, as in `ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING`."""
+        return (
+            self.first == ROW_EDGE
+            and self.last == ROW_EDGE
+            and self.first_offset > self.last_offset
+        )
+
 
 @fieldwise_init
 struct WindowColumns(Copyable):
@@ -105,13 +114,36 @@ def window_frame(
         raise Error("a frame cannot start at UNBOUNDED FOLLOWING")
     if to_bound == "unbounded preceding":
         raise Error("a frame cannot end at UNBOUNDED PRECEDING")
+    # A frame written to run backward, whatever its offsets, is a mistake
+    # in the query. One whose two offsets leave nothing between them, as in
+    # `2 PRECEDING AND 3 PRECEDING`, is a frame without rows.
+    if from_bound == "following" and (
+        to_bound == "current row" or to_bound == "preceding"
+    ):
+        raise Error(
+            "a frame that starts at a FOLLOWING row cannot end at the"
+            " current row or a PRECEDING one"
+        )
+    if from_bound == "current row" and to_bound == "preceding":
+        raise Error(
+            "a frame that starts at the current row cannot end at a"
+            " PRECEDING one"
+        )
     var first = _edge(kind, from_bound, from_offset, ordered)
     var last = _edge(kind, to_bound, to_offset, ordered)
-    if first[0] == PEER_EDGE and last[0] == ROW_EDGE:
-        raise Error("a frame cannot end before it starts")
-    if first[0] == ROW_EDGE and last[0] == ROW_EDGE and first[1] > last[1]:
-        raise Error("a frame that ends before it starts is not supported yet")
     return WindowFrame(first[0], first[1], last[0], last[1])
+
+
+def no_rows(value: Expr, columns: WindowColumns) -> Expr:
+    """What a function of a frame's values gives for a frame without rows:
+    a null of `value`'s type in every row."""
+    # Rows are numbered from 1, so the condition holds for none of them.
+    return when(col(columns.row) < _number(1)).then(value).end()
+
+
+def no_rows_count(columns: WindowColumns) -> Expr:
+    """The count of a frame without rows: zero in every row, as Int64."""
+    return col(columns.row) - col(columns.row)
 
 
 def _number(value: Int) -> Expr:
@@ -245,12 +277,42 @@ def window_mean(
 def window_extreme(
     value: Expr,
     greatest: Bool,
+    dtype: DataType,
     frame: WindowFrame,
     columns: WindowColumns,
     mut steps: WindowSteps,
 ) raises -> Expr:
-    """The frame's least or greatest value, for a frame that starts with
-    the partition or ends with it: a running value read at the other edge."""
+    """The frame's least or greatest value, skipping nulls; null for a
+    frame without values. `dtype` is `value`'s type. For floats NaN orders
+    above every number, infinity included: the least value is NaN only in a
+    frame that holds nothing else, and the greatest is NaN in any frame that
+    holds one."""
+    if not dtype.is_float():
+        return _extreme(value, greatest, frame, columns, steps)
+    # The running values skip NaN and the rolling ones return it, so either
+    # would order NaN its own way. Both read the numbers alone, and how many
+    # NaN each frame holds decides the rest.
+    var numbers = when(value.is_not_nan()).then(value).end()
+    var best = _extreme(numbers, greatest, frame, columns, steps)
+    var nan_rows = when(value.is_nan()).then(lit(True)).end()
+    var nans = window_count(Optional[Expr](nan_rows^), frame, columns, steps)
+    var has_nan = nans > _number(0)
+    var nan = lit(Float64(FloatLiteral.nan)).cast(dtype)
+    if greatest:
+        return when(has_nan).then(nan).otherwise(best)
+    return when(best.is_null() & has_nan).then(nan).otherwise(best)
+
+
+def _extreme(
+    value: Expr,
+    greatest: Bool,
+    frame: WindowFrame,
+    columns: WindowColumns,
+    mut steps: WindowSteps,
+) raises -> Expr:
+    """The frame's least or greatest value, skipping nulls, for values
+    without NaN. A frame that starts with the partition or ends with it
+    reads a running value at its other edge."""
     if frame.first == PARTITION_EDGE:
         var running = value.cum_max() if greatest else value.cum_min()
         var best = steps.column(running.forward_fill().over(columns.partition))
@@ -263,24 +325,40 @@ def window_extreme(
             Optional[Expr](),
             Optional[Expr](best.last().over(columns.partition)),
         )
-    if frame.last == PARTITION_EDGE:
-        var running = value.cum_min(reverse=True)
-        if greatest:
-            running = value.cum_max(reverse=True)
-        var best = steps.column(running.backward_fill().over(columns.partition))
-        if frame.first == PEER_EDGE:
-            return best.first().over(columns.peers)
-        return _row_at(
-            best,
-            frame.first_offset,
-            columns,
-            Optional[Expr](best.first().over(columns.partition)),
-            Optional[Expr](),
-        )
-    raise Error(
-        "MIN and MAX over a frame with a bound on both sides are not"
-        " supported yet"
+    var running = value.cum_min(reverse=True)
+    if greatest:
+        running = value.cum_max(reverse=True)
+    var rest = steps.column(running.backward_fill().over(columns.partition))
+    if frame.last == PARTITION_EDGE and frame.first == PEER_EDGE:
+        return rest.first().over(columns.peers)
+    # The best value from the frame's first row to the partition's last.
+    var to_end = _row_at(
+        rest,
+        frame.first_offset,
+        columns,
+        Optional[Expr](rest.first().over(columns.partition)),
+        Optional[Expr](),
     )
+    if frame.last == PARTITION_EDGE:
+        return to_end^
+    if frame.first != ROW_EDGE or frame.last != ROW_EDGE:
+        raise Error("a RANGE frame cannot start or end at a row offset")
+    # Both edges are rows. Every frame that lies inside the partition has
+    # `size` rows, and the best of the `size` rows ending at a row is a
+    # rolling value, so a frame's answer is that value at its last row.
+    # Near the partition's first row the rolling value covers fewer rows,
+    # which are the rows such a frame has. A frame that runs past the
+    # partition's last row is the case above.
+    var size = frame.last_offset - frame.first_offset + 1
+    var rolling = value.rolling_min(size, 1)
+    if greatest:
+        rolling = value.rolling_max(size, 1)
+    var ending = steps.column(rolling.over(columns.partition))
+    var at_last = _row_at(
+        ending, frame.last_offset, columns, Optional[Expr](), Optional[Expr]()
+    )
+    var last = col(columns.row) + _number(frame.last_offset)
+    return when(last <= col(columns.rows)).then(at_last).otherwise(to_end)
 
 
 def window_first(
@@ -330,6 +408,104 @@ def window_last(
     return found^
 
 
+def _valid_row(
+    value: Expr, columns: WindowColumns, reverse: Bool, mut steps: WindowSteps
+) -> Tuple[Expr, Expr]:
+    """For each row, the nearest value that is not null at or before it (at
+    or after it with `reverse`), and the number of the row that value is in.
+    Both are null where there is no such value."""
+    var place = when(value.is_not_null()).then(col(columns.row)).end()
+    if reverse:
+        return (
+            steps.column(value.backward_fill().over(columns.partition)),
+            steps.column(place.backward_fill().over(columns.partition)),
+        )
+    return (
+        steps.column(value.forward_fill().over(columns.partition)),
+        steps.column(place.forward_fill().over(columns.partition)),
+    )
+
+
+def window_first_valid(
+    value: Expr,
+    frame: WindowFrame,
+    columns: WindowColumns,
+    mut steps: WindowSteps,
+) -> Expr:
+    """The frame's first value that is not null; null if it has none."""
+    # The first such value at or after the frame's first row is the answer
+    # if its row is not past the frame's last.
+    var next = _valid_row(value, columns, True, steps)
+    var found: Expr
+    var place: Expr
+    if frame.first == PARTITION_EDGE:
+        found = next[0].first().over(columns.partition)
+        place = next[1].first().over(columns.partition)
+    elif frame.first == PEER_EDGE:
+        found = next[0].first().over(columns.peers)
+        place = next[1].first().over(columns.peers)
+    else:
+        found = _row_at(
+            next[0],
+            frame.first_offset,
+            columns,
+            Optional[Expr](next[0].first().over(columns.partition)),
+            Optional[Expr](),
+        )
+        place = _row_at(
+            next[1],
+            frame.first_offset,
+            columns,
+            Optional[Expr](next[1].first().over(columns.partition)),
+            Optional[Expr](),
+        )
+    if frame.last == PARTITION_EDGE:
+        return found^
+    var last = col(columns.row) + _number(frame.last_offset)
+    if frame.last == PEER_EDGE:
+        last = col(columns.row).max().over(columns.peers)
+    return when(place <= last).then(found).end()
+
+
+def window_last_valid(
+    value: Expr,
+    frame: WindowFrame,
+    columns: WindowColumns,
+    mut steps: WindowSteps,
+) -> Expr:
+    """The frame's last value that is not null; null if it has none."""
+    var previous = _valid_row(value, columns, False, steps)
+    var found: Expr
+    var place: Expr
+    if frame.last == PARTITION_EDGE:
+        found = previous[0].last().over(columns.partition)
+        place = previous[1].last().over(columns.partition)
+    elif frame.last == PEER_EDGE:
+        found = previous[0].last().over(columns.peers)
+        place = previous[1].last().over(columns.peers)
+    else:
+        found = _row_at(
+            previous[0],
+            frame.last_offset,
+            columns,
+            Optional[Expr](),
+            Optional[Expr](previous[0].last().over(columns.partition)),
+        )
+        place = _row_at(
+            previous[1],
+            frame.last_offset,
+            columns,
+            Optional[Expr](),
+            Optional[Expr](previous[1].last().over(columns.partition)),
+        )
+    if frame.first == PARTITION_EDGE:
+        return found^
+    var first = col(columns.row) + _number(frame.first_offset)
+    if frame.first == PEER_EDGE:
+        first = col(columns.row).min().over(columns.peers)
+    return when(place >= first).then(found).end()
+
+
 def window_nth(
     value: Expr, position: Int, frame: WindowFrame, columns: WindowColumns
 ) raises -> Expr:
@@ -337,26 +513,60 @@ def window_nth(
     has fewer rows."""
     if position < 1:
         raise Error("NTH_VALUE's position must be 1 or more")
-    if frame.first != PARTITION_EDGE:
+    if frame.first == PEER_EDGE:
+        # The frame's first row is then a different number of rows away for
+        # each row, and no fixed shift reaches the one wanted.
         raise Error(
-            "NTH_VALUE over a frame that starts after its partition does is"
+            "NTH_VALUE over a RANGE frame that starts at the current row is"
             " not supported yet"
         )
     var found = value.implode().list().get(position - 1).over(columns.partition)
+    var target = _number(position)
+    if frame.first == ROW_EDGE:
+        # The frame starts `first_offset` rows after the current one, so
+        # its nth row is a fixed number of rows away, unless the frame
+        # would start before the partition: it then starts with it.
+        var first = col(columns.row) + _number(frame.first_offset)
+        var inside = _row_at(
+            value,
+            frame.first_offset + position - 1,
+            columns,
+            Optional[Expr](),
+            Optional[Expr](),
+        )
+        var starts_inside = first >= _number(1)
+        found = when(starts_inside).then(inside).otherwise(found)
+        target = (
+            when(starts_inside)
+            .then(first + _number(position - 1))
+            .otherwise(_number(position))
+        )
     if frame.last == PARTITION_EDGE:
         return found^
     var last = col(columns.row) + _number(frame.last_offset)
     if frame.last == PEER_EDGE:
         last = col(columns.row).max().over(columns.peers)
-    return when(last >= _number(position)).then(found).end()
+    return when(last >= target).then(found).end()
 
 
 def window_shift(
-    value: Expr, offset: Int, fill: Optional[Expr], columns: WindowColumns
+    value: Expr,
+    offset: Int,
+    fill: Optional[Expr],
+    columns: WindowColumns,
+    ignore_nulls: Bool = False,
 ) -> Expr:
     """LAG for a positive offset and LEAD for a negative one: the value that
     many rows earlier in the partition, or `fill` (else null) if there is no
-    such row."""
+    such row. With `ignore_nulls` only rows whose value is not null are
+    counted, so the result is null only where there are too few of them."""
+    if ignore_nulls and offset != 0:
+        var valid = value.shift(offset, ignore_nulls=True).over(
+            columns.partition
+        )
+        if not fill:
+            return valid^
+        return when(valid.is_not_null()).then(valid).otherwise(fill.value())
     var moved = value.shift(offset).over(columns.partition)
     if not fill or offset == 0:
         return moved^

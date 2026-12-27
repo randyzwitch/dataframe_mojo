@@ -278,7 +278,7 @@ def test_relational_schema_preserves_key_coalescing_suffixes_and_reduction_types
         Schema(
             {
                 "left_key": "int64",
-                "sum": "int32",
+                "sum": "int64",
                 "mean": "float64",
                 "count": "int64",
             }

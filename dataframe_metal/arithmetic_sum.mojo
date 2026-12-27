@@ -236,20 +236,13 @@ def execute_arithmetic(
         columns.append(
             Series(name, Column[Float32]([Float32(result[1])], [valid]))
         )
-    elif dtype == DataType.INT64:
+    else:
+        # An Int32 sum is Int64, as an Int64 sum is (`DataType.sum_type`).
         if result[0] < Int128(Int64.min) or result[0] > Int128(Int64.max):
             raise data_fault("int64 expression sum overflow")
         columns.append(
             Series(
                 name, Column[Int64]([result[0].cast[DType.int64]()], [valid])
-            )
-        )
-    else:
-        if result[0] < Int128(Int32.min) or result[0] > Int128(Int32.max):
-            raise data_fault("int32 expression sum overflow")
-        columns.append(
-            Series(
-                name, Column[Int32]([result[0].cast[DType.int32]()], [valid])
             )
         )
     scope.mark_success()

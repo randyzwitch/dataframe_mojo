@@ -212,9 +212,9 @@ def test_regex_filter_with_columns_and_group_by() raises:
             .collect()
         )
         assert_equal(grouped.height(), 3)
-        assert_equal(grouped.item(0, "d").uint32(), 3)
-        assert_equal(grouped.item(1, "d").uint32(), 1)
-        assert_equal(grouped.item(2, "d").uint32(), 0)
+        assert_equal(grouped.item(0, "d").int64(), 3)
+        assert_equal(grouped.item(1, "d").int64(), 1)
+        assert_equal(grouped.item(2, "d").int64(), 0)
         assert_true(not grouped.item(0, "any").bool())
         assert_true(grouped.item(1, "any").bool())
 
