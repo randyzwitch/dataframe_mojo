@@ -1571,6 +1571,26 @@ def _int_lists(
     )
 
 
+def _float_lists(
+    name: String,
+    offsets: List[Int64],
+    items: List[Float64],
+    nulls: List[Int] = List[Int](),
+) raises -> Series:
+    """A list column of Float64: `items` cut at `offsets`, null at the
+    item positions in `nulls`."""
+    var valid = List[Bool](length=len(items), fill=True)
+    for at in nulls:
+        valid[at] = False
+    return Series(
+        name,
+        ListColumn(
+            offsets.copy(),
+            Series("item", Column[Float64](items.copy(), valid)),
+        ),
+    )
+
+
 def _window_lists_source() raises -> DataFrame:
     """Four days in order, a null value on the last."""
     return DataFrame(
@@ -1599,6 +1619,7 @@ def test_unreduced_expressions_give_a_list_per_window() raises:
         (col("x").sum() + 1).alias("s"),
         col("x").shift(1).alias("sh"),
         col("x").head(1).alias("h"),
+        (col("x") - col("x").mean()).alias("dm"),
     ]
     # Windows (t - 2d, t].
     var rolled = DataFrame(
@@ -1622,6 +1643,12 @@ def test_unreduced_expressions_give_a_list_per_window() raises:
                 "sh", [0, 1, 3, 5, 7], [0, 0, 1, 0, 2, 0, 3], [0, 1, 3, 5]
             ),
             _int_lists("h", [0, 1, 2, 3, 4], [1, 1, 2, 3]),
+            _float_lists(
+                "dm",
+                [0, 1, 3, 5, 7],
+                [0.0, -0.5, 0.5, -0.5, 0.5, 0.0, 0.0],
+                [6],
+            ),
         ]
     )
     assert_frame(frame.rolling("t", "2d").agg(exprs), rolled)
@@ -1643,6 +1670,7 @@ def test_unreduced_expressions_give_a_list_per_window() raises:
             Series("s", Column[Int64]([4, 4])),
             _int_lists("sh", [0, 2, 4], [0, 1, 0, 3], [0, 2]),
             _int_lists("h", [0, 1, 2], [1, 3]),
+            _float_lists("dm", [0, 2, 4], [-0.5, 0.5, 0.0, 0.0], [3]),
         ]
     )
     assert_frame(frame.group_by_dynamic("t", "2d").agg(exprs), dynamic)
