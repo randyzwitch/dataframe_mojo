@@ -30,7 +30,7 @@ def _operation(value: Int128, constant: Int128, op: Int) -> Int128:
 
 def _matrix[D: DType]() raises:
     var bounds = integer_bounds[D]()
-    comptime SUM_D = DType.int32 if D == DType.int32 else DType.int64
+    comptime SUM_D = DType.int64
     var sum_bounds = integer_bounds[SUM_D]()
     var values: List[Int128] = [bounds[0], bounds[1], -3, 0, 3]
     for constant in [-2, -1, 0, 1, 2]:

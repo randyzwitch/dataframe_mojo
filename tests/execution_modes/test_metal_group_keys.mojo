@@ -304,7 +304,7 @@ def test_metal_group_tuple_finish_copies_flat_keys_and_preserves_row_counts() ra
                     [Int64.min, Int64.min, 0, 0], [True, True, False, False]
                 ),
             ),
-            Series("sum", Column[Int32]([2, 4, 6, 8])),
+            Series("sum", Column[Int64]([2, 4, 6, 8])),
             Series("rows", Column[Int64]([3, 3, 3, 3])),
         ]
     )
@@ -510,7 +510,12 @@ def _matrix_tuple_keys(frame: DataFrame) raises -> DataFrame:
 
 
 def _conditional_matrix_answer() raises -> DataFrame:
-    from tests.support.metal_matrix_reference import _present, _value, _typed
+    from tests.support.metal_matrix_reference import (
+        _present,
+        _value,
+        _typed,
+        _typed_sum,
+    )
 
     var sums = List[Float64](length=20, fill=0)
     var counts = List[Int64](length=20, fill=0)
@@ -571,7 +576,7 @@ def _conditional_matrix_answer() raises -> DataFrame:
             sum_valid.append(counts[at] >= 2 if field == 3 else True)
             valid.append(counts[at] > 0)
         var suffix = String(field)
-        columns.append(_typed(field, "s" + suffix, totals, sum_valid))
+        columns.append(_typed_sum(field, "s" + suffix, totals, sum_valid))
         columns.append(Series("n" + suffix, Column[Int64](ns^)))
         columns.append(Series("avg" + suffix, Column[Float64](means^, valid)))
         columns.append(_typed(field, "lo" + suffix, lows, valid))

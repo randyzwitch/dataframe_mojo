@@ -2,8 +2,8 @@
 answers of pandas `pivot_table`/`crosstab` and Polars `unstack`."""
 # contract-group: table.sets_reshape
 from std.testing import assert_equal, assert_raises
-from dataframe import Column, DataFrame, Series, lit
-from tests.support.coverage_compare import assert_frame
+from dataframe import Column, DataFrame, Expr, Series, col, lit
+from tests.support.coverage_compare import assert_frame, assert_value
 
 
 def _ints(name: String, values: List[Int64]) raises -> Series:
@@ -149,6 +149,138 @@ def _pairs() raises -> DataFrame:
             _nullable_ints("b", [1, 2, 0, 1, 1, 2], [t, t, n, t, t, t]),
             _floats("v", [1, 2, 3, 4, 5, 6]),
         ]
+    )
+
+
+def _reduced(name: String, function: String) raises -> Expr:
+    var value = col(name)
+    if function == "sum":
+        return value.sum()
+    if function == "mean":
+        return value.mean()
+    if function == "min":
+        return value.min()
+    if function == "max":
+        return value.max()
+    if function == "count":
+        return value.count()
+    if function == "len":
+        return value.len()
+    if function == "first":
+        return value.first()
+    if function == "last":
+        return value.last()
+    return value.median()
+
+
+def test_pivot_margins_are_each_reduction_of_the_rows() raises:
+    # Every total against the same reduction of the rows it covers, grouped
+    # here by index key and by `on` value: whether the totals are made from
+    # the pivot's cells or from the rows, they are these (#1789). Null
+    # keys, null values, a cell with no value (b, 2) and an index key and
+    # `on` value that never meet (c, 1).
+    var t = True
+    var n = False
+    var frame = DataFrame(
+        [
+            _nullable_strings(
+                "r",
+                ["b", "a", "b", "", "a", "b", "c", "", "a", "b", "c", "a"],
+                [t, t, t, n, t, t, t, n, t, t, t, t],
+            ),
+            _nullable_ints(
+                "q",
+                [2, 1, 2, 1, 0, 1, 3, 3, 1, 3, 2, 0],
+                [t, t, t, t, n, t, t, t, t, t, t, n],
+            ),
+            _nullable_floats(
+                "s",
+                [0, 20.5, 0, 40, 50, -60.25, 70, 80, 0, 100, 110, 120],
+                [n, t, n, t, t, t, t, t, n, t, t, t],
+            ),
+            _nullable_ints(
+                "i",
+                [9, -2, 7, 4, 0, 6, 5, 8, 3, 1, 0, 2],
+                [t, t, t, t, n, t, t, t, t, t, n, t],
+            ),
+        ]
+    )
+    for function in [
+        "sum",
+        "mean",
+        "min",
+        "max",
+        "count",
+        "len",
+        "first",
+        "last",
+        "median",
+    ]:
+        var totals: List[Expr] = [
+            _reduced("s", function),
+            _reduced("i", function),
+        ]
+        var by_key = frame.group_by(["r"], maintain_order=True).agg(totals)
+        var by_on = frame.group_by(["q"], maintain_order=True).agg(totals)
+        var grand = frame.select_exprs(totals)
+        for sorted in [False, True]:
+            var plain = frame.pivot(
+                "q",
+                index=["r"],
+                values=["s", "i"],
+                aggregate_function=function,
+                sort_columns=sorted,
+            )
+            var wide = frame.pivot(
+                "q",
+                index=["r"],
+                values=["s", "i"],
+                aggregate_function=function,
+                sort_columns=sorted,
+                margins=True,
+            )
+            var labels: List[String] = ["2", "1", "null", "3"]
+            if sorted:
+                labels = ["null", "1", "2", "3"]
+            var names: List[String] = ["r"]
+            for value in ["s", "i"]:
+                for label in labels:
+                    names.append(value + "_" + label)
+                names.append(value + "_All")
+            assert_equal(wide.columns(), names)
+            assert_equal(wide.height(), by_key.height() + 1)
+            var last = wide.height() - 1
+            assert_equal(wide.item(last, "r").string(), "All")
+            for value in ["s", "i"]:
+                # The cells are the plain pivot's.
+                for label in labels:
+                    var name = value + "_" + label
+                    for row in range(last):
+                        assert_value(
+                            wide.item(row, name), plain.item(row, name)
+                        )
+                for row in range(last):
+                    assert_value(
+                        wide.item(row, value + "_All"), by_key.item(row, value)
+                    )
+                for k in range(by_on.height()):
+                    var label = String(by_on.item(k, "q"))
+                    assert_value(
+                        wide.item(last, value + "_" + label),
+                        by_on.item(k, value),
+                    )
+                assert_value(
+                    wide.item(last, value + "_All"), grand.item(0, value)
+                )
+    # No rows: the totals of nothing.
+    var none = frame.head(0).pivot(
+        "q", index=["r"], values="i", aggregate_function="sum", margins=True
+    )
+    assert_equal(none.columns(), ["r", "All"])
+    assert_equal(none.height(), 1)
+    assert_value(
+        none.item(0, "All"),
+        frame.head(0).select_exprs([col("i").sum()]).item(),
     )
 
 

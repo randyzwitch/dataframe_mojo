@@ -30,10 +30,11 @@ from dataframe_metal.predicate_plan import plan_predicates, predicate_key
 def _native_number(
     answer: DataFrame, row: Int, name: String, kind: Int
 ) raises -> Float64:
+    # An Int32 column's extrema are Int32 and its sum is Int64.
     var item = answer.item(row, name)
-    if kind == 0:
+    if kind == 0 and item.dtype() == DataType.INT32:
         return Float64(item.int32())
-    if kind == 1:
+    if kind == 0 or kind == 1:
         return Float64(item.int64())
     return Float64(item.float32())
 
@@ -288,11 +289,7 @@ def test_metal_membership_native_pairs_chunks_nulls_negation_and_case() raises:
                             0
                         ].copy()
                         var expected = Int64(22 if inverted else 7)
-                        if value_kind == 0:
-                            assert_equal(
-                                answer.item(0, "s").int32(), Int32(expected)
-                            )
-                        elif value_kind == 1:
+                        if value_kind == 0 or value_kind == 1:
                             assert_equal(answer.item(0, "s").int64(), expected)
                         else:
                             assert_equal(

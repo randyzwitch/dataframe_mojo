@@ -4,6 +4,7 @@ from std.memory import bitcast
 from std.time import perf_counter_ns
 from std.sys import size_of
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.window import _narrow_sum
 from .accelerator.faults import data_fault
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -17,6 +18,7 @@ from .accelerator.gpu.row_rolling import (
     HIGH_INPUT,
     ROW_BLOCK,
     carry_row_tiles,
+    cumulative_rows,
     load_row_integer,
     rolling_ranges,
     scan_row_tiles,
@@ -26,7 +28,6 @@ from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_rolling_plan import (
     ROW_INTEGER_TYPES,
     RowRolling,
-    RowWindow,
     plan_row_rolling,
     row_rolling_frame,
 )
@@ -40,6 +41,7 @@ def _append_integer_windows[
     D: DType, mean: Bool
 ](
     words: List[UInt32],
+    offset: Int,
     rows: Int,
     mut values: List[Scalar[DType.float64 if mean else D]],
     mut valid: List[Bool],
@@ -47,7 +49,7 @@ def _append_integer_windows[
     comptime R = DType.float64 if mean else D
     var nulls = False
     for row in range(rows):
-        var i = row * 4
+        var i = (offset + row) * 4
         var flags = words[i + 3]
         comptime if mean:
             if flags & HIGH_INPUT:
@@ -84,56 +86,139 @@ def _append_integer_windows[
     return nulls
 
 
-def _rolling_output[
-    D: DType, mean: Bool
+struct _Windows[D: DType](Movable):
+    var values: List[Scalar[Self.D]]
+    var valid: List[Bool]
+    var nulls: Bool
+
+    def __init__(out self, rows: Int):
+        self.values = List[Scalar[Self.D]](capacity=rows)
+        self.valid = List[Bool](capacity=rows)
+        self.nulls = False
+
+    def finish(deinit self, name: String) raises -> Series:
+        if self.nulls:
+            return Series(
+                name.copy(), Column[Scalar[Self.D]](self.values^, self.valid)
+            )
+        return Series(name.copy(), Column[Scalar[Self.D]](self.values^))
+
+
+def _rolling_batch[
+    D: DType
 ](
-    o: RowWindow,
+    plan: RowRolling,
+    indices: List[Int],
     scope: Scope,
     prefix: DeviceBuffer[DType.uint32],
     output: DeviceBuffer[DType.uint32],
     mut host: List[UInt32],
     rows: Int,
     tile_rows: Int,
+    mut results: List[Optional[Series]],
     mut times: HandoffTimings,
-) raises -> Series:
-    comptime R = DType.float64 if mean else D
-    var values = List[Scalar[R]](capacity=rows)
-    var valid = List[Bool](capacity=rows)
-    var nulls = False
-    var after = (o.size + 1) // 2 if o.center else 1
+) raises:
+    var sums = List[_Windows[D]]()
+    var means = List[_Windows[DType.float64]]()
+    for i in indices:
+        if plan.outputs[i].mean:
+            means.append(_Windows[DType.float64](rows))
+        else:
+            sums.append(_Windows[D](rows))
     var ctx = scope.context()
     for first in range(0, rows, tile_rows):
         var length = min(tile_rows, rows - first)
         var started = Int(perf_counter_ns())
-        ctx.enqueue_function[rolling_ranges](
-            prefix,
-            output,
-            UInt32(rows),
-            UInt32(first),
-            UInt32(length),
-            UInt32(o.size - after),
-            UInt32(after),
-            UInt32(o.needed),
-            grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
-            block_dim=ROW_BLOCK,
-        )
-        scope.record_launches(1)
+        for slot in range(len(indices)):
+            ref o = plan.outputs[indices[slot]]
+            var after = (o.size + 1) // 2 if o.center else 1
+            var destination = output.create_sub_buffer[DType.uint32](
+                slot * length * 4, length * 4
+            )
+            if o.cumulative:
+                ctx.enqueue_function[cumulative_rows](
+                    prefix,
+                    destination,
+                    UInt32(rows),
+                    UInt32(first),
+                    UInt32(length),
+                    UInt32(o.reverse),
+                    UInt32(o.count),
+                    grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
+                    block_dim=ROW_BLOCK,
+                )
+            else:
+                ctx.enqueue_function[rolling_ranges](
+                    prefix,
+                    destination,
+                    UInt32(rows),
+                    UInt32(first),
+                    UInt32(length),
+                    UInt32(o.size - after),
+                    UInt32(after),
+                    UInt32(o.needed),
+                    grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
+                    block_dim=ROW_BLOCK,
+                )
+            scope.record_launches(1)
+        # Disjoint packed ranges stay live through the fence and CPU decode.
+        var count = length * len(indices)
         ctx.enqueue_copy(
             host.unsafe_ptr(),
-            output.create_sub_buffer[DType.uint32](0, length * 4),
+            output.create_sub_buffer[DType.uint32](0, count * 4),
         )
-        scope.record_download(length * 16)
+        scope.record_download(count * 16)
         scope.synchronize()
         times.kernel_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        nulls = (
-            _append_integer_windows[D, mean](host, length, values, valid)
-            or nulls
-        )
+        var m = 0
+        var s = 0
+        for slot in range(len(indices)):
+            if plan.outputs[indices[slot]].mean:
+                ref dest = means[m]
+                dest.nulls = (
+                    _append_integer_windows[D, True](
+                        host, slot * length, length, dest.values, dest.valid
+                    )
+                    or dest.nulls
+                )
+                m += 1
+            else:
+                ref dest_sum = sums[s]
+                dest_sum.nulls = (
+                    _append_integer_windows[D, False](
+                        host,
+                        slot * length,
+                        length,
+                        dest_sum.values,
+                        dest_sum.valid,
+                    )
+                    or dest_sum.nulls
+                )
+                s += 1
         times.finish_ns += Int(perf_counter_ns()) - started
-    if nulls:
-        return Series(o.name.copy(), Column[Scalar[R]](values^, valid))
-    return Series(o.name.copy(), Column[Scalar[R]](values^))
+    for i in indices:
+        ref o = plan.outputs[i]
+        if o.mean:
+            results[i] = means.pop(0).finish(o.name)
+        else:
+            var values = sums.pop(0).finish(o.name)
+            if o.count and values.dtype() != DataType.INT64:
+                # The count is bounded by Int32.max for this plan.
+                values = values.cast(DataType.INT64)
+            elif (
+                o.cumulative
+                and not o.count
+                and plan.types[o.field].bit_width() == 32
+            ):
+                # Unlike a rolling sum, a running sum retains 32-bit width.
+                try:
+                    values = _narrow_sum(values, plan.types[o.field]).rename(
+                        o.name.copy()
+                    )
+                except error:
+                    raise data_fault(String(error))
+            results[i] = values^
 
 
 def _scan_field[
@@ -171,15 +256,25 @@ def _scan_field[
     var memory = scope.info()
     if memory[2] >= 0:
         tile_rows = min(tile_rows, max(1, (memory[2] - memory[0]) // 16))
+    var indices = List[Int]()
+    for i in range(len(plan.outputs)):
+        if plan.outputs[i].field == field:
+            indices.append(i)
+    # One tile per output, at most four MiB of device results per batch.
+    # Give a single tile priority when the remaining budget is small.
+    var width = min(4, len(indices))
+    if memory[2] >= 0:
+        width = min(width, max(1, (memory[2] - memory[0]) // (16 * tile_rows)))
+    var capacity = tile_rows * width
     var staging = _NativeReservation(
-        scope, checked_mul(tile_rows, 16), owned=checked_mul(tile_rows, 16)
+        scope, checked_mul(capacity, 16), owned=checked_mul(capacity, 16)
     )
     var levels = List[DeviceBuffer[DType.uint32]]()
     for count in sizes:
         levels.append(ctx.enqueue_create_buffer[DType.uint32](count * 4))
-    var output = ctx.enqueue_create_buffer[DType.uint32](tile_rows * 4)
+    var output = ctx.enqueue_create_buffer[DType.uint32](capacity * 4)
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
-    var host = List[UInt32](unsafe_uninit_length=tile_rows * 4)
+    var host = List[UInt32](unsafe_uninit_length=capacity * 4)
     times.upload_ns += Int(perf_counter_ns()) - started
     try:
         started = Int(perf_counter_ns())
@@ -227,19 +322,24 @@ def _scan_field[
             )
             scope.record_launches(1)
         times.kernel_ns += Int(perf_counter_ns()) - started
-        for i in range(len(plan.outputs)):
-            ref o = plan.outputs[i]
-            if o.field != field:
-                continue
-            if o.mean:
-                results[i] = _rolling_output[DType.int64, True](
-                    o, scope, levels[0], output, host, rows, tile_rows, times
-                )
-            else:
-                comptime R = DType.int64 if size_of[Scalar[D]]() <= 2 else D
-                results[i] = _rolling_output[R, False](
-                    o, scope, levels[0], output, host, rows, tile_rows, times
-                )
+        # Match DataType.sum_type for signed and unsigned 32-bit inputs.
+        comptime R = DType.int64 if size_of[Scalar[D]]() <= 4 else D
+        for start in range(0, len(indices), width):
+            var batch = List[Int]()
+            for index in range(start, min(start + width, len(indices))):
+                batch.append(indices[index])
+            _rolling_batch[R](
+                plan,
+                batch,
+                scope,
+                levels[0],
+                output,
+                host,
+                rows,
+                tile_rows,
+                results,
+                times,
+            )
     except error:
         try:
             scope.synchronize()
@@ -283,7 +383,7 @@ def execute_row_rolling(
         var times = HandoffTimings()
         times.context_ns = Int(perf_counter_ns()) - started
         var results = List[Optional[Series]]()
-        for o in plan.outputs:
+        for _ in plan.outputs:
             results.append(None)
         if not src.height():
             for i in range(len(plan.outputs)):
@@ -292,6 +392,10 @@ def execute_row_rolling(
                     var dtype = DataType.FLOAT64 if output.mean else plan.types[
                         output.field
                     ].sum_type()
+                    if output.cumulative:
+                        dtype = DataType.INT64 if output.count else plan.types[
+                            output.field
+                        ].cum_sum_type()
                     results[i] = Series.full_null(output.name.copy(), dtype, 0)
         for field in range(len(plan.fields) if src.height() else 0):
             comptime for k in range(len(ROW_INTEGER_TYPES)):

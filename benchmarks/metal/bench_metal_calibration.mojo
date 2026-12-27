@@ -118,7 +118,7 @@ def _reference(rows: Int, nulls: Bool, mode: Int) raises -> DataFrame:
     if mode == 5:
         return DataFrame(
             [
-                Series("sum", Column[Int32]([Int32(integer)])),
+                Series("sum", Column[Int64]([integer])),
                 Series("count", Column[Int64]([count])),
                 Series(
                     "mean", Column[Float64]([Float64(integer) / Float64(count)])
@@ -158,11 +158,11 @@ def _reference(rows: Int, nulls: Bool, mode: Int) raises -> DataFrame:
             ]
         )
     if mode == 0:
-        return DataFrame([Series("sum", Column[Int32]([Int32(integer)]))])
+        return DataFrame([Series("sum", Column[Int64]([integer]))])
     if mode == 1:
         return DataFrame(
             [
-                Series("sum", Column[Int32]([Int32(integer)])),
+                Series("sum", Column[Int64]([integer])),
                 Series("count", Column[Int64]([count])),
                 Series(
                     "mean", Column[Float64]([Float64(integer) / Float64(count)])
@@ -172,7 +172,7 @@ def _reference(rows: Int, nulls: Bool, mode: Int) raises -> DataFrame:
     if mode == 3:
         return DataFrame(
             [
-                Series("integer", Column[Int32]([Int32(integer)])),
+                Series("integer", Column[Int64]([integer])),
                 Series("sum", Column[Float32]([Float32(Float64(integer) / 4)])),
                 Series("count", Column[Int64]([count])),
                 Series(

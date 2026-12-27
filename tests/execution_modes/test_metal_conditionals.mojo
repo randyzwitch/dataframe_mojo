@@ -289,7 +289,7 @@ def test_metal_conditionals_native_types_chunks_masks_and_fused_outputs() raises
                 assert_equal(answer.item(0, "avg").float64(), Float64(4))
                 assert_equal(answer.item(0, "native_n").int64(), Int64(3))
                 if kind == 0:
-                    assert_equal(answer.item(0, "s").int32(), Int32(16))
+                    assert_equal(answer.item(0, "s").int64(), Int64(16))
                     assert_equal(answer.item(0, "lo").int32(), Int32(1))
                     assert_equal(answer.item(0, "hi").int32(), Int32(10))
                 elif kind == 1:
@@ -343,10 +343,7 @@ def test_metal_conditionals_checked_faults_only_in_selected_branches() raises:
         )
         var answer = execute_timed(query)[0].copy()
         assert_equal(answer.item(0, "n").int64(), Int64(2))
-        if kind == 0:
-            assert_equal(answer.item(0, "s").int32(), Int32(4))
-        else:
-            assert_equal(answer.item(0, "s").int64(), Int64(4))
+        assert_equal(answer.item(0, "s").int64(), Int64(4))
         same_outcome(query)
         var unsafe = when(col("p") == 0).then(col("v") + 1).otherwise(0)
         var fault = frame.lazy().select(unsafe.count())

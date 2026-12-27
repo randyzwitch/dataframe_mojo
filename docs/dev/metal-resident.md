@@ -1,7 +1,8 @@
 # Reuse a Metal snapshot on Apple silicon
 
-Use a snapshot when several queries read the same data. Creating it copies
-the selected columns into private device buffers once. Each subsequent call
+Use a snapshot when several queries read the same data. A resident frame copies
+the selected columns into private device buffers once. Embedding search
+can also read immutable Float32 values directly on Apple silicon. Each subsequent call
 uses those buffers and returns a host result. Changes to the original data
 require a new snapshot. Keep the original row order if you use returned row
 positions to gather other columns.
@@ -132,8 +133,20 @@ does not use this path.
 ## Search a fixed-width array column
 
 Pass a Float32 array series directly, for example
-`ResidentEmbeddings(frame.column("embedding"))`. The snapshot validates and
-uploads it once. Each call accepts a flat list of one or more consecutive
+`ResidentEmbeddings(frame.column("embedding"))`. Construction validates the
+coordinates once. By default Metal maps the pages of an eligible immutable
+child column, and the index holds that storage until the index is released.
+A slice can keep its entire backing allocation alive. Chunked arrays may
+need an initial rechunk. The index copies foreign buffers and falls back
+to a copy when mapping is unavailable or the mapped pages exceed its
+budget. Pass `zero_copy=False` to request a private device copy.
+
+`index.is_zero_copy()` reports the placement of the validated matrix.
+`index.memory_info().mapped_input` includes whole pages. Mapped values
+contribute no matrix upload bytes. Query vectors and masks still transfer
+on each search.
+
+Each call accepts a flat list of one or more consecutive
 query vectors of the same width, or an empty list for an empty result.
 The optional mask has one byte per source row. Nonzero bytes include the
 row for all queries in this call. You can derive the mask from metadata.

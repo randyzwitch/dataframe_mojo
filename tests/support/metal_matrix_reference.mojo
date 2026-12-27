@@ -100,6 +100,13 @@ def matrix_expressions() -> List[Expr]:
     return expressions^
 
 
+def _typed_sum(
+    field: Int, name: String, values: List[Float64], valid: List[Bool]
+) raises -> Series:
+    """A field's sums: Int64 for the Int32 field, as for the Int64 one."""
+    return _typed(1 if field == 0 else field, name, values, valid)
+
+
 def _typed(
     field: Int, name: String, values: List[Float64], valid: List[Bool]
 ) raises -> Series:
@@ -180,7 +187,7 @@ def matrix_reference(grouped: Bool) raises -> DataFrame:
             sum_valid.append(counts[at] >= 2 if field == 3 else True)
             valid.append(counts[at] > 0)
         var suffix = String(field)
-        columns.append(_typed(field, "s" + suffix, totals, sum_valid))
+        columns.append(_typed_sum(field, "s" + suffix, totals, sum_valid))
         columns.append(Series("n" + suffix, Column[Int64](ns^)))
         columns.append(Series("avg" + suffix, Column[Float64](means^, valid)))
         columns.append(_typed(field, "lo" + suffix, minimum, valid))

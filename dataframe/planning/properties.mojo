@@ -16,6 +16,7 @@ from dataframe.planning.cost.sampling import (
 from dataframe.aggregation.hash_table import (
     reduction_supported,
 )
+from dataframe.column_names import ColumnNames
 from dataframe.binding import (
     AGGREGATE,
     ROWS,
@@ -279,12 +280,13 @@ def _schema_of(node: PlanNode, input: DataFrame) -> Optional[DataFrame]:
                 return None
             return DataFrame(produced^, height=0)
         var columns = input._columns.copy()
+        # Where the input's names are, for the column each output
+        # replaces. Output names are distinct (`_bind_all`), so none
+        # replaces a column appended before it, and the input's positions
+        # hold for `columns` throughout.
+        var positions = ColumnNames()
         for column in produced:
-            var at = -1
-            for k in range(len(columns)):
-                if columns[k].name() == column.name():
-                    at = k
-                    break
+            var at = positions.find(input._columns, column.name())
             if at < 0:
                 columns.append(column.copy())
             else:

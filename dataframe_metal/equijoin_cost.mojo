@@ -9,7 +9,7 @@ from dataframe import (
     Series,
     StringColumn,
 )
-from dataframe.join_type import JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
+from dataframe.join_type import JOIN_FULL, JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
 from dataframe.placement import calibration_path
 from .equijoin_plan import EquiJoinPlan, equijoin_key, _key_supported
 from .group_key_format import KEY_TYPES
@@ -142,6 +142,10 @@ def _dense_left_work(build: Series, probe: Series) raises -> String:
 def equijoin_layout_keys(
     region: LazyFrame, plan: EquiJoinPlan, *, require_calibration: Bool = False
 ) raises -> Tuple[String, String]:
+    # The current fanout model samples only probes. It cannot bound the
+    # unmatched build population or price the additional host pass.
+    if plan.how == JOIN_FULL:
+        return (String(), String())
     var left = row_scan_frame(region, plan.left_scan)
     var right = row_scan_frame(region, plan.right_scan)
     var dictionaries = String()
