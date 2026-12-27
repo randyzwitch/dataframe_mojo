@@ -170,8 +170,13 @@ def test_conditionals_broadcast_fallthrough_and_binding_errors() raises:
             _ = source.select_exprs(
                 [col("i").alias("duplicate"), col("b").alias("duplicate")]
             )
-        with assert_raises():
-            _ = source.select(col("i").sum().sum())
+        # A reduction of a reduction is one value: the sum of the sum.
+        var summed = source.select(col("i").sum().sum())
+        assert_equal(summed.shape(), (1, 1))
+        assert_equal(
+            summed.item(0, "i").int64(),
+            source.select(col("i").sum()).item(0, "i").int64(),
+        )
         with assert_raises():
             _ = source.select(
                 when(col("b")).then(lit(Int64(1))).otherwise(lit("wrong type"))

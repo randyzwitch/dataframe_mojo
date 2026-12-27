@@ -1329,8 +1329,15 @@ def test_time_window_requests_reject_invalid_indices_and_bindings() raises:
         _ = source.group_by_dynamic("t", "1s", label="bad").agg(col("x").sum())
     with assert_raises():
         _ = source.group_by_dynamic("t", "1s", group_by="t").agg(col("x").sum())
-    with assert_raises():
-        _ = source.group_by_dynamic("t", "1s").agg(col("x"))
+    # An expression with a value per row is not an error: it gives each
+    # window's values as a list.
+    assert_true(
+        source.group_by_dynamic("t", "1s")
+        .agg(col("x"))
+        .column("x")
+        .dtype()
+        .is_list()
+    )
     with assert_raises():
         _ = source.group_by_dynamic("t", "1s").agg(col("x").sum().alias("t"))
     with assert_raises():

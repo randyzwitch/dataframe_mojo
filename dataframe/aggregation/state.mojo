@@ -689,7 +689,10 @@ struct _ReductionPlan(Copyable, Movable):
     a frame's columns, and the expressions that finish the outputs from
     their states (named `__stream_reduction_<i>`)."""
 
-    var bounds: List[BoundExpr]
+    # By reduction, the bound expression it is in. The reductions of one
+    # expression share that expression: each holds a reference, so an
+    # expression of many reductions is held once, not once per reduction.
+    var bounds: List[ArcPointer[BoundExpr]]
     # The reduction's node within its bound expression.
     var nodes: List[Int]
     var names: List[String]
@@ -702,7 +705,7 @@ struct _ReductionPlan(Copyable, Movable):
         expressions: List[Expr],
         key_names: Dict[String, Bool],
     ) raises:
-        self.bounds = List[BoundExpr]()
+        self.bounds = List[ArcPointer[BoundExpr]]()
         self.nodes = List[Int]()
         self.names = List[String]()
         self.dtypes = List[DataType]()
@@ -722,14 +725,15 @@ struct _ReductionPlan(Copyable, Movable):
             # shifts node indices, so reductions are found in and rewritten
             # on the bound expression rather than the one passed in.
             var rewritten = bound.expr.copy()
+            var shared = ArcPointer(bound^)
             for i in range(len(rewritten._nodes)):
                 if not is_reduction(rewritten._nodes[i].op):
                     continue
                 var name = "__stream_reduction_" + String(len(self.names))
-                self.bounds.append(bound.copy())
+                self.bounds.append(shared)
                 self.nodes.append(i)
                 self.names.append(name)
-                self.dtypes.append(bound.dtypes[i])
+                self.dtypes.append(shared[].dtypes[i])
                 rewritten._nodes[i] = col(name)._nodes[0].copy()
             self.outputs.append(subtree(rewritten, len(rewritten._nodes) - 1))
 
@@ -821,14 +825,15 @@ struct _StreamReduction(Movable):
         var shared = ArcPointer(ids^)
         # Column statistics the batch's expressions share (`_ColumnStats`).
         var column_stats = ArcPointer(List[_ColumnStats]())
+        # Every reduction reads the same columns: one list for all of them.
+        var columns = ArcPointer(frame._columns.copy())
         for r in range(len(plan.bounds)):
             var job = _ReduceJob[8](
                 ArcPointer(
                     _ReduceInputs(
                         plan.bounds[r],
-                        frame._columns,
-                        List[Series](),
-                        plan.bounds[r].expr._nodes[plan.nodes[r]],
+                        columns,
+                        plan.bounds[r][].expr._nodes[plan.nodes[r]],
                     )
                 ),
                 0,

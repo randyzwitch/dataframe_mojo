@@ -50,6 +50,7 @@ from .expr import (
 )
 from dataframe.aggregation.reducer import Reducer
 from .binding import BoundExpr, bind
+from .column_names import ColumnNames
 from dataframe.storage.column import Column, _copy_validity
 from .categorical import share_codes
 from .dtype import DataType, NUMERIC_DTYPES
@@ -216,7 +217,11 @@ from dataframe.vector.data_chunk import (
     flat_over,
     to_series,
 )
-from dataframe.vector.expression import VectorExpression, _KIND_COLUMN
+from dataframe.vector.expression import (
+    InputBuffers,
+    VectorExpression,
+    _KIND_COLUMN,
+)
 from dataframe.vector.types import (
     PHYSICAL_BOOL,
     PHYSICAL_VARCHAR,
@@ -1272,6 +1277,10 @@ struct _VectorStep(Copyable, Movable):
     # reads (>= 0) or the expression computing it (-1 - expression).
     var outputs: List[Int]
     var output: DataChunk
+    # The addresses of the current input chunk's vectors, filled once a
+    # chunk when several expressions each ask whether an input vector
+    # reads their output buffer (`InputBuffers`).
+    var buffers: InputBuffers
 
     def __init__(
         out self, step: Step, input: DataFrame, output: DataFrame
@@ -1280,9 +1289,13 @@ struct _VectorStep(Copyable, Movable):
         self.expressions = List[VectorExpression]()
         self.outputs = List[Int]()
         self.output = DataChunk()
+        self.buffers = InputBuffers()
         # One copy of the input's columns for every expression of the step.
         var shared = ArcPointer(input._columns.copy())
         ref schema = shared[]
+        # Where the input's names are, found once for every expression of
+        # the step and every column it passes through.
+        var names = Optional(ArcPointer(ColumnNames()))
         if step.kind == STEP_FILTER:
             ref predicate = step.exprs[0]
             if (
@@ -1295,7 +1308,7 @@ struct _VectorStep(Copyable, Movable):
             if len(expanded) != 1:
                 raise Error("A filter selector must match exactly one column")
             trace_path("pipeline.vector_filter")
-            var compiled = VectorExpression(expanded[0], shared)
+            var compiled = VectorExpression(expanded[0], shared, names)
             if compiled.root_dtype() != DataType.BOOL:
                 raise Error("Filter expression must return Boolean values")
             self.expressions.append(compiled^)
@@ -1309,7 +1322,7 @@ struct _VectorStep(Copyable, Movable):
         var bound = _bind_all(step.exprs, schema)
         var produced = Dict[String, Int]()
         for b in bound:
-            var compiled = VectorExpression(b.expr, shared)
+            var compiled = VectorExpression(b.expr, shared, names)
             if compiled.root_kind() == _KIND_COLUMN:
                 produced[b.expr._name] = compiled.root_column()
             else:
@@ -1321,7 +1334,10 @@ struct _VectorStep(Copyable, Movable):
             if found:
                 self.outputs.append(found.value())
             else:
-                self.outputs.append(input._index(name))
+                var at = names.value()[].find(schema, name)
+                if at < 0:
+                    raise Error("Unknown column: " + name)
+                self.outputs.append(at)
 
     def run(mut self, mut input: DataChunk, mut arena: ColumnArena) raises:
         """This step over one chunk, into `output`."""
@@ -1347,13 +1363,17 @@ struct _VectorStep(Copyable, Movable):
         self.output.set_columns(len(self.outputs))
         self.output.count = input.count
         self.output.rows_of(input)
+        # One expression compares its output buffer with the input's
+        # vectors itself, one pass over them; several share one pass.
+        if len(self.expressions) > 1:
+            self.buffers.fill(input)
         for j in range(len(self.outputs)):
             var source = self.outputs[j]
             if source >= 0:
                 self.output.data[j] = input.data[source]
             else:
                 self.expressions[-1 - source].write(
-                    input, arena, self.output, j
+                    input, arena, self.output, j, self.buffers
                 )
 
 

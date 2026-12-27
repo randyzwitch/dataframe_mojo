@@ -1,6 +1,7 @@
 """Force reduction specializations and check their domains against scalar models."""
 # contract-group: kernel.reduce
 from std.math import abs, sqrt, isnan
+from std.sys import size_of
 from std.testing import assert_equal, assert_true, assert_raises
 from dataframe import Column, DataFrame, DataType, Expr, Series, col
 from dataframe.aggregation.reducer import (
@@ -385,7 +386,7 @@ def _indexed[D: DType]() raises:
                             )
                             comptime if D.is_floating_point():
                                 _near(Float64(item.numeric[D]()), model.total)
-                            elif D == DType.int8 or D == DType.int16 or D == DType.uint8 or D == DType.uint16:
+                            elif size_of[Scalar[D]]() <= 4:
                                 assert_equal(item.int64(), Int64(model.total))
                             else:
                                 assert_equal(

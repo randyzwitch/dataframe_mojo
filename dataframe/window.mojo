@@ -316,6 +316,8 @@ def window_op(node: Node, input: Series, ids: List[Int]) raises -> Series:
             or op_code == ROLLING_VAR
         ):
             return result^
+        if op_code == CUM_SUM:
+            return _narrow_sum(result, input.dtype().cum_sum_type())
         return _narrow_sum(result, input.dtype().sum_type())
     if (
         op_code == CUM_COUNT
