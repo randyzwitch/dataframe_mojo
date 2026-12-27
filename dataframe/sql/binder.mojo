@@ -10,11 +10,13 @@ BY are then bound over those results: a subexpression equal to a key or an
 aggregate reads its column.
 """
 from std.collections import Dict
+from std.memory import bitcast
 
 from dataframe.binding import bind as bind_types
 from dataframe.dtype import DataType
 from dataframe.expr import (
     Expr,
+    reads_no_rows,
     concat_list,
     duration,
     QUOTIENT,
@@ -49,6 +51,7 @@ from dataframe.sql.ast import (
     COLUMN,
     DATE_LITERAL,
     EXISTS,
+    FLOAT_LITERAL,
     INTERVAL_LITERAL,
     IN_LIST,
     IN_QUERY,
@@ -67,6 +70,7 @@ from dataframe.sql.ast import (
     STRING_LITERAL,
     SUBSCRIPT,
     SqlExpr,
+    SqlParameter,
     SqlQuery,
     SqlTable,
     SqlTree,
@@ -94,15 +98,20 @@ from dataframe.sql.joins import conditional_join
 from dataframe.sql.parser import parse_query
 from dataframe.sql.tokens import sql_error
 from dataframe.sql.windows import (
+    ROW_EDGE,
     WindowColumns,
     WindowFrame,
     WindowSteps,
     is_ranking,
+    no_rows,
+    no_rows_count,
     window_count,
     window_extreme,
     window_first,
+    window_first_valid,
     window_frame,
     window_last,
+    window_last_valid,
     window_mean,
     window_nth,
     window_ranking,
@@ -110,6 +119,8 @@ from dataframe.sql.windows import (
     window_sum,
 )
 from dataframe.storage.column import Column
+from dataframe.time.temporal import format as format_temporal
+from dataframe.value import AnyValue
 
 # What a bound expression is. Literals take the type of what they meet, so
 # they stay recognizable until then.
@@ -122,6 +133,9 @@ comptime _MIDNIGHT = 5
 """A constant timestamp that is the start of a day, as DATE '2024-01-31' +
 INTERVAL 1 MONTH is. Compared with dates it is that day."""
 
+comptime _NULL_IF_EITHER = " + - * / // % = != < <= > >= "
+"""The operators whose result is null whenever either operand is."""
+
 comptime _USING = "USING"
 """The clause of a condition whose columns are positions, not names."""
 
@@ -132,7 +146,11 @@ comptime _ROW = "__sql_row"
 """The column of the one row a query without FROM selects from."""
 
 
-def sql(query: String, frames: Dict[String, LazyFrame]) raises -> LazyFrame:
+def sql(
+    query: String,
+    frames: Dict[String, LazyFrame],
+    params: List[AnyValue] = List[AnyValue](),
+) raises -> LazyFrame:
     """Plan a SQL query over named frames. Nothing runs until `collect`.
 
     The query is a SELECT, a VALUES list, or several joined by UNION,
@@ -149,26 +167,143 @@ def sql(query: String, frames: Dict[String, LazyFrame]) raises -> LazyFrame:
     error; cast an input to a wider type to avoid it, as in
     `sum(x::HUGEINT)`.
 
+    `params` holds the values of the query's parameters, so a value never
+    has to be pasted into the text. The query writes them as `?`, which
+    takes the values in order, or as `$1`, `$2`, which name a value by its
+    position and may repeat:
+
+        sql(
+            "SELECT * FROM sales WHERE region = ? AND amount > ?",
+            frames,
+            [AnyValue(String("east")), AnyValue(Int64(100))],
+        )
+
+    A parameter stands where a literal can, and the query is planned as if
+    the value were written there: a number, text, a boolean, a date, a
+    timestamp or null. Every parameter needs a value and every value a
+    parameter.
+
     Errors in the query name their line and column. Forms the library does
     not run yet, such as a RANGE frame with an offset, raise an error
     naming the form; docs/dev/sql.md lists them.
     """
-    var binder = _Binder(parse_query(query), frames)
+    var binder = _Binder(parse_query(query, _parameters(params)), frames)
     return binder.query(binder.tree.root)
 
 
-def sql(query: String, frames: Dict[String, DataFrame]) raises -> LazyFrame:
+def sql(
+    query: String,
+    frames: Dict[String, DataFrame],
+    params: List[AnyValue] = List[AnyValue](),
+) raises -> LazyFrame:
     """Plan a SQL query over named DataFrames; see the LazyFrame overload."""
     var lazy = Dict[String, LazyFrame]()
     for entry in frames.items():
         lazy[entry.key] = entry.value.lazy()
-    return sql(query, lazy)
+    return sql(query, lazy, params)
 
 
-def sql(query: String) raises -> LazyFrame:
+def sql(
+    query: String, params: List[AnyValue] = List[AnyValue]()
+) raises -> LazyFrame:
     """Plan a SQL query that reads only files or literals, such as
-    `SELECT count(*) FROM 'events.parquet'`."""
-    return sql(query, Dict[String, LazyFrame]())
+    `SELECT count(*) FROM 'events.parquet'`. `params` holds the values of
+    its parameters; see the LazyFrame overload."""
+    return sql(query, Dict[String, LazyFrame](), params)
+
+
+def _parameters(values: List[AnyValue]) raises -> List[SqlParameter]:
+    """Each value as the literal that writes it. The parser puts that
+    literal where the parameter is, so every rule for a written literal
+    holds for a parameter without being stated twice: a whole number takes
+    the type of the column it meets, text compared with a date is read as a
+    date, and a constant filter is pushed into the scan."""
+    var out = List[SqlParameter]()
+    for i in range(len(values)):
+        ref value = values[i]
+        var dtype = value.dtype()
+        if value.is_null():
+            out.append(SqlParameter(NULL_LITERAL, "", False, False))
+        elif dtype == DataType.BOOL:
+            var truth = value.bool()
+            out.append(
+                SqlParameter(
+                    BOOL_LITERAL, "true" if truth else "false", truth, False
+                )
+            )
+        elif dtype == DataType.STRING:
+            out.append(
+                SqlParameter(STRING_LITERAL, value.string(), False, False)
+            )
+        elif dtype.is_integer() or dtype.is_decimal():
+            # A decimal's text has a point when its scale is above zero,
+            # which is how a written number says it is a decimal.
+            var written = String(value)
+            var negative = written.startswith("-")
+            var digits = String(written[byte = Int(negative) :])
+            out.append(SqlParameter(NUMBER_LITERAL, digits^, False, negative))
+        elif dtype.is_float():
+            var number = Float64(0)
+            if dtype == DataType.FLOAT64:
+                number = value.float64()
+            elif dtype == DataType.FLOAT32:
+                number = Float64(value.float32())
+            else:
+                number = Float64(value.float16())
+            out.append(
+                SqlParameter(
+                    FLOAT_LITERAL,
+                    String(bitcast[DType.int64](number)),
+                    False,
+                    False,
+                )
+            )
+        elif dtype.is_date():
+            out.append(SqlParameter(DATE_LITERAL, String(value), False, False))
+        elif dtype.is_datetime():
+            # A TIMESTAMP holds microseconds. Finer ticks are kept only when
+            # they lose nothing; dropping digits would change which rows an
+            # equality matches.
+            var ticks = value.to_physical()
+            var per_second = dtype.per_second()
+            if per_second > 1000000:
+                var finer = per_second // 1000000
+                if ticks % finer != 0:
+                    raise Error(
+                        "sql(): parameter "
+                        + String(i + 1)
+                        + " is a timestamp with a fraction finer than a"
+                        + " microsecond, which a SQL TIMESTAMP cannot hold"
+                    )
+                ticks = ticks // finer
+            else:
+                ticks = ticks * (1000000 // per_second)
+            # The stored value counts from 1970 in UTC, so a value with a
+            # time zone is written as its UTC time and marked WITH TIME ZONE.
+            out.append(
+                SqlParameter(
+                    TIMESTAMP_LITERAL,
+                    format_temporal(ticks, DataType.datetime("us", "")),
+                    dtype.time_zone().byte_length() > 0,
+                    False,
+                )
+            )
+        else:
+            raise Error(
+                "sql(): parameter "
+                + String(i + 1)
+                + " is a "
+                + String(dtype)
+                + " value; a parameter is a number, text, a boolean, a date,"
+                + " a timestamp or null"
+            )
+    return out^
+
+
+def _float_value(bits: String) raises -> Float64:
+    """The float a FLOAT_LITERAL's text holds: its 64 bits as a signed whole
+    number."""
+    return bitcast[DType.float64](Int64(Int(bits)))
 
 
 @fieldwise_init
@@ -874,15 +1009,32 @@ struct _Binder(Movable):
     # Joins ----------------------------------------------------------------
 
     def from_tables(
-        mut self, index: Int, mut where_: List[Int]
+        mut self,
+        index: Int,
+        mut where_: List[Int],
+        required: List[Int] = List[Int](),
     ) raises -> _From:
         """The tables of a FROM clause or of one side of a join. The parts of
-        `where_` an outer join applies to the side it keeps leave the list."""
+        `where_` an outer join applies to the side it keeps leave the list.
+        `required` holds the ON parts of the inner joins around this one:
+        like WHERE, they must be true of every row that leaves those joins.
+        """
         var table = self.tree.tables[index].copy()
         if table.kind != TABLE_JOIN:
             return self.one_table(index)
-        var left = self.from_tables(table.left, where_)
-        var right = self.from_tables(table.right, where_)
+        var below = required.copy()
+        if table.join == "inner" and table.on >= 0:
+            self.split(table.on, "and", below)
+        var left = self.from_tables(table.left, where_, below)
+        var right: _From
+        if table.join == "semi" or table.join == "anti":
+            # These joins show only their left side. A name in WHERE or in
+            # an ON above never means a column of the right side, even one
+            # spelled the same, so no condition from outside reaches it.
+            var none = List[Int]()
+            right = self.from_tables(table.right, none)
+        else:
+            right = self.from_tables(table.right, where_, below)
         for name in right.scope.tables:
             if name != "" and name in left.scope.tables:
                 raise self.error(
@@ -890,6 +1042,20 @@ struct _Binder(Movable):
                     "two tables are named '" + name + "'; give one an alias",
                 )
         var columns = len(left.scope.names)
+        # A RIGHT join with USING shows that column in the type both sides
+        # share, and an inner join in the left side's, so it stays as it is.
+        if table.join == "left" and self.drops_unmatched_rows(
+            where_, required, right.scope, left.scope
+        ):
+            table.join = "inner"
+        elif (
+            table.join == "right"
+            and len(table.using) == 0
+            and self.drops_unmatched_rows(
+                where_, required, left.scope, right.scope
+            )
+        ):
+            table.join = "inner"
         if table.join == "inner" or table.join == "cross":
             for condition in right.conditions:
                 if condition.clause == _USING:
@@ -905,6 +1071,97 @@ struct _Binder(Movable):
         elif table.join != "full":
             self.filter_kept_side(left, where_)
         return self.outer_join(table, left^, right^)
+
+    def drops_unmatched_rows(
+        self,
+        where_: List[Int],
+        required: List[Int],
+        filled: _Scope,
+        kept: _Scope,
+    ) -> Bool:
+        """Whether a LEFT or RIGHT join gives the rows an inner join does.
+
+        For a row of the `kept` side with no match, the join adds one row
+        whose `filled` columns are all null. If some condition every result
+        row must meet cannot be true of such a row, none of them is in the
+        result, and what is left is the inner join. The inner join's tables
+        can then be joined in any order with the rest of FROM, where the
+        outer join had to be computed whole before anything used its right
+        side.
+        """
+        for part in where_:
+            if self.untrue_without(part, filled, kept):
+                return True
+        for part in required:
+            if self.untrue_without(part, filled, kept):
+                return True
+        return False
+
+    def untrue_without(self, expr: Int, filled: _Scope, kept: _Scope) -> Bool:
+        """Whether `expr` is false or null in every row whose `filled`
+        columns are all null. False when that is not certain."""
+        if self.null_without(expr, filled, kept):
+            return True
+        ref node = self.tree.exprs[expr]
+        if node.kind == BINARY and (node.text == "and" or node.text == "or"):
+            # One untrue operand settles an AND; an OR needs both.
+            var first = self.untrue_without(node.args[0], filled, kept)
+            var second = self.untrue_without(node.args[1], filled, kept)
+            return (first and second) if node.text == "or" else (
+                first or second
+            )
+        if node.kind == IS_NULL:
+            # `x IS NOT NULL` is false of a null x; `x IS NULL` is true.
+            return node.negated and self.null_without(
+                node.args[0], filled, kept
+            )
+        if node.kind == IS_BOOL and not node.negated:
+            # `x IS TRUE` and `x IS FALSE` are false of a null x, and
+            # `x IS TRUE` of any x that is not true. Their negations are
+            # true of a null.
+            if node.flag:
+                return self.untrue_without(node.args[0], filled, kept)
+            return self.null_without(node.args[0], filled, kept)
+        return False
+
+    def null_without(self, expr: Int, filled: _Scope, kept: _Scope) -> Bool:
+        """Whether `expr` is null in every row whose `filled` columns are
+        all null: it is one of those columns, or an operation that is null
+        whenever a given operand is, over such an operand. Anything that can
+        turn a null into a value (IS NULL, COALESCE, CASE, OR, a function, a
+        subquery) is not, and neither is a name both sides have."""
+        ref node = self.tree.exprs[expr]
+        if node.query >= 0 or node.window >= 0 or node.filter >= 0:
+            return False
+        if node.kind == COLUMN:
+            if node.column >= 0:
+                return False
+            try:
+                if node.qualifier != "":
+                    return (
+                        node.qualifier.lower() in filled.tables
+                        and self.find_column(node, filled) >= 0
+                    )
+                return (
+                    self.find_column(node, filled) >= 0
+                    and self.find_column(node, kept) < 0
+                )
+            except error:
+                return False
+        if (
+            node.kind == UNARY
+            or node.kind == CAST
+            or node.kind == BETWEEN
+            or node.kind == LIKE
+            or node.kind == IN_LIST
+        ):
+            # Null whenever the value tested or converted is.
+            return self.null_without(node.args[0], filled, kept)
+        if node.kind == BINARY and (" " + node.text + " ") in _NULL_IF_EITHER:
+            return self.null_without(
+                node.args[0], filled, kept
+            ) or self.null_without(node.args[1], filled, kept)
+        return False
 
     def filter_kept_side(
         mut self, mut kept: _From, mut where_: List[Int]
@@ -2119,6 +2376,7 @@ struct _Binder(Movable):
             grouped.items.append(SelectItem(query.having, passes))
         if first_row:
             for key in query.order_by:
+                self.refuse_parameter_key(key.expr, "ORDER BY")
                 ref order = self.tree.exprs[key.expr]
                 if order.kind == NUMBER_LITERAL:
                     if order.text != "1":
@@ -2353,7 +2611,10 @@ struct _Binder(Movable):
                     + String(len(query.items)),
                 )
             var item = query.items[0].expr
-            # DISTINCT changes none of the four.
+            # DISTINCT and ORDER BY change none of the four, but a parameter
+            # key is an error wherever ORDER BY is written.
+            for key in query.order_by:
+                self.refuse_parameter_key(key.expr, "ORDER BY")
             query.distinct = False
             query.order_by = List[OrderKey]()
             var star = self.made(STAR, at, "", List[Int]())
@@ -2592,9 +2853,24 @@ struct _Binder(Movable):
             keys.append(scope.outputs[at].expr if at >= 0 else key)
         return keys^
 
+    def refuse_parameter_key(self, expr: Int, clause: String) raises:
+        """An error if a GROUP BY or ORDER BY key is a parameter."""
+        ref node = self.tree.exprs[expr]
+        if node.parameter > 0:
+            # A whole number here names a SELECT column, and a value passed
+            # beside the query is not a name. As a constant it would group
+            # or order nothing, so neither reading is useful.
+            raise self.error(
+                node.start,
+                clause
+                + " cannot take a parameter as a key; write the column or"
+                + " its position in the query",
+            )
+
     def position(self, expr: Int, clause: String, scope: _Scope) raises -> Int:
         """The SELECT item a whole number refers to, as in ORDER BY 2; -1 for
         any other expression."""
+        self.refuse_parameter_key(expr, clause)
         ref node = self.tree.exprs[expr]
         if node.kind != NUMBER_LITERAL:
             return -1
@@ -3319,6 +3595,8 @@ struct _Binder(Movable):
             return self.number(node.text)
         if kind == STRING_LITERAL:
             return _Bound(lit(node.text), _TEXT, node.text)
+        if kind == FLOAT_LITERAL:
+            return _Bound(lit(_float_value(node.text)))
         if kind == BOOL_LITERAL:
             return _Bound(lit(node.flag))
         if kind == NULL_LITERAL:
@@ -4013,6 +4291,20 @@ struct _Binder(Movable):
             if message.startswith("SQL error"):
                 raise error^
             raise self.error(window.start, message)
+        var ignore_nulls = node.extra == "ignore nulls"
+        if ignore_nulls and name not in [
+            "lag",
+            "lead",
+            "first_value",
+            "last_value",
+            "nth_value",
+        ]:
+            # An aggregate skips nulls already, and a rank reads no value.
+            raise self.error(
+                node.start,
+                "IGNORE NULLS applies to LAG, LEAD, FIRST_VALUE and"
+                " LAST_VALUE, not to " + name.upper(),
+            )
         if is_aggregate(name):
             if frame.whole() or frame.peers():
                 # The aggregate of a group of rows, given to each of them.
@@ -4021,6 +4313,19 @@ struct _Binder(Movable):
                 if frame.whole():
                     return value.over(columns.partition)
                 return value.over(columns.peers)
+            if frame.empty():
+                # The aggregate over each row alone has the result's type
+                # and raises the errors the call would.
+                var typed = self.framed_aggregate(
+                    node,
+                    WindowFrame(ROW_EDGE, 0, ROW_EDGE, 0),
+                    columns,
+                    scope,
+                    steps,
+                )
+                if name == "count":
+                    return no_rows_count(columns)
+                return no_rows(typed, columns)
             return self.framed_aggregate(node, frame, columns, scope, steps)
         if node.flag or node.filter >= 0:
             raise self.error(
@@ -4058,18 +4363,38 @@ struct _Binder(Movable):
                 self.check(sides[1], node.args[2], scope)
             self.check(value, node.args[0], scope)
             return window_shift(
-                value, offset if name == "lag" else -offset, fill, columns
+                value,
+                offset if name == "lag" else -offset,
+                fill,
+                columns,
+                ignore_nulls,
             )
         if name == "first_value" or name == "last_value":
             self.argument_count(node, 1)
             var value = self.checked(node.args[0], scope)
+            if frame.empty():
+                return no_rows(value, columns)
             if name == "first_value":
+                if ignore_nulls:
+                    return window_first_valid(value, frame, columns, steps)
                 return window_first(value, frame, columns)
+            if ignore_nulls:
+                return window_last_valid(value, frame, columns, steps)
             return window_last(value, frame, columns)
         if name == "nth_value":
             self.argument_count(node, 2)
             var value = self.checked(node.args[0], scope)
             var position = self.integer_of(node.args[1], "NTH_VALUE's position")
+            if ignore_nulls:
+                raise self.unsupported(
+                    node.start, "NTH_VALUE with IGNORE NULLS is"
+                )
+            if frame.empty():
+                if position < 1:
+                    raise self.error(
+                        node.start, "NTH_VALUE's position must be 1 or more"
+                    )
+                return no_rows(value, columns)
             try:
                 return window_nth(value, position, frame, columns)
             except error:
@@ -4144,12 +4469,13 @@ struct _Binder(Movable):
         try:
             if name == "min" or name == "max":
                 return window_extreme(
-                    value, name == "max", frame, columns, steps
+                    value, name == "max", dtype, frame, columns, steps
                 )
             # As numbers, whose least and greatest say the same.
             return window_extreme(
                 value.cast(DataType.UINT8),
                 name == "bool_or",
+                DataType.UINT8,
                 frame,
                 columns,
                 steps,
@@ -4411,10 +4737,23 @@ struct _Binder(Movable):
         self.argument_count(node, 2 if two else 1)
         var bound = self.bind(node.args[0], rows)
         var value = bound.expr.copy()
+        if reads_no_rows(value)[len(value._nodes) - 1]:
+            # In SQL a constant has a value at every row, so SUM(1) counts
+            # the rows. An expression's reduction of a literal is of the
+            # one value, which would answer 1.
+            if self.dtype(bound, rows) == DataType.NULL:
+                # A bare NULL has no type for the aggregate to work in. It
+                # is taken as an integer, the type a bare whole number has:
+                # the result is the null (or zero count) that any type of
+                # null gives.
+                value = value.cast(DataType.INT32)
+            value = self.at_every_row(value, node, rows)
         var by = value.copy()
         if name.startswith("arg_") or name.endswith("_by"):
             # A row whose value is null is not a candidate.
             by = self.bind(node.args[1], rows).expr.copy()
+            if reads_no_rows(by)[len(by._nodes) - 1]:
+                by = self.at_every_row(by, node, rows)
             var present = value.is_not_null()
             keep = keep.value() & present if keep else present^
             by = by.filter(keep.value())
@@ -4444,14 +4783,25 @@ struct _Binder(Movable):
             return value.median()
         if name == "quantile" or name == "quantile_cont":
             var at = self.bind(node.args[1], rows)
-            if at.kind != _INTEGER and at.kind != _DECIMAL:
+            var fraction = Float64(0)
+            ref written = self.tree.exprs[node.args[1]]
+            if at.kind == _INTEGER or at.kind == _DECIMAL:
+                fraction = Float64(at.text)
+            elif written.kind == FLOAT_LITERAL:
+                # A float passed as a parameter: the same number as the
+                # digits that write it.
+                fraction = _float_value(written.text)
+            if (
+                at.kind != _INTEGER
+                and at.kind != _DECIMAL
+                and written.kind != FLOAT_LITERAL
+            ) or not (fraction >= 0 and fraction <= 1):
                 raise self.error(
                     self.start(node.args[1]),
                     "the quantile must be a number from 0 to 1",
                 )
             return value.quantile(
-                Float64(at.text),
-                "linear" if name == "quantile_cont" else "nearest",
+                fraction, "linear" if name == "quantile_cont" else "nearest"
             )
         if name == "stddev" or name == "stddev_samp":
             return value.std()
@@ -4480,6 +4830,28 @@ struct _Binder(Movable):
         if name == "arg_max" or name == "max_by":
             return value.max_by(by)
         return value.min_by(by)
+
+    def at_every_row(
+        self, constant: Expr, call: SqlExpr, rows: _Scope
+    ) raises -> Expr:
+        """`constant`, a value that reads no rows, as a value at each of
+        `rows`, for the aggregate `call` to reduce.
+
+        An aggregate reduces the values its input has at the rows, so its
+        input must be something the rows give. Either branch of a choice
+        made row by row is such a value, and when both branches are the
+        constant the choice is the constant whatever it tests. The test
+        (of any column of the frame; all have the same rows) only ties
+        the value to the rows, so that a filter, a group or DISTINCT sees
+        one value for each row it keeps."""
+        var columns = rows.empty.columns()
+        if len(columns) == 0:
+            raise self.unsupported(
+                call.start, call.text.upper() + " of a constant is"
+            )
+        return (
+            when(col(columns[0]).is_null()).then(constant).otherwise(constant)
+        )
 
     def is_condition(self, expr: Int, scope: _Scope) raises -> Bool:
         """Whether a value is true or false, judged from its form."""
