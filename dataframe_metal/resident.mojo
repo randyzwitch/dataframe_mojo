@@ -13,7 +13,8 @@ from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.erased_input import resident_view, NumericView
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
-from dataframe.expr import COUNT, NULL_COUNT
+from dataframe.expr import COUNT, NULL_COUNT, COV, CORR
+from .resident_pairs import resident_pairs
 from .composition_reduce import _scan, finish_composition, ComposedScan
 from .composition_plan import needs_general_values
 from .moment_plan import plan_moments
@@ -26,6 +27,7 @@ from .accelerator.gpu.typed_storage import (
     NativeColumnAny,
     _NativeReservation,
     upload_native,
+    wrap_native,
 )
 from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
@@ -44,8 +46,33 @@ def _new_scope(limit: Int) raises -> Scope:
     return Scope(budget=limit)
 
 
+def _store[
+    D: DType
+](
+    scope: Scope, source: Series, map_input: Bool, mut backing: List[Series]
+) raises -> NativeColumnAny:
+    if map_input and len(source) and not source.is_chunked():
+        ref physical = source._data[Column[Scalar[D]]]
+        if not (
+            physical._data.is_borrowed()
+            or physical._bits.is_borrowed()
+            or physical._data.repeats()
+            or physical._bits.repeats()
+        ):
+            # Page alignment can cost more than uploading a small slice.
+            var mapped = Optional[NativeColumn[D]]()
+            try:
+                mapped = wrap_native[D](scope, source, wrap_validity=True)
+            except:
+                mapped = None
+            if mapped:
+                backing.append(source.copy())
+                return NativeColumnAny(mapped.take())
+    return NativeColumnAny(upload_native[D](scope, source))
+
+
 struct ResidentFrame(Movable):
-    """An immutable snapshot with private device storage and a bounded scope.
+    """An immutable snapshot with copied or mapped device storage and a bounded scope.
 
     Selecting a projection before construction limits retained memory. The
     schema has no host rows. Destruction releases the buffers and context.
@@ -53,16 +80,22 @@ struct ResidentFrame(Movable):
 
     var _scope: Scope
     var _schema: DataFrame
+    var _backing: List[Series]
     var _columns: Dict[String, NativeColumnAny]
     var _filters: List[Expr]
 
     def __init__(
-        out self, frame: DataFrame, *, memory_limit_bytes: Int = -1
+        out self,
+        frame: DataFrame,
+        *,
+        memory_limit_bytes: Int = -1,
+        map_input: Bool = False,
     ) raises:
         if frame.height() >= Int(Int32.max):
             raise Error("Resident frame exceeds Metal row limit")
         var scope = _new_scope(memory_limit_bytes)
         var schema = List[Series]()
+        var backing = List[Series]()
         var owners = Dict[String, NativeColumnAny]()
         for name in frame.columns():
             var source = frame.column(name)
@@ -73,21 +106,22 @@ struct ResidentFrame(Movable):
                 )
             schema.append(Series.full_null(name, dtype, 0))
             if dtype == DataType.INT32:
-                owners[name] = NativeColumnAny(
-                    upload_native[DType.int32](scope, source)
+                owners[name] = _store[DType.int32](
+                    scope, source, map_input, backing
                 )
             elif dtype == DataType.INT64:
-                owners[name] = NativeColumnAny(
-                    upload_native[DType.int64](scope, source)
+                owners[name] = _store[DType.int64](
+                    scope, source, map_input, backing
                 )
             else:
-                owners[name] = NativeColumnAny(
-                    upload_native[DType.float32](scope, source)
+                owners[name] = _store[DType.float32](
+                    scope, source, map_input, backing
                 )
         self._schema = DataFrame(schema^)
         self._columns = owners^
         self._scope = scope^
         self._filters = List[Expr]()
+        self._backing = backing^
 
     def __init__(out self, *, _source: Self, _predicate: Expr):
         self._scope = _source._scope.copy()
@@ -95,6 +129,7 @@ struct ResidentFrame(Movable):
         self._columns = _source._columns.copy()
         self._filters = _source._filters.copy()
         self._filters.append(_predicate.copy())
+        self._backing = _source._backing.copy()
 
     def filter(self, predicate: Expr) -> Self:
         """Defer selection until a summary or ranking uses this view."""
@@ -162,6 +197,18 @@ struct ResidentFrame(Movable):
         self, expressions: List[Expr], *, predicate: Optional[Expr] = None
     ) raises -> DataFrame:
         """Compute one row of numeric summaries sharing up to four value fields."""
+        var region = self._region()
+        if predicate:
+            region = region.filter(predicate.value())
+        if (
+            expressions
+            and expressions[0]._nodes
+            and expressions[0]._nodes[len(expressions[0]._nodes) - 1].op
+            in [CORR, COV]
+        ):
+            return resident_pairs(
+                self._scope, self._columns, region, expressions
+            )
         var requested = expressions.copy()
         var nulls = List[String]()
         for idx in range(len(requested)):
@@ -191,9 +238,6 @@ struct ResidentFrame(Movable):
             elif self._columns[name].logical == DataType.INT32:
                 zero = lit(Int32(0))
             requested.append(col(name).fill_null(zero).count().alias(selected))
-        var region = self._region()
-        if predicate:
-            region = region.filter(predicate.value())
         region = region.select_exprs(requested)
         var moments = plan_moments(region)
         var result: DataFrame
@@ -371,7 +415,9 @@ struct ResidentFrame(Movable):
                 )
                 selected = mask.value().flags.copy()
             rank.enqueue[D](
-                column.values(),
+                column.values().create_sub_buffer[D](
+                    column.value_offset, column.length
+                ),
                 bits,
                 descending,
                 bit_offset=column.validity_bit_offset,

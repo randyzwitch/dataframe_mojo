@@ -1,7 +1,7 @@
 """Resident snapshots have independent lifetimes and charge one upload."""
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_raises, assert_true
-from dataframe import Column, DataFrame, Series, col
+from dataframe import Column, DataFrame, DataType, Series, col
 from dataframe_metal.resident import ResidentFrame
 
 
@@ -58,6 +58,52 @@ def test_metal_resident_reuses_owned_columns() raises:
         snapshot.select(col("x").mean()).column("x").float64().value(0),
         Float64(2),
     )
+
+
+def _mapped_snapshot() raises -> ResidentFrame:
+    var source = DataFrame(
+        [
+            Series(
+                "i32", Column[Int32]([9, 2, 7, 4], [True, False, True, True])
+            ).slice(1, 3),
+            Series("other", Column[Int32]([22, 16, 9, 4, 10])).slice(2, 3),
+            Series("i64", Column[Int64]([0, 2, 3, 4])).slice(1, 3),
+            Series("f32", Column[Float32]([0, 2, 3, 4])).slice(1, 3),
+        ]
+    )
+    return ResidentFrame(source, map_input=True)
+
+
+# requires: metal
+def test_metal_resident_maps_owned_native_columns_and_keeps_backing() raises:
+    from dataframe import cov
+
+    var mapped = _mapped_snapshot()
+    assert_equal(mapped.transfers()[0], 0)
+    assert_true(mapped.memory_info().mapped_input > 0)
+    assert_equal(len(mapped._backing), 4)
+    var subtotal = mapped.select(col("i32").sum())
+    assert_equal(subtotal.column("i32").dtype(), DataType.INT32.sum_type())
+    assert_equal(
+        subtotal.column("i32").cast(DataType.INT64).int64().value(0), Int64(11)
+    )
+    assert_equal(
+        mapped.topk_indices("i32", 3, nulls_last=True), List[Int]([1, 2, 0])
+    )
+    var stats = mapped.select([cov(col("i32"), col("other")).alias("v")])
+    assert_equal(stats.column("v").float64().value(0), Float64(-9))
+    var filtered = _mapped_snapshot().filter(col("i64") >= 3)
+    var result = filtered.select(col("f32").sum())
+    assert_equal(result.column("f32").float32().value(0), Float32(7))
+    assert_equal(filtered.topk_indices("i64", 3), List[Int]([2, 1]))
+
+    var small_source = DataFrame([Series("x", Column[Int32]([3, 4]))])
+    var small = ResidentFrame(
+        small_source, memory_limit_bytes=8, map_input=True
+    )
+    assert_equal(small.transfers()[0], 8)
+    assert_equal(small.memory_info().live_reserved, 8)
+    assert_equal(len(small._backing), 0)
 
 
 # requires: metal
@@ -218,3 +264,133 @@ def test_metal_resident_filter_chain() raises:
     with assert_raises():
         _ = kept.filter(col("bad") > 2).topk_indices("z", 1)
     assert_equal(kept.memory_info().live_reserved, 65)
+
+
+# requires: metal
+def test_metal_resident_pair_statistics() raises:
+    from dataframe import Expr, corr, cov
+    from std.math import isnan
+
+    var left = Series._from_chunks(
+        [
+            Series("x", Column[Int32]([0, 1, 2], [True, True, False])).slice(
+                1, 2
+            ),
+            Series("x", Column[Int32]([3, 4, 5])),
+        ]
+    )
+    var right = Series._from_chunks(
+        [
+            Series("y", Column[Int32]([9, 8, 7, 6], [True, True, True, False])),
+            Series("y", Column[Int32]([5])),
+        ]
+    )
+    var frame = ResidentFrame(DataFrame([left^, right^]))
+    var live = frame.memory_info().live_reserved
+    var before = frame.transfers()
+    var measures: List[Expr] = [
+        corr(col("x"), col("y")).alias("r"),
+        cov(col("x"), col("y")).alias("sample"),
+        cov(col("x"), col("y"), ddof=0).alias("population"),
+        cov(col("x"), col("y"), ddof=3).alias("insufficient"),
+    ]
+    var stats = frame.select(measures)
+    assert_equal(frame.transfers()[0], before[0])
+    assert_equal(frame.transfers()[3] - before[3], 1)
+    assert_equal(stats.column("r").float64().value(0), Float64(-1))
+    assert_equal(stats.column("sample").float64().value(0), Float64(-4))
+    assert_equal(stats.column("population").float64().value(0), Float64(-8) / 3)
+    assert_equal(stats.column("insufficient").float64().value(0), Float64(0))
+    var filtered = frame.filter(col("x") > 1).select(measures)
+    assert_equal(filtered.column("sample").float64().value(0), Float64(-2))
+    var empty = frame.filter(col("y") < 0).select(measures)
+    assert_true(isnan(empty.column("r").float64().value(0)))
+    assert_equal(empty.column("sample").null_count(), 1)
+    var one = frame.select(measures, predicate=col("x") > 4)
+    assert_true(isnan(one.column("r").float64().value(0)))
+    assert_equal(one.column("sample").float64().value(0), Float64(0))
+    assert_equal(frame.memory_info().live_reserved, live)
+    with assert_raises():
+        _ = frame.select(corr(col("x"), col("y"), method="spearman"))
+    with assert_raises():
+        _ = frame.select(cov(col("x"), col("y"), ddof=-1))
+    var extreme = ResidentFrame(
+        DataFrame(
+            [
+                Series("x", Column[Int32]([Int32.min, Int32.max])),
+                Series("y", Column[Int32]([Int32.max, Int32.min])),
+            ]
+        )
+    )
+    var wide = extreme.select(measures)
+    assert_equal(wide.column("r").float64().value(0), Float64(-1))
+    assert_equal(
+        wide.column("sample").float64().value(0),
+        -Float64(4294967295) * Float64(4294967295) / 2,
+    )
+    var offset = ResidentFrame(
+        DataFrame(
+            [
+                Series(
+                    "x",
+                    Column[Int32]([Int32.max, Int32.max - 1, Int32.max - 2]),
+                ),
+                Series("y", Column[Int32]([9, 10, 11])),
+            ]
+        )
+    )
+    assert_equal(
+        offset.select(measures).column("sample").float64().value(0), Float64(-1)
+    )
+    var constant = ResidentFrame(
+        DataFrame(
+            [
+                Series("x", Column[Int32]([1, 1])),
+                Series("y", Column[Int32]([0, 2])),
+            ]
+        )
+    )
+    assert_true(isnan(constant.select(measures).column("r").float64().value(0)))
+    var small = ResidentFrame(
+        DataFrame([Series("x", Column[Int32]([1, 2]))]), memory_limit_bytes=8
+    )
+    with assert_raises():
+        _ = small.select(cov(col("x"), col("x")))
+    assert_equal(small.memory_info().live_reserved, 8)
+
+
+# requires: metal
+def test_metal_resident_pair_rejects_floating_inputs() raises:
+    from dataframe import corr, cov
+    from std.math import nan
+
+    # Resident Float32 is valid for summaries, including a column with a
+    # NaN. A paired query must reject it before dispatch or integer conversion.
+    var snapshot = ResidentFrame(
+        DataFrame(
+            [
+                Series("x", Column[Int32]([1, 2, 3])),
+                Series("y", Column[Float32]([1, nan[DType.float32](), 3])),
+            ]
+        )
+    )
+    var before = snapshot.transfers()
+    with assert_raises():
+        _ = snapshot.select(corr(col("x"), col("y")))
+    with assert_raises():
+        _ = snapshot.select(cov(col("y"), col("x")))
+    assert_equal(snapshot.transfers()[2], before[2])
+    assert_equal(snapshot.transfers()[1], before[1])
+
+    # Scaling either input into Float32 would lose the information needed
+    # for the CPU correlation and covariance on the original frame.
+    var original = DataFrame(
+        [
+            Series("x", Column[Float64]([-1e300, 0, 1e300])),
+            Series("y", Column[Float64]([1e-300, 0, -1e-300])),
+        ]
+    )
+    with assert_raises():
+        _ = ResidentFrame(original)
+    assert_equal(original.column("x").float64().value(2), Float64(1e300))
+    assert_equal(original.column("y").float64().value(2), Float64(-1e-300))

@@ -875,6 +875,37 @@ class ApplePerformanceCollector(unittest.TestCase):
         self.assertEqual([r["engine"] for r in plan[4:6]], ["metal", "cpu"])
         self.assertEqual(cases, [dict(query="q1"), dict(query="q2")])
 
+    def test_join_holdout_requires_full_samples_identity_and_completed_work(self):
+        identity = {"workers": 4}
+        end = dict(identity=identity, calibration_status="Metal calibration identity matches")
+        row = dict(used=1, device="metal", status="completed", completed=2,
+                   operator="join", reason="", waits=1, upload=8, download=16, peak=1024)
+
+        def parse(record=row, receipt=end, samples="100\n80\n70\n"):
+            return apple.parse_join_holdout(
+                samples + json.dumps(record) + "\n" + json.dumps(receipt), identity, 2
+            )
+
+        self.assertEqual(parse()["warm_ns"], [80, 70])
+        self.assertEqual(parse(dict(row, device="cpu", completed=0))["cold_ns"], 100)
+        for change in (dict(record=dict(row, completed=0)), dict(record=dict(row, used=0)),
+                       dict(record=dict(row, peak=-1)), dict(record=dict(row, waits=False)),
+                       dict(receipt=dict(end, identity={})), dict(samples="100\n80\n")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                parse(**change)
+
+    def test_join_holdouts_rotate_engines_and_keep_failures(self):
+        args = Mock(threads=4, rounds=1, reps=2, timeout=30, calibration=Path("profile"))
+        failure = dict(status="process_failed", stderr="wrong pair")
+        with patch.object(apple, "execute", return_value=failure) as execute:
+            runs = apple.join_holdouts(Path("worker"), args, {})
+        self.assertEqual(len(runs), 6)
+        self.assertEqual({(run["engine"], run["fanout"]) for run in runs},
+                         {(e, f) for e in apple.CALIBRATED_ENGINES for f in (1, 16)})
+        self.assertTrue(all(run["reason"] == "wrong pair" for run in runs))
+        self.assertEqual({call.args[0][1] for call in execute.call_args_list},
+                         {"accel", "cpu", "auto"})
+
     def test_calibrated_schedule_rotates_all_three_engines(self):
         plan = apple.schedule([dict(query="q1")], 3, apple.CALIBRATED_ENGINES)
         self.assertEqual([r["engine"] for r in plan],

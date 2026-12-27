@@ -332,6 +332,14 @@ def test_value_subqueries_that_read_the_row() raises:
 
 def test_errors_name_the_form() raises:
     _fails("SELECT grouping(g) FROM t", 8, "GROUPING needs a GROUP BY")
+    # A constant has a value at every row in SQL; an expression's reduction
+    # of a literal is of the one value, so these are refused, not answered.
+    _fails("SELECT sum(1) FROM t", 8, "SUM of a constant is not supported yet")
+    _fails(
+        "SELECT g, max(2 + 3) FROM t GROUP BY g",
+        11,
+        "MAX of a constant is not supported yet",
+    )
     _fails(
         "SELECT g, grouping(i) FROM t GROUP BY ROLLUP (g)",
         20,

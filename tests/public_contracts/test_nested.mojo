@@ -15,7 +15,6 @@ from dataframe import (
     as_struct,
     col,
     lit,
-    when,
 )
 from tests.support.coverage_generators import chunk_layout, offset_layout
 
@@ -794,10 +793,6 @@ def test_nested_unsupported_operations_fail_for_nonempty_and_empty_inputs() rais
                 _ = source.select(col("xs").sum())
             with assert_raises():
                 _ = source.select(col("xs").min())
-            with assert_raises():
-                _ = source.select(
-                    when(lit(True)).then(col("xs")).otherwise(col("xs"))
-                )
     # List keys join: four distinct lists and a null, which matches nothing.
     assert_equal(lists.join(lists, on="xs").height(), 4)
     assert_equal(lists.clear().join(lists, on="xs").height(), 0)

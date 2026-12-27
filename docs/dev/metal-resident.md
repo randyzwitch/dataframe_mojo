@@ -7,6 +7,14 @@ uses those buffers and returns a host result. Changes to the original data
 require a new snapshot. Keep the original row order if you use returned row
 positions to gather other columns.
 
+Copying is the default. Use `ResidentFrame(frame, map_input=True)` to map
+eligible owned, contiguous
+Int32, Int64 and Float32 buffers on Apple silicon. Mapping retains the backing
+allocation, including through filtered views of a slice. It charges whole
+pages against the memory limit. Chunked, foreign-backed or repeated buffers
+use the upload path, as do mappings that cannot fit the budget. A copy can
+still fail if the budget is too small.
+
 These experimental types belong to the Apple Metal provider. They are
 explicit, synchronous and intended for one caller at a time. The ordinary
 `LazyFrame.collect(engine="auto")` API still chooses placement independently.
@@ -93,6 +101,34 @@ during its scan. Top-K builds a temporary device mask and downloads only
 the bounded row positions. Positions still refer to the original frame.
 The view reruns its predicates on each call. It never materializes the
 filtered table. Unsupported combinations raise at the terminal call.
+
+## Correlation and covariance
+
+For two resident Int32 columns, request Pearson correlation and covariance
+together to share one scan. Only rows passing the filters with two valid
+values contribute. Each expression must use the same ordered pair.
+
+```mojo
+from dataframe import col, corr, cov
+from dataframe_metal.resident import ResidentFrame
+
+
+def association(data: ResidentFrame) raises:
+    var x = col("visits")
+    var y = col("orders")
+    print(data.filter(x > 0).select([
+        corr(x, y).alias("pearson"),
+        cov(x, y, ddof=0).alias("population_covariance"),
+    ]))
+```
+
+Centering uses exact integer arithmetic before Float64 finishing.
+Correlation is NaN for fewer than two pairs or a constant column.
+Covariance is null with no pairs, zero for a nonempty sample no larger
+than `ddof`, and otherwise uses the divisor `count - ddof`. The default
+`ddof` is one. Use the original frame with the CPU engine for other
+numeric types, Spearman correlation or mixed bundles. Automatic placement
+does not use this path.
 
 ## Search a fixed-width array column
 

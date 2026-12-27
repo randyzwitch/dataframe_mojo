@@ -559,3 +559,48 @@ def test_automatic_placement_leaves_horizontal_reductions_to_the_cpu() raises:
     var out = query.collect(engine="auto")
     assert_equal(out.item(0, "m").float64(), 4)
     assert_equal(out.item(1, "m").float64(), 1)
+
+
+def test_one_expression_of_many_reductions() raises:
+    # One expression holding a reduction of each of many columns, and as
+    # many separate reductions (#1928): every reduction reads its own
+    # node of the expression and its own column.
+    var width = 64
+    var columns = List[Series]()
+    columns.append(Series("g", Column[Int64]([0, 1, 0, 1])))
+    var total = 0
+    var by_group: List[Int] = [0, 0]
+    for c in range(width):
+        var values = List[Int64]()
+        for row in range(4):
+            values.append(Int64(c * (row + 1)))
+            total += c * (row + 1)
+            by_group[row % 2] += c * (row + 1)
+        columns.append(Series("c" + String(c), Column[Int64](values^)))
+    var frame = DataFrame(columns^)
+    var sums = List[Expr]()
+    var named = List[Expr]()
+    for c in range(width):
+        var name = "c" + String(c)
+        sums.append(col(name).cast(DataType.FLOAT64).sum())
+        named.append(col(name).sum().alias("s" + String(c)))
+    var whole = sum_horizontal(sums).alias("t")
+    assert_equal(frame.select(whole).item().float64(), Float64(total))
+    assert_equal(
+        frame.lazy().select(whole).collect().item().float64(), Float64(total)
+    )
+    var eager = frame.select_exprs(named)
+    var lazy = frame.lazy().select_exprs(named).collect()
+    assert_equal(eager.width(), width)
+    assert_equal(lazy.width(), width)
+    for c in range(width):
+        var name = "s" + String(c)
+        assert_equal(eager.item(0, name).int64(), Int64(c * 10))
+        assert_equal(lazy.item(0, name).int64(), Int64(c * 10))
+    var grouped = frame.group_by("g", maintain_order=True).agg(whole)
+    var planned = (
+        frame.lazy().group_by("g", maintain_order=True).agg(whole).collect()
+    )
+    for g in range(2):
+        assert_equal(grouped.item(g, "t").float64(), Float64(by_group[g]))
+        assert_equal(planned.item(g, "t").float64(), Float64(by_group[g]))

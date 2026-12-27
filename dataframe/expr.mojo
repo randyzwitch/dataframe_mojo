@@ -1045,6 +1045,50 @@ def group_sequence_rows(expr: Expr) -> Bool:
     return len(rows) > 0 and rows[len(rows) - 1]
 
 
+def reads_no_rows(expr: Expr) -> List[Bool]:
+    """By node, whether its value is one value that no row of the input
+    gives: a literal, or a step whose every input is such a value.
+
+    A column has a value per row; the row count, a window, an `over()` and
+    a sequence step are made from the rows; a reduction of rows is one
+    value, but one that the rows (or a group's rows) decide. What is left
+    reads nothing: a literal, arithmetic over literals, and a reduction of
+    such a value, which is the reduction of a column holding that one
+    value and so again a value that no row gives."""
+    var free = List[Bool](capacity=len(expr._nodes))
+    for node in expr._nodes:
+        var op = node.op
+        var value = not (
+            op == COL
+            or op == ROW_LEN
+            or op == OVER
+            or op == EXPR_GET
+            or op == EXPR_MAX_BY
+            or op == EXPR_MIN_BY
+            or is_expanding(op)
+            or is_sequence(op)
+            or is_window(op)
+        )
+        if is_reduction(op) and node.left < 0:
+            value = False
+        for child in node_children(node):
+            value = value and child < len(free) and free[child]
+        free.append(value)
+    return free^
+
+
+def reduces_no_rows(expr: Expr) -> Bool:
+    """Whether some reduction in `expr` reduces a value that no row gives
+    (`reads_no_rows`), such as `lit(1).sum()`. Such a reduction is of one
+    value however many rows the input has, so a route that feeds a
+    reduction its input once per row must not take it."""
+    var free = reads_no_rows(expr)
+    for i in range(len(expr._nodes)):
+        if is_reduction(expr._nodes[i].op) and free[i]:
+            return True
+    return False
+
+
 def is_window(op: Int) -> Bool:
     return (
         (op >= CUM_SUM and op <= CUM_PROD and op != OVER)
