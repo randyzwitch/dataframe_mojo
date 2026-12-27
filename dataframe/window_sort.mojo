@@ -22,6 +22,7 @@ from dataframe.kernels.group_rows import (
     group_rows_of,
     wide_row_indices,
 )
+from dataframe.kernels.nested_keys import encode_nested_keys
 from dataframe.kernels.partition import Partitioner, _same_value
 from dataframe.aggregation.reducer import float_key
 from dataframe.parallel import (
@@ -913,7 +914,12 @@ def bin_partition_groups(
     var generic = not _integer_key(keys)
     var flat = List[Series](capacity=len(keys))
     for key in keys:
-        flat.append(key.rechunk() if key.is_chunked() else key.copy())
+        if key.dtype().is_nested():
+            # Compared by its value's bytes, the form the given hashes
+            # were made from.
+            flat.append(encode_nested_keys(key))
+        else:
+            flat.append(key.rechunk() if key.is_chunked() else key.copy())
     # One range holding one partition: [rows, null-key bucket, end).
     var starts = List[Int](length=3, fill=height)
     starts[0] = 0

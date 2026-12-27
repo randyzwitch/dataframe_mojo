@@ -54,6 +54,7 @@ from .expr import (
     UNTYPED,
 )
 from .binding import bind, BoundExpr, ROWS, AGGREGATE
+from .column_names import ColumnNames
 from .promotion import common_type, promoted_operands
 from dataframe.enum_order import order_enums
 from dataframe.execution import WindowLayouts, evaluate
@@ -111,6 +112,10 @@ from dataframe.kernels.hashing import (
 from .groups import GroupIndices
 from dataframe.kernels.top_k import top_k_mask
 from dataframe.kernels.dummies import indicator_columns
+from dataframe.kernels.rank_correlation import (
+    MAX_RANKED_ROWS,
+    spearman_matrix,
+)
 from dataframe.kernels.transpose import (
     fixed_width as _fixed_width,
     transpose_columns,
@@ -781,9 +786,12 @@ struct DataFrame(Copyable, Sized, Writable):
         Each pair uses the rows where neither column is null (pairwise
         complete, as pandas does). A NaN in those rows gives NaN, and so do
         a constant column and fewer than two rows. `method` is "pearson" or
-        "spearman" (Pearson on average ranks). Every pair is an aggregate
-        of one `select`, so the whole matrix comes from one plan over the
-        data."""
+        "spearman" (Pearson on average ranks; ties share the average of
+        the ranks they span). Pearson pairs are aggregates of one `select`,
+        so the whole matrix comes from one plan over the data. Spearman
+        ranks each column once for all the columns that are null in the
+        same rows, and once more for each different set of rows it is
+        paired on."""
         if method != "pearson" and method != "spearman":
             raise Error(
                 "corr: method must be 'pearson' or 'spearman', got '"
@@ -805,16 +813,21 @@ struct DataFrame(Copyable, Sized, Writable):
             raise Error("corr: label collides with column: " + label.value())
         # Correlation is symmetric: compute the upper triangle once, the
         # diagonal included (a constant column's is NaN, not 1).
-        var pairs = List[Expr]()
-        for i in range(n):
-            for j in range(i, n):
-                pairs.append(
-                    _pair_corr(col(names[i]), col(names[j]), method).alias(
-                        String(i) + "," + String(j)
-                    )
-                )
         var values = List[Float64]()
-        if n > 0:
+        if method == "spearman" and self._height <= MAX_RANKED_ROWS:
+            # A column's ranks do not depend on the column it is paired
+            # with, only on the rows the pair shares, so they are computed
+            # per column and set of rows instead of per pair.
+            values = spearman_matrix(self._columns)
+        elif n > 0:
+            var pairs = List[Expr]()
+            for i in range(n):
+                for j in range(i, n):
+                    pairs.append(
+                        _pair_corr(col(names[i]), col(names[j]), method).alias(
+                            String(i) + "," + String(j)
+                        )
+                    )
             var row = self.select_exprs(pairs)
             for column in row._columns:
                 var value = column.get(0)
@@ -1156,8 +1169,19 @@ struct DataFrame(Copyable, Sized, Writable):
 
     def select(self, names: List[String]) raises -> Self:
         var columns = List[Series](capacity=len(names))
+        if len(names) == 1:
+            # One name: one scan of the columns finds it.
+            columns.append(self.column(names[0]))
+            return Self(columns^, height=self._height)
+        # Several names: found through one `ColumnNames`, so many names of
+        # a wide frame cost its width plus the names asked for, not their
+        # product.
+        var positions = ColumnNames()
         for name in names:
-            columns.append(self.column(name))
+            var at = positions.find(self._columns, name)
+            if at < 0:
+                raise Error("Unknown column: " + name)
+            columns.append(self._columns[at].copy())
         return Self(columns^, height=self._height)
 
     def sample(
@@ -2926,17 +2950,23 @@ struct DataFrame(Copyable, Sized, Writable):
         )
         var columns = self._columns.copy()
         var done = Dict[String, Bool]()
+        # Each made column is looked up in the result and in this frame
+        # by name: the positions of both lists' names, found once. A made
+        # column replaces this frame's of its name or is appended, and
+        # each name is handled once, so this frame's positions hold for
+        # `columns` throughout.
+        var made_at = ColumnNames()
+        var own_at = ColumnNames()
         for expression in bound:
             var name = expression.expr._name
             if name in done:
                 continue
             done[name] = True
-            var result = made.column(name)
-            var replacement = -1
-            for i in range(len(columns)):
-                if columns[i].name() == name:
-                    replacement = i
-                    break
+            var at = made_at.find(made._columns, name)
+            if at < 0:
+                raise Error("Unknown column: " + name)
+            var result = made._columns[at].copy()
+            var replacement = own_at.find(self._columns, name)
             if replacement < 0:
                 columns.append(result^)
             else:
@@ -2959,6 +2989,11 @@ struct DataFrame(Copyable, Sized, Writable):
         var columns = self._columns.copy()
         # Window partitions laid out once per key set for all expressions.
         var layouts = WindowLayouts()
+        # Where this frame's names are, for the column each result
+        # replaces. Output names are distinct (`_bind_all`), so a result
+        # never replaces one appended before it, and this frame's
+        # positions hold for `columns` throughout.
+        var own_at = ColumnNames()
         for expression in bound:
             var result = evaluate(
                 expression,
@@ -2969,11 +3004,7 @@ struct DataFrame(Copyable, Sized, Writable):
             )
             if expression.shape() != ROWS:
                 result = result._broadcast(self._height)
-            var replacement = -1
-            for i in range(len(columns)):
-                if columns[i].name() == result.name():
-                    replacement = i
-                    break
+            var replacement = own_at.find(self._columns, result.name())
             if replacement < 0:
                 columns.append(result^)
             else:
@@ -4194,8 +4225,12 @@ struct DataFrame(Copyable, Sized, Writable):
             core_rows = wide.height() - 1 if margins else wide.height()
             var kept = List[String]()
             var filled = List[String]()
+            # The labels as a set: each column's name is tested once.
+            var is_label = Dict[String, Bool]()
+            for name in labels:
+                is_label[name] = True
             for name in wide.columns():
-                if name in labels:
+                if name in is_label:
                     var cells = wide.column(name).slice(0, core_rows)
                     if cells.null_count() == core_rows:
                         continue
@@ -5969,6 +6004,11 @@ struct TimeGroupBy(Copyable):
     ) raises -> DataFrame:
         """One row per window: the `group_by` keys, the index column (the
         window's label) and the aggregations.
+
+        An expression that reduces a window's rows gives its one value. One
+        that still has a value per row (`col("x")`, `col("x").cum_sum()`,
+        `col("x") - col("x").mean()`) gives the list of them, in the
+        window's time order; an empty rolling window gives an empty list.
 
         Runs as the lazy plan's time window does: a plan of one
         `group_by_dynamic` or `rolling` node over the columns it reads,
