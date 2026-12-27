@@ -5,15 +5,16 @@ from max.gpu.sync import barrier
 from std.memory import Pointer, unsafe_stack_allocation
 
 comptime SORT_TILE = 128
-comptime Codes = Pointer[UInt64, UntrackedOrigin[mut=False]]
 comptime ReadTickets = Pointer[UInt32, UntrackedOrigin[mut=False]]
 comptime WriteTickets = Pointer[UInt32, MutUntrackedOrigin]
 
 
 @always_inline
-def compare_codes(
-    left: Codes,
-    right: Codes,
+def compare_codes[
+    C: DType
+](
+    left: Pointer[Scalar[C], UntrackedOrigin[mut=False]],
+    right: Pointer[Scalar[C], UntrackedOrigin[mut=False]],
     left_rows: Int,
     right_rows: Int,
     planes: Int,
@@ -30,15 +31,27 @@ def compare_codes(
 
 
 @always_inline
-def _before(codes: Codes, rows: Int, planes: Int, a: UInt32, b: UInt32) -> Bool:
+def _before[
+    C: DType
+](
+    codes: Pointer[Scalar[C], UntrackedOrigin[mut=False]],
+    rows: Int,
+    planes: Int,
+    a: UInt32,
+    b: UInt32,
+) -> Bool:
     if a == UInt32.max or b == UInt32.max:
         return a < b
-    var order = compare_codes(codes, codes, rows, rows, planes, Int(a), Int(b))
+    var order = compare_codes[C](
+        codes, codes, rows, rows, planes, Int(a), Int(b)
+    )
     return a < b if order == 0 else order < 0
 
 
-def sort_ticket_tiles(
-    codes: Codes,
+def sort_ticket_tiles[
+    C: DType
+](
+    codes: Pointer[Scalar[C], UntrackedOrigin[mut=False]],
     rows: UInt32,
     planes: UInt32,
     keep: UInt32,
@@ -61,9 +74,9 @@ def sort_ticket_tiles(
                 var a = tile[unsafe_offset=lane]
                 var b = tile[unsafe_offset=peer]
                 var ascending = (lane & (1 << level)) == 0
-                if _before(
+                if _before[C](
                     codes, Int(rows), Int(planes), b, a
-                ) if ascending else _before(
+                ) if ascending else _before[C](
                     codes, Int(rows), Int(planes), a, b
                 ):
                     tile[unsafe_offset=lane] = b
@@ -76,9 +89,9 @@ def sort_ticket_tiles(
 
 
 def merge_ticket_runs[
-    tickets_per_thread: Int
+    tickets_per_thread: Int, C: DType
 ](
-    codes: Codes,
+    codes: Pointer[Scalar[C], UntrackedOrigin[mut=False]],
     source: ReadTickets,
     rows: UInt32,
     planes: UInt32,
@@ -110,7 +123,7 @@ def merge_ticket_runs[
     while lo < hi:
         var l = (lo + hi) // 2
         var r = rank - l
-        if _before(
+        if _before[C](
             codes,
             n,
             Int(planes),
@@ -126,7 +139,7 @@ def merge_ticket_runs[
     for i in range(pair_start + rank, end):
         if l < left_len and (
             r == right_len
-            or _before(
+            or _before[C](
                 codes,
                 n,
                 Int(planes),

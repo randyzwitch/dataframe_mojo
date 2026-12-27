@@ -1,6 +1,13 @@
 """Unweighted fixed-row windows on native integer columns."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import COL, ROLLING_SUM, ROLLING_MEAN, rolling_options
+from dataframe.expr import (
+    COL,
+    CUM_COUNT,
+    CUM_SUM,
+    ROLLING_SUM,
+    ROLLING_MEAN,
+    rolling_options,
+)
 from dataframe.lazy import SCAN_FRAME, SELECT, WITH_COLUMNS
 from .accelerator.gpu.typed_storage import coalesced_native_chunks
 
@@ -25,6 +32,9 @@ struct RowWindow(Copyable, Movable):
     var needed: Int
     var center: Bool
     var mean: Bool
+    var cumulative: Bool
+    var reverse: Bool
+    var count: Bool
 
 
 @fieldwise_init
@@ -86,27 +96,42 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
         if len(expr._nodes) == 1:
             outputs.append(
                 RowWindow(
-                    leaf.text.copy(), expr._name.copy(), -1, 0, 0, False, False
+                    leaf.text.copy(),
+                    expr._name.copy(),
+                    -1,
+                    0,
+                    0,
+                    False,
+                    False,
+                    False,
+                    False,
+                    False,
                 )
             )
             continue
         ref node = expr._nodes[1]
         var dtype = frame.column(leaf.text).dtype()
-        if (
-            node.left != 0
-            or node.op not in [ROLLING_SUM, ROLLING_MEAN]
-            or not dtype.is_integer()
-            or dtype.bit_width() > 64
-            or node.integer < 1
-            or node.integer > Int64(Int32.max)
-            or node.floating < -1
-            or node.floating > Float64(Int32.max)
-            or Float64(Int(node.floating)) != node.floating
-        ):
+        var cumulative = node.op in [CUM_SUM, CUM_COUNT]
+        if node.left != 0 or not dtype.is_integer() or dtype.bit_width() > 64:
             return None
-        var opts = rolling_options(node)
-        if opts.weights:
-            return None
+        var center = False
+        if cumulative:
+            if node.min_count not in [0, 1]:
+                return None
+        else:
+            if (
+                node.op not in [ROLLING_SUM, ROLLING_MEAN]
+                or node.integer < 1
+                or node.integer > Int64(Int32.max)
+                or node.floating < -1
+                or node.floating > Float64(Int32.max)
+                or Float64(Int(node.floating)) != node.floating
+            ):
+                return None
+            var opts = rolling_options(node)
+            if opts.weights:
+                return None
+            center = opts.center
         if leaf.text not in fields:
             var source = frame.column(leaf.text)
             comptime for k in range(len(ROW_INTEGER_TYPES)):
@@ -123,8 +148,11 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                 fields.index(leaf.text),
                 size,
                 size if node.floating < 0 else Int(node.floating),
-                opts.center,
+                center,
                 node.op == ROLLING_MEAN,
+                cumulative,
+                cumulative and node.min_count == 1,
+                node.op == CUM_COUNT,
             )
         )
     if not fields:
@@ -140,6 +168,13 @@ def row_rolling_key(plan: RowRolling) -> String:
     for o in plan.outputs:
         if o.field < 0:
             key += ":pass"
+        elif o.cumulative:
+            key += (
+                ":f"
+                + String(o.field)
+                + (":count" if o.count else ":sum")
+                + (":reverse" if o.reverse else ":forward")
+            )
         else:
             key += (
                 ":f"

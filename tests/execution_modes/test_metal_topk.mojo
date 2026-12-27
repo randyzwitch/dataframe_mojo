@@ -384,3 +384,52 @@ def test_metal_filtered_topk_reads_back_only_final_tickets() raises:
                 assert_equal(observation[].download_bytes.load(), Int64(4 * k))
                 assert_true(observation[].peak_reserved_bytes.load() > 0)
                 assert_true(observation[].completed_launches.load() > 0)
+
+
+# requires: metal
+def test_metal_filtered_topk_budget_replays_after_partial_ranking() raises:
+    from std.memory import ArcPointer
+    from dataframe import col
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_REASON
+    from dataframe_metal.provider import run_pipeline
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    # The final chunk contributes the first valid minimum after the filter.
+    # Equal keys in other chunks must retain their original row order.
+    var frame = _fixture[DType.int64](1027)
+    var ranked = (
+        frame.lazy()
+        .filter(col("rowid") >= 974)
+        .sort(["k"], nulls_last=True, maintain_order=True)
+    )
+    var expected = ranked.head(32).collect(engine="cpu")
+    # Offer the bounded sort region used by automatic placement directly to
+    # its provider so the test does not depend on a machine cost profile.
+    ranked._plan._nodes[2].set_sort_limit(32)
+    var peak = 0
+    for trial in range(3):
+        var observed = ArcPointer(DeviceObservation())
+        observed[].begin()
+        ranked._plan._device_observation = observed
+        # The filter mask is live while each independently owned sort chunk
+        # is bound. Reject the last binding after earlier runs were queued.
+        ranked._plan._device_memory_limit = peak - 1 if trial == 1 else -1
+        var actual = run_pipeline(ranked, 0)
+        assert_true(actual.equals(expected))
+        var launches = observed[].launches.load()
+        assert_true(launches > 1)
+        assert_equal(observed[].completed_launches.load(), launches)
+        if trial == 1:
+            assert_equal(observed[].status, "cpu_fallback")
+            assert_equal(observed[].reason, DEVICE_MEMORY_BUDGET_REASON)
+            assert_equal(observed[].result_device, "cpu")
+            assert_equal(observed[].download_bytes.load(), Int64(0))
+        else:
+            assert_equal(observed[].status, "completed")
+            assert_equal(observed[].result_device, "metal")
+            assert_equal(observed[].download_bytes.load(), Int64(4 * 32))
+            assert_equal(observed[].waits.load(), Int64(1))
+            peak = Int(observed[].peak_reserved_bytes.load())
+            assert_true(peak > 1)

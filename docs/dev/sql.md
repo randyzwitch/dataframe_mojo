@@ -34,6 +34,9 @@ def main() raises:
 | `sql(query, frames)` with a `Dict[String, DataFrame]` | the same; each frame is read lazily |
 | `sql(query)` | files and literals only |
 
+Each form also takes `params`, the values of the query's
+[parameters](#parameters).
+
 - The result is a `LazyFrame`. Nothing is read or computed until `collect()`;
   `explain()` shows the plan.
 - Only queries run: `SELECT`, `WITH`, `VALUES` and set operations. There are
@@ -47,6 +50,35 @@ def main() raises:
 - A form the library does not run yet raises an error that names the form
   and ends in `not supported yet`. It never returns a different answer
   instead. [The list](#forms-that-are-not-supported-yet) is below.
+
+## Parameters
+
+A value that comes from outside the program is passed beside the query, not
+pasted into its text, so it cannot be read as SQL whatever it contains.
+
+```mojo
+var east = sql(
+    "SELECT region, sum(amount) FROM sales WHERE order_date >= ? AND region = ?",
+    frames,
+    [AnyValue.temporal(DataType.DATE, 19723), AnyValue(String("east"))],
+)
+```
+
+- `?` takes the values in order. `$1`, `$2` name a value by its position, and
+  the same one may be used several times. A query uses one style or the
+  other.
+- The values are `AnyValue`s: integers, floats, decimals, text, booleans,
+  dates, timestamps and nulls. A timestamp is held in microseconds, as a
+  SQL `TIMESTAMP` is.
+- A parameter stands where a literal can, `LIMIT` and `OFFSET` included, and
+  the query is planned as if the value were written there. A whole number
+  takes the type of the column it meets, text compared with a date is read
+  as a date, and a filter on a parameter reaches the scan like any other.
+- Every parameter needs a value and every value a parameter. A missing or
+  unused value, or a value of the wrong type for its place, is an error at
+  the parameter's line and column.
+- A parameter cannot be a `GROUP BY` or `ORDER BY` key, where a whole number
+  is a column position, nor a table, column or type name.
 
 ## What runs
 
@@ -101,13 +133,17 @@ joins. Two tables are paired row by row only when no equality connects them.
   `first`, `last`, `any_value`, `arg_max`, `arg_min`, `max_by`, `min_by`,
   `bool_and`, `bool_or`, `approx_count_distinct`.
 - `count(DISTINCT x)`, and `FILTER (WHERE ...)` after any aggregate.
+- An aggregate of a constant, which has a value at every row: `sum(1)`
+  counts the rows of each group, and `max(2 + 3)` is 5 for a group with rows
+  and null for an input without any.
 
 ### Window functions
 
 - Ranking: `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`,
   `ntile(n)`.
 - Offsets and values: `lag`, `lead` (with offset and default), `first_value`,
-  `last_value`, `nth_value`.
+  `last_value`, `nth_value`. `lag`, `lead`, `first_value` and `last_value`
+  take `IGNORE NULLS`, written after the arguments: `lag(x, 2 IGNORE NULLS)`.
 - Every aggregate above over a whole partition; `count`, `sum`, `avg`, `min`,
   `max`, `bool_and`, `bool_or`, `first` and `last` also over a frame.
 - Frames: `ROWS` between any of `UNBOUNDED PRECEDING`, `n PRECEDING`,
@@ -116,6 +152,10 @@ joins. Two tables are paired row by row only when no equality connects them.
   default applies: with `ORDER BY`, from the partition's first row through
   the current row and the rows that tie with it; without, the whole
   partition.
+- A frame whose offsets leave no rows between them, as in
+  `ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING`, is empty for every row: a count
+  over it is 0 and every other function null. A frame written to run
+  backward (`1 FOLLOWING AND 1 PRECEDING`) is an error.
 - Named windows (`WINDOW w AS (...)`, `OVER w`, `OVER (w ORDER BY x)`) and
   `QUALIFY`.
 - Windows over a grouped query, computed after `GROUP BY` and `HAVING`:
@@ -207,9 +247,8 @@ and `--tpcds SCALE`). Values agree; these are the known differences:
   and with `LIMIT` either engine may keep any of the tied rows.
 - **Float aggregates.** Sums and averages of floats are computed in
   parallel, so the last digits can differ from run to run and from DuckDB.
-- **Empty frames.** A frame that ends before it starts
-  (`ROWS BETWEEN 1 FOLLOWING AND 1 PRECEDING`) is an empty frame in DuckDB
-  and an error here.
+- **Parameters.** DuckDB lets one query mix `?` and `$1`, and also takes
+  `$name`; here a query uses `?` or numbers.
 - **Reader options.** `read_csv('file.csv', delim = '|')` and the other
   reader options are not read from SQL; pass a scanned frame instead.
 - **Statements.** Anything that is not a query (`CREATE`, `INSERT`, `SET`,
@@ -229,8 +268,7 @@ Each of these raises an error naming the form, with its line and column.
 - Schema-qualified table names (`main.sales`).
 - Options in `read_csv` and the other readers.
 - Set operations `BY NAME`, and `ORDER BY ALL`.
-- Query parameters (`?`, `$1`); see
-  [#1900](https://github.com/randyzwitch/dataframe_mojo/issues/1900).
+- Named parameters (`$name`), and a parameter as an `INTERVAL`'s count.
 
 ### Expressions
 
@@ -239,6 +277,8 @@ Each of these raises an error naming the form, with its line and column.
 - `sum(DISTINCT x)` and `DISTINCT` in any aggregate other than `count`,
   `min` and `max`.
 - `ORDER BY` inside an aggregate call, as in `string_agg(x ORDER BY y)`.
+- An aggregate of a constant, such as `sum(1)` or `max(2 + 3)`; `count(1)`
+  counts rows.
 - `round(x, n)` with a negative `n`; a negative length in `left`, `right`
   or `substring`.
 - `SIMILAR TO ... ESCAPE`; options other than `g` and `i` in
@@ -257,14 +297,17 @@ operators.
 Tracked in [#1896](https://github.com/randyzwitch/dataframe_mojo/issues/1896).
 
 - `RANGE` frames with an offset, and `GROUPS` frames.
-- `min`, `max`, `bool_and` and `bool_or` over a `ROWS` frame bounded on both
-  sides.
 - `median`, `quantile`, `stddev`, `variance`, `product`, `any_value`,
   `arg_max`, `arg_min`, `approx_count_distinct` and `count(DISTINCT x)` over
   a frame that is part of the partition.
-- `nth_value` over a frame that starts after the partition's first row.
-- A frame that ends before it starts, frame offsets that are not whole-number
-  literals, `EXCLUDE`, and `IGNORE NULLS`.
+- `nth_value` over a `RANGE` frame that starts at the current row, and
+  `nth_value` with `IGNORE NULLS`.
+- An aggregate of a constant, such as `sum(1)`, over a frame that is part of
+  the partition
+  ([#2274](https://github.com/randyzwitch/dataframe_mojo/issues/2274));
+  `count(1)` counts the frame's rows.
+- Frame offsets that are not whole-number literals, and `EXCLUDE` other than
+  `EXCLUDE NO OTHERS`.
 
 A window function in `WHERE`, `GROUP BY` or `HAVING`, or inside an aggregate
 or another window, is an error in SQL itself; filter by a window with
