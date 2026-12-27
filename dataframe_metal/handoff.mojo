@@ -81,6 +81,7 @@ from .row_rolling_plan import (
     row_rolling_layout_keys,
 )
 from .row_rolling_reduce import execute_row_rolling
+from .public_pairs import plan_pair_select, execute_pair_select
 from .logical_plan import plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .integer_bits import plan_bit_counts, execute_bit_counts
@@ -171,6 +172,7 @@ def supports(
             or Bool(plan_general_sort(region))
             or Bool(plan_quantile(region))
             or Bool(plan_semijoin(region))
+            or Bool(plan_pair_select(region))
             or Bool(plan_equijoin(region))
             or (allow_join_group and Bool(plan_equijoin_group(region)))
             or (allow_join_filter_sum and Bool(plan_join_filter_sum(region)))
@@ -271,6 +273,8 @@ def region_key(region: LazyFrame) raises -> String:
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_key(semijoin.value())
+    if plan_pair_select(region):
+        return String("paired_int32:v1")
     var equijoin = plan_equijoin(region)
     if equijoin:
         return equijoin_key(region, equijoin.value())
@@ -482,6 +486,8 @@ def _derive_layout_keys(
     var semijoin = plan_semijoin(region)
     if semijoin:
         return semijoin_layout_keys(region, semijoin.value())
+    if plan_pair_select(region):
+        return (String(), String())
     var equijoin = plan_equijoin(region)
     if equijoin:
         return equijoin_layout_keys(
@@ -962,6 +968,9 @@ def _impl_execute_timed(
             return execute_projection(region, projection.value(), zero_copy)
         if plan_equijoin(region):
             return execute_equijoin(region, zero_copy)
+        var paired = plan_pair_select(region)
+        if paired:
+            return execute_pair_select(region, paired.value(), zero_copy)
         var joined_sum = plan_join_filter_sum(region)
         if joined_sum:
             var plan = joined_sum.take()
