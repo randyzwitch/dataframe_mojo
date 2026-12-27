@@ -66,10 +66,8 @@ VALIDATION_ERROR = "join keys did not fulfill"
 ATOL = 1e-8
 
 # Our errors that are documented choices rather than bugs: integer
-# arithmetic raises on overflow where Polars wraps. And one limit still to be
-# lifted: update() fills a column's nulls, which list and struct columns do not
-# support yet (#1780).
-ALLOWED_ERRORS = ["overflow", "fill_null does not support list or struct"]
+# arithmetic raises on overflow where Polars wraps.
+ALLOWED_ERRORS = ["overflow"]
 
 # ---------------------------------------------------------------------------
 # Types. A dtype is a short spec string shared by the generator, the driver
@@ -2594,9 +2592,7 @@ class PlanGen:
             on = []
         else:
             on = r.sample(keys, k=min(len(keys), r.choice([1, 1, 2])))
-        # Nested columns cannot be written yet: coalesce and when/then
-        # reject them (#1780).
-        rest = [n for n in schema if n not in on and schema[n] not in NESTED_TYPES]
+        rest = [n for n in schema if n not in on]
         if not rest:
             return None
         written = r.sample(rest, k=r.randint(1, len(rest)))

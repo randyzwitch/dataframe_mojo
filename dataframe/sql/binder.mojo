@@ -98,15 +98,20 @@ from dataframe.sql.joins import conditional_join
 from dataframe.sql.parser import parse_query
 from dataframe.sql.tokens import sql_error
 from dataframe.sql.windows import (
+    ROW_EDGE,
     WindowColumns,
     WindowFrame,
     WindowSteps,
     is_ranking,
+    no_rows,
+    no_rows_count,
     window_count,
     window_extreme,
     window_first,
+    window_first_valid,
     window_frame,
     window_last,
+    window_last_valid,
     window_mean,
     window_nth,
     window_ranking,
@@ -127,6 +132,9 @@ comptime _DECIMAL = 4
 comptime _MIDNIGHT = 5
 """A constant timestamp that is the start of a day, as DATE '2024-01-31' +
 INTERVAL 1 MONTH is. Compared with dates it is that day."""
+
+comptime _NULL_IF_EITHER = " + - * / // % = != < <= > >= "
+"""The operators whose result is null whenever either operand is."""
 
 comptime _USING = "USING"
 """The clause of a condition whose columns are positions, not names."""
@@ -1001,15 +1009,32 @@ struct _Binder(Movable):
     # Joins ----------------------------------------------------------------
 
     def from_tables(
-        mut self, index: Int, mut where_: List[Int]
+        mut self,
+        index: Int,
+        mut where_: List[Int],
+        required: List[Int] = List[Int](),
     ) raises -> _From:
         """The tables of a FROM clause or of one side of a join. The parts of
-        `where_` an outer join applies to the side it keeps leave the list."""
+        `where_` an outer join applies to the side it keeps leave the list.
+        `required` holds the ON parts of the inner joins around this one:
+        like WHERE, they must be true of every row that leaves those joins.
+        """
         var table = self.tree.tables[index].copy()
         if table.kind != TABLE_JOIN:
             return self.one_table(index)
-        var left = self.from_tables(table.left, where_)
-        var right = self.from_tables(table.right, where_)
+        var below = required.copy()
+        if table.join == "inner" and table.on >= 0:
+            self.split(table.on, "and", below)
+        var left = self.from_tables(table.left, where_, below)
+        var right: _From
+        if table.join == "semi" or table.join == "anti":
+            # These joins show only their left side. A name in WHERE or in
+            # an ON above never means a column of the right side, even one
+            # spelled the same, so no condition from outside reaches it.
+            var none = List[Int]()
+            right = self.from_tables(table.right, none)
+        else:
+            right = self.from_tables(table.right, where_, below)
         for name in right.scope.tables:
             if name != "" and name in left.scope.tables:
                 raise self.error(
@@ -1017,6 +1042,20 @@ struct _Binder(Movable):
                     "two tables are named '" + name + "'; give one an alias",
                 )
         var columns = len(left.scope.names)
+        # A RIGHT join with USING shows that column in the type both sides
+        # share, and an inner join in the left side's, so it stays as it is.
+        if table.join == "left" and self.drops_unmatched_rows(
+            where_, required, right.scope, left.scope
+        ):
+            table.join = "inner"
+        elif (
+            table.join == "right"
+            and len(table.using) == 0
+            and self.drops_unmatched_rows(
+                where_, required, left.scope, right.scope
+            )
+        ):
+            table.join = "inner"
         if table.join == "inner" or table.join == "cross":
             for condition in right.conditions:
                 if condition.clause == _USING:
@@ -1032,6 +1071,97 @@ struct _Binder(Movable):
         elif table.join != "full":
             self.filter_kept_side(left, where_)
         return self.outer_join(table, left^, right^)
+
+    def drops_unmatched_rows(
+        self,
+        where_: List[Int],
+        required: List[Int],
+        filled: _Scope,
+        kept: _Scope,
+    ) -> Bool:
+        """Whether a LEFT or RIGHT join gives the rows an inner join does.
+
+        For a row of the `kept` side with no match, the join adds one row
+        whose `filled` columns are all null. If some condition every result
+        row must meet cannot be true of such a row, none of them is in the
+        result, and what is left is the inner join. The inner join's tables
+        can then be joined in any order with the rest of FROM, where the
+        outer join had to be computed whole before anything used its right
+        side.
+        """
+        for part in where_:
+            if self.untrue_without(part, filled, kept):
+                return True
+        for part in required:
+            if self.untrue_without(part, filled, kept):
+                return True
+        return False
+
+    def untrue_without(self, expr: Int, filled: _Scope, kept: _Scope) -> Bool:
+        """Whether `expr` is false or null in every row whose `filled`
+        columns are all null. False when that is not certain."""
+        if self.null_without(expr, filled, kept):
+            return True
+        ref node = self.tree.exprs[expr]
+        if node.kind == BINARY and (node.text == "and" or node.text == "or"):
+            # One untrue operand settles an AND; an OR needs both.
+            var first = self.untrue_without(node.args[0], filled, kept)
+            var second = self.untrue_without(node.args[1], filled, kept)
+            return (first and second) if node.text == "or" else (
+                first or second
+            )
+        if node.kind == IS_NULL:
+            # `x IS NOT NULL` is false of a null x; `x IS NULL` is true.
+            return node.negated and self.null_without(
+                node.args[0], filled, kept
+            )
+        if node.kind == IS_BOOL and not node.negated:
+            # `x IS TRUE` and `x IS FALSE` are false of a null x, and
+            # `x IS TRUE` of any x that is not true. Their negations are
+            # true of a null.
+            if node.flag:
+                return self.untrue_without(node.args[0], filled, kept)
+            return self.null_without(node.args[0], filled, kept)
+        return False
+
+    def null_without(self, expr: Int, filled: _Scope, kept: _Scope) -> Bool:
+        """Whether `expr` is null in every row whose `filled` columns are
+        all null: it is one of those columns, or an operation that is null
+        whenever a given operand is, over such an operand. Anything that can
+        turn a null into a value (IS NULL, COALESCE, CASE, OR, a function, a
+        subquery) is not, and neither is a name both sides have."""
+        ref node = self.tree.exprs[expr]
+        if node.query >= 0 or node.window >= 0 or node.filter >= 0:
+            return False
+        if node.kind == COLUMN:
+            if node.column >= 0:
+                return False
+            try:
+                if node.qualifier != "":
+                    return (
+                        node.qualifier.lower() in filled.tables
+                        and self.find_column(node, filled) >= 0
+                    )
+                return (
+                    self.find_column(node, filled) >= 0
+                    and self.find_column(node, kept) < 0
+                )
+            except error:
+                return False
+        if (
+            node.kind == UNARY
+            or node.kind == CAST
+            or node.kind == BETWEEN
+            or node.kind == LIKE
+            or node.kind == IN_LIST
+        ):
+            # Null whenever the value tested or converted is.
+            return self.null_without(node.args[0], filled, kept)
+        if node.kind == BINARY and (" " + node.text + " ") in _NULL_IF_EITHER:
+            return self.null_without(
+                node.args[0], filled, kept
+            ) or self.null_without(node.args[1], filled, kept)
+        return False
 
     def filter_kept_side(
         mut self, mut kept: _From, mut where_: List[Int]
@@ -4161,6 +4291,20 @@ struct _Binder(Movable):
             if message.startswith("SQL error"):
                 raise error^
             raise self.error(window.start, message)
+        var ignore_nulls = node.extra == "ignore nulls"
+        if ignore_nulls and name not in [
+            "lag",
+            "lead",
+            "first_value",
+            "last_value",
+            "nth_value",
+        ]:
+            # An aggregate skips nulls already, and a rank reads no value.
+            raise self.error(
+                node.start,
+                "IGNORE NULLS applies to LAG, LEAD, FIRST_VALUE and"
+                " LAST_VALUE, not to " + name.upper(),
+            )
         if is_aggregate(name):
             if frame.whole() or frame.peers():
                 # The aggregate of a group of rows, given to each of them.
@@ -4169,6 +4313,19 @@ struct _Binder(Movable):
                 if frame.whole():
                     return value.over(columns.partition)
                 return value.over(columns.peers)
+            if frame.empty():
+                # The aggregate over each row alone has the result's type
+                # and raises the errors the call would.
+                var typed = self.framed_aggregate(
+                    node,
+                    WindowFrame(ROW_EDGE, 0, ROW_EDGE, 0),
+                    columns,
+                    scope,
+                    steps,
+                )
+                if name == "count":
+                    return no_rows_count(columns)
+                return no_rows(typed, columns)
             return self.framed_aggregate(node, frame, columns, scope, steps)
         if node.flag or node.filter >= 0:
             raise self.error(
@@ -4206,18 +4363,38 @@ struct _Binder(Movable):
                 self.check(sides[1], node.args[2], scope)
             self.check(value, node.args[0], scope)
             return window_shift(
-                value, offset if name == "lag" else -offset, fill, columns
+                value,
+                offset if name == "lag" else -offset,
+                fill,
+                columns,
+                ignore_nulls,
             )
         if name == "first_value" or name == "last_value":
             self.argument_count(node, 1)
             var value = self.checked(node.args[0], scope)
+            if frame.empty():
+                return no_rows(value, columns)
             if name == "first_value":
+                if ignore_nulls:
+                    return window_first_valid(value, frame, columns, steps)
                 return window_first(value, frame, columns)
+            if ignore_nulls:
+                return window_last_valid(value, frame, columns, steps)
             return window_last(value, frame, columns)
         if name == "nth_value":
             self.argument_count(node, 2)
             var value = self.checked(node.args[0], scope)
             var position = self.integer_of(node.args[1], "NTH_VALUE's position")
+            if ignore_nulls:
+                raise self.unsupported(
+                    node.start, "NTH_VALUE with IGNORE NULLS is"
+                )
+            if frame.empty():
+                if position < 1:
+                    raise self.error(
+                        node.start, "NTH_VALUE's position must be 1 or more"
+                    )
+                return no_rows(value, columns)
             try:
                 return window_nth(value, position, frame, columns)
             except error:
@@ -4292,12 +4469,13 @@ struct _Binder(Movable):
         try:
             if name == "min" or name == "max":
                 return window_extreme(
-                    value, name == "max", frame, columns, steps
+                    value, name == "max", dtype, frame, columns, steps
                 )
             # As numbers, whose least and greatest say the same.
             return window_extreme(
                 value.cast(DataType.UINT8),
                 name == "bool_or",
+                DataType.UINT8,
                 frame,
                 columns,
                 steps,

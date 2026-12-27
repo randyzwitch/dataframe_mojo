@@ -9,6 +9,7 @@ from dataframe import (
     ListColumn,
     Series,
     col,
+    corr,
     lit,
     null,
 )
@@ -643,6 +644,229 @@ def test_reductions_of_literals_repeat_for_many_groups() raises:
                     Series("sum", Column[Int64]([5000])),
                     Series("two", Column[Int64]([10000])),
                     Series("more", Column[Int64]([15000])),
+                ]
+            ),
+        )
+
+
+def _nested_frame() raises -> DataFrame:
+    return DataFrame(
+        [
+            Series("g", Column[Int64]([0, 1, 0, 1, 2, 2])),
+            Series(
+                "x",
+                Column[Int64](
+                    [1, 0, 3, 4, 0, 6], [True, False, True, True, False, True]
+                ),
+            ),
+            Series("y", Column[Float64]([1.0, 2.0, 4.0, 8.0, 16.0, 32.0])),
+        ]
+    )
+
+
+def _nested_reductions() raises -> List[Expr]:
+    return [
+        # Rows against their group's aggregate, reduced.
+        (col("x") - col("x").mean()).abs().sum().alias("deviation"),
+        (col("y") / col("y").sum()).max().alias("share"),
+        (col("x") - col("x").min()).first().alias("first"),
+        (col("x") > col("x").mean()).sum().alias("above"),
+        # A reduction of one value per group.
+        col("x").sum().max().alias("sum_max"),
+        col("y").mean().sum().alias("mean_sum"),
+        col("x").count().sum().alias("count_sum"),
+        col("y").sum().std().alias("sum_std"),
+        # Aggregates two levels down, and beside a literal's reduction.
+        (col("y") - (col("y") - col("y").mean()).abs().mean())
+        .sum()
+        .alias("twice"),
+        (col("y") - col("y").mean() + lit(1).sum()).sum().alias("literal"),
+    ]
+
+
+def test_reductions_read_aggregates_inside_their_input() raises:
+    # An aggregate inside a reduction's input is its group's value at each
+    # of the group's rows (the whole frame's in a select), and a reduction
+    # of a reduction is of the one value per group (#1772).
+    var frame = _nested_frame()
+    var expressions = _nested_reductions()
+    var selected = DataFrame(
+        [
+            Series("deviation", Column[Float64]([6.0])),
+            Series("share", Column[Float64]([32.0 / 63.0])),
+            Series("first", Column[Int64]([0])),
+            Series("above", Column[UInt32]([2])),
+            Series("sum_max", Column[Int64]([14])),
+            Series("mean_sum", Column[Float64]([10.5])),
+            Series("count_sum", Column[Int64]([4])),
+            Series("sum_std", Column[Float64]([0.0], [False])),
+            Series("twice", Column[Float64]([9.0])),
+            Series("literal", Column[Float64]([6.0])),
+        ]
+    )
+    var keys = Series("g", Column[Int64]([0, 1, 2]))
+    var none: List[Bool] = [False, False, False]
+    var grouped = DataFrame(
+        [
+            keys.copy(),
+            Series("deviation", Column[Float64]([2.0, 0.0, 0.0])),
+            Series("share", Column[Float64]([0.8, 0.8, 32.0 / 48.0])),
+            Series("first", Column[Int64]([0, 0, 0], [True, False, False])),
+            Series("above", Column[UInt32]([1, 0, 0])),
+            Series("sum_max", Column[Int64]([4, 4, 6])),
+            Series("mean_sum", Column[Float64]([2.5, 5.0, 24.0])),
+            Series("count_sum", Column[Int64]([2, 1, 1])),
+            Series("sum_std", Column[Float64]([0.0, 0.0, 0.0], none.copy())),
+            Series("twice", Column[Float64]([2.0, 4.0, 32.0])),
+            Series("literal", Column[Float64]([2.0, 2.0, 2.0])),
+        ]
+    )
+    # Unreduced, the rows against their group's mean are a list per group.
+    var centered = (col("x") - col("x").mean()).alias("centered")
+    var lists = DataFrame(
+        [
+            keys.copy(),
+            Series(
+                "centered",
+                ListColumn(
+                    [Int64(0), 2, 4, 6],
+                    Series(
+                        "item",
+                        Column[Float64](
+                            [-1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                            [True, True, False, True, False, True],
+                        ),
+                    ),
+                ),
+            ),
+        ]
+    )
+    var deviation = expressions[0].copy()
+    var partitioned = DataFrame(
+        [Series("deviation", Column[Float64]([2.0, 0.0, 2.0, 0.0, 0.0, 0.0]))]
+    )
+    var broadcast = DataFrame(
+        [
+            Series("g", Column[Int64]([0, 1, 0, 1, 2, 2])),
+            Series(
+                "deviation", Column[Float64]([6.0, 6.0, 6.0, 6.0, 6.0, 6.0])
+            ),
+        ]
+    )
+    for source in [frame.copy(), chunk_layout(frame), offset_layout(frame)]:
+        assert_frame(source.select_exprs(expressions), selected)
+        assert_frame(
+            source.group_by("g", maintain_order=True).agg(expressions), grouped
+        )
+        assert_frame(source.group_by("g").agg(expressions).sort("g"), grouped)
+        assert_frame(
+            source.group_by("g", maintain_order=True).agg(centered), lists
+        )
+        assert_frame(source.select(deviation.over("g")), partitioned)
+        assert_frame(
+            source.select(col("g")).hstack(
+                source.with_columns(deviation).select("deviation")
+            ),
+            broadcast,
+        )
+        for optimize in [False, True]:
+            for batch_size in [1, 1024]:
+                assert_frame(
+                    source.lazy()
+                    .select_exprs(expressions)
+                    .collect(
+                        engine="cpu", optimize=optimize, batch_size=batch_size
+                    ),
+                    selected,
+                )
+                assert_frame(
+                    source.lazy()
+                    .group_by("g", maintain_order=True)
+                    .agg(expressions)
+                    .collect(
+                        engine="cpu", optimize=optimize, batch_size=batch_size
+                    ),
+                    grouped,
+                )
+            assert_frame(
+                source.lazy()
+                .group_by("g")
+                .agg(expressions)
+                .sort("g")
+                .collect(engine="cpu", optimize=optimize),
+                grouped,
+            )
+            assert_frame(
+                source.lazy()
+                .group_by("g", maintain_order=True)
+                .agg(centered)
+                .collect(optimize=optimize),
+                lists,
+            )
+            assert_frame(
+                source.lazy()
+                .select(deviation.over("g"))
+                .collect(optimize=optimize),
+                partitioned,
+            )
+            assert_frame(
+                source.lazy()
+                .with_columns(deviation)
+                .select("g", "deviation")
+                .collect(optimize=optimize),
+                broadcast,
+            )
+        # No rows: a select still gives its one row, a grouping no groups.
+        var empty = source.filter(col("g") > 9)
+        assert_frame(
+            empty.select(deviation, col("x").sum().max().alias("sum_max")),
+            DataFrame(
+                [
+                    Series("deviation", Column[Float64]([0.0])),
+                    Series("sum_max", Column[Int64]([0])),
+                ]
+            ),
+        )
+        assert_frame(empty.group_by("g").agg(expressions), grouped.head(0))
+        assert_frame(
+            empty.lazy().group_by("g").agg(expressions).collect(),
+            grouped.head(0),
+        )
+    # A correlation's two inputs must each be plain rows.
+    with assert_raises(contains="without nested aggregates"):
+        _ = frame.select(corr(col("y") - col("y").mean(), col("y")))
+
+
+def test_nested_reductions_over_many_groups() raises:
+    # More groups than one batch of rows, each group's rows apart.
+    var count = 5000
+    var keys = List[Int64](capacity=4 * count)
+    var values = List[Float64](capacity=4 * count)
+    for row in range(4 * count):
+        keys.append(Int64(row % count))
+        values.append(Float64(row))
+    var frame = DataFrame(
+        [
+            Series("g", Column[Int64](keys^)),
+            Series("y", Column[Float64](values^)),
+        ]
+    )
+    # Group g holds g, g + 5000, g + 10000 and g + 15000: 20000 from its mean.
+    var deviation = (col("y") - col("y").mean()).abs().sum().alias("d")
+    var eager = frame.group_by("g").agg(deviation)
+    var lazy = frame.lazy().group_by("g").agg(deviation).collect()
+    for result in [eager.copy(), lazy.copy()]:
+        assert_frame(
+            result.select(
+                col("g").len().alias("groups"),
+                col("d").min().alias("least"),
+                col("d").max().alias("most"),
+            ),
+            DataFrame(
+                [
+                    Series("groups", Column[Int64]([5000])),
+                    Series("least", Column[Float64]([20000.0])),
+                    Series("most", Column[Float64]([20000.0])),
                 ]
             ),
         )
