@@ -58,7 +58,9 @@ def _frame() raises -> DataFrame:
     m: [9], [8, 7], null, null, [6]
     s: {1, x}, null, {null, z}, null, {5, v}
     t: {5, q}, {6, r}, null, null, {9, u}
-    a, b: one-element arrays; l32: m as lists of Int32."""
+    a, b: one-element arrays; l32: m as lists of Int32.
+    w: [7, 1], [8, 1], null, null, [6, 2] as two-element arrays
+    v32: [1, 2], [3, 4], [5, 6], null, null as two-element arrays of Int32"""
     var frame = DataFrame(
         [
             Series("k", Column[Int64]([1, 2, 3, 4, 5])),
@@ -87,6 +89,8 @@ def _frame() raises -> DataFrame:
             ),
             _lists("a", [0, 1, 1, 2, 2, 3], [1, 3, 5], 0b10101),
             _lists("b", [0, 1, 2, 2, 2, 3], [7, 8, 9], 0b10011),
+            _lists("w", [0, 2, 4, 4, 4, 6], [7, 1, 8, 1, 6, 2], 0b10011),
+            _lists("v32", [0, 2, 4, 6, 6, 6], [1, 2, 3, 4, 5, 6], 0b00111),
         ]
     )
     return frame.with_columns(
@@ -94,6 +98,8 @@ def _frame() raises -> DataFrame:
             col("a").list().to_array(1),
             col("b").list().to_array(1),
             col("m").cast(DataType.list(DataType.INT32)).alias("l32"),
+            col("w").list().to_array(2),
+            col("v32").cast(DataType.array(DataType.INT32, 2)),
         ]
     )
 
@@ -262,12 +268,97 @@ def test_nested_fill_and_choice_need_one_type() raises:
                 _ = frame.select_exprs(exprs)
         with assert_raises(contains="require matching dtypes"):
             var exprs: List[Expr] = [
-                when(col("p")).then(col("l")).otherwise(col("a"))
+                when(col("p")).then(col("a")).otherwise(col("s"))
             ]
             if lazy:
                 _ = frame.lazy().select_exprs(exprs).collect()
             else:
                 _ = frame.select_exprs(exprs)
+        with assert_raises(contains="requires matching dtypes"):
+            var exprs: List[Expr] = [col("a").fill_null(col("s"))]
+            if lazy:
+                _ = frame.lazy().select_exprs(exprs).collect()
+            else:
+                _ = frame.select_exprs(exprs)
+
+
+def _pairs(lists: Series) raises -> DataFrame:
+    return DataFrame([lists.copy()]).with_columns([col("o").list().to_array(2)])
+
+
+def test_fill_null_between_lists_and_arrays() raises:
+    """The rows of a fill come from both sides, so its type holds the rows
+    of each: a list when either side is one, or when two arrays differ in
+    width; an array when both are arrays of one width."""
+    # Arrays of one and of two elements.
+    _check(
+        [col("a").fill_null(col("w")).alias("o")],
+        DataFrame([_lists("o", [0, 1, 3, 4, 4, 5], [1, 8, 1, 3, 5], 0b10111)]),
+    )
+    _check(
+        [col("w").fill_null(col("a")).alias("o")],
+        DataFrame(
+            [_lists("o", [0, 2, 4, 5, 5, 7], [7, 1, 8, 1, 3, 6, 2], 0b10111)]
+        ),
+    )
+    # A list and an array, either way round, also of other elements.
+    _check(
+        [col("l").fill_null(col("b")).alias("o")],
+        DataFrame([_lists("o", [0, 1, 2, 4, 4, 4], [1, 8, 2, 3], 0b10111)]),
+    )
+    var filled = DataFrame(
+        [_lists("o", [0, 1, 3, 4, 4, 5], [1, 8, 7, 3, 5], 0b10111)]
+    )
+    _check([col("a").fill_null(col("m")).alias("o")], filled)
+    _check([col("a").fill_null(col("l32")).alias("o")], filled)
+    # Arrays of one width whose elements differ stay arrays of that width.
+    _check(
+        [col("w").fill_null(col("v32")).alias("o")],
+        _pairs(
+            _lists("o", [0, 2, 4, 6, 6, 8], [7, 1, 8, 1, 5, 6, 6, 2], 0b10111)
+        ),
+    )
+    _check(
+        [col("v32").fill_null(col("w")).alias("o")],
+        _pairs(
+            _lists("o", [0, 2, 4, 6, 6, 8], [1, 2, 3, 4, 5, 6, 6, 2], 0b10111)
+        ),
+    )
+    # coalesce is a chain of fills: the first list or other width makes
+    # the rest lists.
+    _check(
+        [coalesce(col("a"), col("w"), col("l")).alias("o")],
+        DataFrame([_lists("o", [0, 1, 3, 4, 4, 5], [1, 8, 1, 3, 5], 0b10111)]),
+    )
+    _check(
+        [coalesce(col("w"), col("l"), col("a")).alias("o")],
+        DataFrame(
+            [_lists("o", [0, 2, 4, 6, 6, 8], [7, 1, 8, 1, 2, 3, 6, 2], 0b10111)]
+        ),
+    )
+
+
+def test_when_between_lists_and_arrays() raises:
+    """A choice's rows come from both branches, as a fill's do."""
+    # then where p is true (rows 0 and 4), otherwise elsewhere.
+    _check(
+        [when(col("p")).then(col("a")).otherwise(col("w")).alias("o")],
+        DataFrame([_lists("o", [0, 1, 3, 3, 3, 4], [1, 8, 1, 5], 0b10011)]),
+    )
+    _check(
+        [when(col("p")).then(col("l")).otherwise(col("a")).alias("o")],
+        DataFrame([_lists("o", [0, 1, 1, 2, 2, 2], [1, 3], 0b10101)]),
+    )
+    _check(
+        [when(col("p")).then(col("b")).otherwise(col("l32")).alias("o")],
+        DataFrame([_lists("o", [0, 1, 3, 3, 3, 4], [7, 8, 7, 9], 0b10011)]),
+    )
+    _check(
+        [when(col("p")).then(col("w")).otherwise(col("v32")).alias("o")],
+        _pairs(
+            _lists("o", [0, 2, 4, 6, 6, 8], [7, 1, 3, 4, 5, 6, 6, 2], 0b10111)
+        ),
+    )
 
 
 def test_update_writes_nested_columns() raises:
