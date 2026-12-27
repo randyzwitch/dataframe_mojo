@@ -1,11 +1,13 @@
 """The is_close kernel, which walks its operands' chunks together and
-writes packed bits, equals the tolerance test worked out one row at a time
-from the operands read back as Float64: every bit of the answer and of its
-validity, for operands of different types, cut into chunks at different
-rows, windows that start inside a bitmap byte, one-row operands read for
-every row, nulls, NaN, infinities and values on the tolerance's edge."""
+writes packed bits eight rows at a time, equals the tolerance test worked
+out one row at a time from the operands read back as Float64: every bit of
+the answer and of its validity, for operands of different types, cut into
+chunks at different rows, windows that start inside a bitmap byte, one-row
+operands read for every row, nulls, NaN, infinities and values on the
+tolerance's edge."""
 # contract-group: expr.value_functions
 from std.math import isinf, isnan
+from std.memory import bitcast
 from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import Column, DataType, Series
 from dataframe.kernels.closeness import is_close
@@ -295,3 +297,105 @@ def test_is_close_lengths() raises:
     assert_equal(
         len(is_close(two.slice(0, 0), two.slice(0, 0), 0.0, 0.0, True)), 0
     )
+
+
+def _steps(value: Float64, ulps: Int) -> Float64:
+    """`value` moved `ulps` representable numbers away from zero (toward
+    it when negative); for finite values that are not zero."""
+    return bitcast[DType.float64](
+        UInt64(Int(bitcast[DType.uint64](value)) + ulps)
+    )
+
+
+def _edge_pairs() raises -> Tuple[List[Float64], List[Float64]]:
+    """Every pair of special values, then pairs whose difference sits on
+    the edge of a tolerance of 1e-9 relative or 0.125 absolute, a few
+    representable numbers either side of it."""
+    var nan = Float64(0) / Float64(0)
+    var inf = Float64(1) / Float64(0)
+    var special: List[Float64] = [
+        nan,
+        inf,
+        -inf,
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        1.7e308,
+        -1.7e308,
+        5e-324,
+        0.125,
+        -0.125,
+    ]
+    var xs = List[Float64]()
+    var ys = List[Float64]()
+    for x in special:
+        for y in special:
+            xs.append(x)
+            ys.append(y)
+    var bases: List[Float64] = [1.0, -3.5, 1e-200, 6.02e23, 123456.789, 2e15]
+    for base in bases:
+        for far in [base * (1.0 + 1e-9), base * (1.0 - 1e-9), base + 0.125]:
+            for ulps in range(-3, 4):
+                xs.append(base)
+                ys.append(_steps(far, ulps))
+                xs.append(_steps(far, ulps))
+                ys.append(base)
+    return (xs^, ys^)
+
+
+def test_is_close_eight_rows_at_a_time_equals_one_row_at_a_time() raises:
+    # A call on one row can only take the kernel's row-at-a-time code, so
+    # it is the reference for the same row inside a longer call, where
+    # whole output bytes are worked out eight rows at once: every lane,
+    # every start within a byte, and the rows left over at the end.
+    var inf = Float64(1) / Float64(0)
+    var pairs = _edge_pairs()
+    var count = len(pairs[0])
+    for shift in [0, 3, 7, 8]:
+        # Rotating the pairs puts each one in each lane.
+        var xs = List[Float64]()
+        var ys = List[Float64]()
+        var x_valid = List[Bool]()
+        var y_valid = List[Bool]()
+        for i in range(count - shift):
+            xs.append(pairs[0][i + shift])
+            ys.append(pairs[1][i + shift])
+            x_valid.append((i * 7 + shift) % 11 != 0)
+            y_valid.append((i * 5 + shift) % 13 != 0)
+        for nulls in [False, True]:
+            var left = Series("", Column[Float64](xs.copy()))
+            var right = Series("", Column[Float64](ys.copy()))
+            if nulls:
+                left = Series("", Column[Float64](xs.copy(), x_valid))
+                right = Series("", Column[Float64](ys.copy(), y_valid))
+            # A window `shift` rows in starts inside its bitmaps' bytes.
+            var a = left.slice(shift % 8, len(left) - shift % 8)
+            var b = right.slice(shift % 8, len(right) - shift % 8)
+            var one = a.slice(1, 1)
+            for setting in range(5):
+                var abs_tol = 0.125 if setting == 1 or setting == 3 else 0.0
+                var rel_tol = 1e-9 if setting == 0 or setting == 3 else 0.0
+                if setting == 4:
+                    abs_tol = inf
+                var nans_equal = setting % 2 == 0
+                var label = (
+                    "shift " + String(shift) + " setting " + String(setting)
+                )
+                var whole = is_close(a, b, abs_tol, rel_tol, nans_equal)
+                ref got = whole._data[BoolColumn]
+                for i in range(len(a)):
+                    var single = is_close(
+                        a.slice(i, 1),
+                        b.slice(i, 1),
+                        abs_tol,
+                        rel_tol,
+                        nans_equal,
+                    )
+                    ref want = single._data[BoolColumn]
+                    if got._get(i) != want._get(0) or got._valid(
+                        i
+                    ) != want._valid(0):
+                        raise Error(label + " row " + String(i))
+                _check(a, b, abs_tol, rel_tol, nans_equal, label)
+                _check(one, b, abs_tol, rel_tol, nans_equal, label)
