@@ -91,7 +91,10 @@ def plan_general_sort(region: LazyFrame) raises -> Optional[GeneralSort]:
             return None
         var source = frame.column(name)
         var dtype = source.dtype()
-        if dtype.bit_width() > 32:
+        # Only temporal logical types compare exactly like their signed
+        # physical ticks. Keep the logical dtype for calibration and gather.
+        var encoding = dtype.physical() if dtype.is_temporal() else dtype
+        if encoding.bit_width() > 32:
             compact = False
         var supported = False
         var class_plane = False
@@ -115,7 +118,7 @@ def plan_general_sort(region: LazyFrame) raises -> Optional[GeneralSort]:
                             return None
         comptime for t in range(len(SORT_DTYPES)):
             comptime D = SORT_DTYPES[t]
-            if dtype == DataType.of(D):
+            if encoding == DataType.of(D):
                 supported = True
                 for chunk in source.chunks():
                     if not len(chunk):

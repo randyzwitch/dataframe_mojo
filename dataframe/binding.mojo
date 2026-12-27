@@ -364,6 +364,7 @@ from .expr import (
 )
 from dataframe.kernels.replace import values_dtype, replace_supertype
 from .series import Series
+from .column_names import ColumnNames
 from .dtype import DataType, NUMERIC_DTYPES
 from .udf import (
     ELEMENTS_SEES_NULLS,
@@ -923,7 +924,8 @@ def _rolling_agg_type(
         else:
             fields.append(Series.full_null(names[k], dtypes[k], 0))
     var body = bind(Expr(decode_nodes(node.text), "rolling"), fields)
-    if body.shape() != AGGREGATE:
+    # A value without rows (a literal) is every window's value.
+    if body.shape() != AGGREGATE and body.shape() != SCALAR:
         raise Error(
             "rolling requires an expression that reduces each window to one"
             " value, such as sum() or implode()"
@@ -1150,7 +1152,13 @@ def _binary_dtype(op: Int, left: DataType, right: DataType) raises -> DataType:
         # Compared by value, whatever the widths.
         if left.physical() == right.physical():
             return DataType.BOOL
-    elif not equality and (left.is_nested() or right.is_nested()):
+    elif (
+        not equality
+        and op != FILL_NULL
+        and (left.is_nested() or right.is_nested())
+    ):
+        # A fill only moves whole rows, which any type allows; two nested
+        # types that differ meet the matching-dtypes check below.
         raise Error(
             op_name(op)
             + " does not support list or struct operands, found "
@@ -2122,12 +2130,23 @@ def _with_casts(nodes: List[Node], casts: List[_Cast]) -> List[Node]:
 
 
 def bind(
-    expr: Expr, columns: List[Series], fuse: Bool = True
+    expr: Expr,
+    columns: List[Series],
+    fuse: Bool = True,
+    names: Optional[ArcPointer[ColumnNames]] = None,
 ) raises -> BoundExpr:
     """Resolve types and shapes of `expr` over `columns`. Operands of mixed
     numeric types get explicit casts to their promoted types, so every
-    kernel sees matching operand types."""
-    return _bind(expr, columns, fuse, True)
+    kernel sees matching operand types.
+
+    A column the expression reads is found by scanning `columns` for its
+    name, or through `names`, the positions of that list's names, when the
+    caller has them: one that binds an expression per column of a wide
+    frame builds them once (`ColumnNames`), so each read costs a probe and
+    not a pass over every column. Without `names`, one expression that
+    reads many columns of a wide list gets the same from a `ColumnNames`
+    of its own."""
+    return _bind(expr, columns, fuse, True, names)
 
 
 def _bin_dtype(node: Node) raises -> DataType:
@@ -2181,7 +2200,11 @@ def _orders_values(op: Int) -> Bool:
 
 
 def _bind(
-    expr: Expr, columns: List[Series], fuse: Bool, promote: Bool
+    expr: Expr,
+    columns: List[Series],
+    fuse: Bool,
+    promote: Bool,
+    names: Optional[ArcPointer[ColumnNames]],
 ) raises -> BoundExpr:
     if len(expr._nodes) == 0:
         raise Error("An expression must contain at least one node")
@@ -2199,6 +2222,10 @@ def _bind(
     # (`order_enums`); one left over labels is refused rather than answered
     # in the wrong order.
     var enum_labels = List[Bool]()
+    # Finds the columns the expression reads when the caller gave no
+    # `names`: by scanning, or through a table once one expression has
+    # read enough columns of a wide list to pay for it (`ColumnNames`).
+    var own_names = ColumnNames()
     # Untyped literals are resolved in place, so bind works on a copy.
     var nodes = expr._nodes.copy()
     for i in range(len(nodes)):
@@ -2225,10 +2252,10 @@ def _bind(
         var has_aggregate = False
         var source = -1
         if node.op == COL or node.op == _SCALAR_SOURCE:
-            for j in range(len(columns)):
-                if columns[j].name() == node.text:
-                    source = j
-                    break
+            if names:
+                source = names.value()[].find(columns, node.text)
+            else:
+                source = own_names.find(columns, node.text)
             if source < 0:
                 raise Error("Unknown expression column: " + node.text)
             dtype = columns[source].dtype()
@@ -2453,7 +2480,12 @@ def _bind(
                 and not aggregated[node.left]
                 and not is_pair_reduction(node.op)
             )
-            if not constant and (
+            # Any other input is reduced over the rows it has: a value per
+            # row, where an aggregate inside it is its group's value at
+            # each of the group's rows (`x - x.mean()`), or one value per
+            # group (`x.sum().max()`), a column of one row. A pair's two
+            # inputs must each be plain rows.
+            if is_pair_reduction(node.op) and (
                 shapes[node.left] != ROWS or aggregated[node.left]
             ):
                 raise Error(
@@ -2518,11 +2550,6 @@ def _bind(
             # An untyped branch adopts the other branch's type.
             var then_type = types[node.right]
             var else_type = types[node.extra] if node.extra >= 0 else then_type
-            if then_type.is_nested() or else_type.is_nested():
-                raise Error(
-                    "when/then/otherwise does not support list or struct"
-                    " branches yet"
-                )
             if then_type.is_untyped() and not else_type.is_untyped():
                 _adopt_beside(nodes, types, node.right, else_type)
             elif else_type.is_untyped() and not then_type.is_untyped():
@@ -2553,6 +2580,22 @@ def _bind(
                         casts.append(_Cast(i, 2, pair[1]))
                     dtype = pair[0]
                     else_dtype = pair[1]
+                elif (
+                    dtype.is_list()
+                    and else_dtype.is_list()
+                    and dtype != else_dtype
+                ):
+                    # Lists of different element types take the list type
+                    # whose elements hold both.
+                    var common = DataType.list(
+                        list_concat_inner(dtype.inner(), else_dtype.inner())
+                    )
+                    if common != dtype:
+                        casts.append(_Cast(i, 1, common))
+                    if common != else_dtype:
+                        casts.append(_Cast(i, 2, common))
+                    dtype = common
+                    else_dtype = common
             if dtype.is_decimal() and else_dtype.is_decimal():
                 dtype = common_decimal(dtype, else_dtype)
             var children = List[Int]()
@@ -3765,7 +3808,11 @@ def _bind(
         if not promote:
             raise Error("Operand promotion did not settle")
         return _bind(
-            Expr(_with_casts(nodes, casts), expr._name), columns, fuse, False
+            Expr(_with_casts(nodes, casts), expr._name),
+            columns,
+            fuse,
+            False,
+            names,
         )
     # A standalone untyped result takes its default type.
     _default(nodes, types, len(nodes) - 1)

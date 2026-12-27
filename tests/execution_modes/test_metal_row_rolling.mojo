@@ -325,3 +325,42 @@ def test_metal_rolling_batch_tail_and_single_tile_budget() raises:
             assert_true(result[0].equals(expected))
             # One copy wait, then two tiles for each batch of four or one.
             assert_equal(observed[].waits.load(), Int64(11 if tight else 5))
+
+
+# requires: metal
+def test_metal_cumulative_integer_windows_share_nullable_prefixes() raises:
+    from tests.support.metal_outcomes import require_metal, same_outcome
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [Series._from_chunks([_part(0, 129), _part(129, 16387)])]
+    )
+    var exprs: List[Expr] = [
+        col("x").cum_sum().alias("prefix"),
+        col("x").cum_sum(True).alias("suffix"),
+        col("x").cum_count().alias("n"),
+        col("x").cum_count(True).alias("rn"),
+        col("x").rolling_mean(7, 1).alias("avg"),
+    ]
+    var q = frame.lazy().select_exprs(exprs)
+    var expected = q.collect(engine="cpu")
+    _assert_device(q, expected, True)
+    assert_true(q.collect(accelerator=runtime).equals(expected))
+    var empty = frame.clear().lazy().select_exprs(exprs)
+    _assert_device(empty, empty.collect(engine="cpu"), False)
+    comptime types: Array[DType, 5] = [
+        DType.int8,
+        DType.uint16,
+        DType.int32,
+        DType.uint32,
+        DType.uint64,
+    ]
+    comptime for k in range(len(types)):
+        comptime D = types[k]
+        var values = Column[Scalar[D]](
+            [Scalar[D](3), 0, 5, 7, 1], [True, False, True, True, True]
+        )
+        var small = DataFrame([Series("x", values^)]).lazy().select_exprs(exprs)
+        _assert_device(small, small.collect(engine="cpu"), True)
+    var overflow = DataFrame([Series("x", Column[Int32]([Int32.max, 1, -1]))])
+    same_outcome(overflow.lazy().select(col("x").cum_sum()))
