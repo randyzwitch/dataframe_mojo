@@ -15,6 +15,7 @@ from .accelerator.gpu.query_scope import (
     checked_mul,
     shared_service,
 )
+from .accelerator.faults import data_fault
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.text_lengths import text_lengths, category_lengths
@@ -129,7 +130,7 @@ def _category_lengths[
         # without bounds checks, even for an empty dictionary.
         for i in range(rows):
             if host[i] < 0 and codes.is_valid(i):
-                raise Error("Invalid category code")
+                raise data_fault("Invalid category code")
         var bits = _copy_validity(codes._bits[], codes._offset, rows)
         var result = Series(
             plan.output.copy(), Column[Int64](values=host^, bits=bits^)
