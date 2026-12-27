@@ -4,6 +4,7 @@ from std.memory import bitcast
 from std.time import perf_counter_ns
 from std.sys import size_of
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.window import _narrow_sum
 from .accelerator.faults import data_fault
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -17,6 +18,7 @@ from .accelerator.gpu.row_rolling import (
     HIGH_INPUT,
     ROW_BLOCK,
     carry_row_tiles,
+    cumulative_rows,
     load_row_integer,
     rolling_ranges,
     scan_row_tiles,
@@ -130,20 +132,34 @@ def _rolling_batch[
         for slot in range(len(indices)):
             ref o = plan.outputs[indices[slot]]
             var after = (o.size + 1) // 2 if o.center else 1
-            ctx.enqueue_function[rolling_ranges](
-                prefix,
-                output.create_sub_buffer[DType.uint32](
-                    slot * length * 4, length * 4
-                ),
-                UInt32(rows),
-                UInt32(first),
-                UInt32(length),
-                UInt32(o.size - after),
-                UInt32(after),
-                UInt32(o.needed),
-                grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
-                block_dim=ROW_BLOCK,
+            var destination = output.create_sub_buffer[DType.uint32](
+                slot * length * 4, length * 4
             )
+            if o.cumulative:
+                ctx.enqueue_function[cumulative_rows](
+                    prefix,
+                    destination,
+                    UInt32(rows),
+                    UInt32(first),
+                    UInt32(length),
+                    UInt32(o.reverse),
+                    UInt32(o.count),
+                    grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
+                    block_dim=ROW_BLOCK,
+                )
+            else:
+                ctx.enqueue_function[rolling_ranges](
+                    prefix,
+                    destination,
+                    UInt32(rows),
+                    UInt32(first),
+                    UInt32(length),
+                    UInt32(o.size - after),
+                    UInt32(after),
+                    UInt32(o.needed),
+                    grid_dim=(length + ROW_BLOCK - 1) // ROW_BLOCK,
+                    block_dim=ROW_BLOCK,
+                )
             scope.record_launches(1)
         # Disjoint packed ranges stay live through the fence and CPU decode.
         var count = length * len(indices)
@@ -186,7 +202,23 @@ def _rolling_batch[
         if o.mean:
             results[i] = means.pop(0).finish(o.name)
         else:
-            results[i] = sums.pop(0).finish(o.name)
+            var values = sums.pop(0).finish(o.name)
+            if o.count and values.dtype() != DataType.INT64:
+                # The count is bounded by Int32.max for this plan.
+                values = values.cast(DataType.INT64)
+            elif (
+                o.cumulative
+                and not o.count
+                and plan.types[o.field].bit_width() == 32
+            ):
+                # Unlike a rolling sum, a running sum retains 32-bit width.
+                try:
+                    values = _narrow_sum(values, plan.types[o.field]).rename(
+                        o.name.copy()
+                    )
+                except error:
+                    raise data_fault(String(error))
+            results[i] = values^
 
 
 def _scan_field[
@@ -360,6 +392,10 @@ def execute_row_rolling(
                     var dtype = DataType.FLOAT64 if output.mean else plan.types[
                         output.field
                     ].sum_type()
+                    if output.cumulative:
+                        dtype = DataType.INT64 if output.count else plan.types[
+                            output.field
+                        ].cum_sum_type()
                     results[i] = Series.full_null(output.name.copy(), dtype, 0)
         for field in range(len(plan.fields) if src.height() else 0):
             comptime for k in range(len(ROW_INTEGER_TYPES)):

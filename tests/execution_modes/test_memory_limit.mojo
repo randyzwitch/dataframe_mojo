@@ -7,6 +7,7 @@ from std.testing import assert_equal, assert_true
 from dataframe import (
     Column,
     DataFrame,
+    DataType,
     Expr,
     Series,
     col,
@@ -15,6 +16,7 @@ from dataframe import (
     memory_usage,
     set_memory_limit,
 )
+from dataframe.kernels.dummies import indicator_bytes
 from dataframe.storage.allocation import release_retained
 from dataframe.storage.memory_limit import (
     UNLIMITED,
@@ -239,6 +241,96 @@ def test_a_wide_projection_holds_memory_by_the_column() raises:
         set_memory_limit(default)
         assert_equal(message, String())
         assert_equal(last, 2000)
+
+
+def _dummies_raise(frame: DataFrame, columns: List[String]) raises -> String:
+    try:
+        _ = frame.to_dummies(columns)
+    except e:
+        return String(e)
+    return String()
+
+
+def test_one_hot_output_is_sized_before_it_is_allocated() raises:
+    # 100,000 rows of 2,000 distinct values: 200 MB of indicator columns
+    # (#1815). `few` has 3 values: 300 KB.
+    var rows = 100_000
+    var many = List[Int64](capacity=rows)
+    var few = List[Int64](capacity=rows)
+    for i in range(rows):
+        many.append(Int64(i % 2000))
+        few.append(Int64(i % 3))
+    var frame = DataFrame(
+        [
+            Series("few", Column[Int64](few^)),
+            Series("many", Column[Int64](many^)),
+        ]
+    )
+    var default = memory_limit()
+    release_retained()
+    var before = memory_usage()
+    # Room for the encoding's own work, a quarter of the output's size.
+    set_memory_limit(memory_observation().effective_used() + 50_000_000)
+    var message = _dummies_raise(frame, ["few", "many"])
+    # The size is the whole output's, whatever was encoded before it, and
+    # nothing of the refused output stays counted.
+    release_retained()
+    var held = memory_usage() - before
+    # The column that fits is encoded under the same limit.
+    var fits = String()
+    var ones = Int64(0)
+    try:
+        var encoded = frame.to_dummies(["few"])
+        ones = encoded.column("few_1").cast(DataType.INT64).sum().int64()
+    except e:
+        fits = String(e)
+    set_memory_limit(default)
+    assert_true(_is_out_of_memory(message), message)
+    assert_true("to_dummies of column many" in message, message)
+    assert_true("100000 rows and 2000 distinct values" in message, message)
+    assert_true("190.7 MiB" in message, message)
+    assert_true("set_memory_limit" in message, message)
+    assert_true(held < 1_000_000, String(held))
+    assert_equal(fits, String())
+    assert_equal(ones, 33_333)
+
+
+def test_one_hot_output_is_counted_once() raises:
+    # 10 indicator columns of 100,000 rows: 1 MB, counted as the columns
+    # that hold it and not also as the size reserved to build them.
+    var rows = 100_000
+    var values = List[Int64](capacity=rows)
+    for i in range(rows):
+        values.append(Int64(i % 10))
+    var frame = DataFrame([Series("v", Column[Int64](values^))])
+    release_retained()
+    var before = memory_usage()
+    var encoded = frame.to_dummies()
+    release_retained()
+    var held = memory_usage() - before
+    # The input is still held, so the growth is the output alone.
+    assert_equal(frame.height(), rows)
+    assert_equal(encoded.width(), 10)
+    assert_true(held >= 1_000_000, String(held))
+    assert_true(held < 2_000_000, String(held))
+
+
+def test_one_hot_size_is_checked_arithmetic() raises:
+    assert_equal(indicator_bytes(0, 0), 0)
+    assert_equal(indicator_bytes(0, 7), 0)
+    assert_equal(indicator_bytes(7, 0), 0)
+    assert_equal(indicator_bytes(1_000_000, 10_000), 10_000_000_000)
+    assert_equal(indicator_bytes(Int.max, 1), Int.max)
+    for values in [2, 3, Int.max]:
+        var message = String()
+        try:
+            _ = indicator_bytes(Int.max // 2 + 1, values)
+        except e:
+            message = String(e)
+        assert_true(_is_out_of_memory(message), message)
+    # No rows: no values, and nothing to reserve.
+    var empty = DataFrame([Series("a", Column[Int64](List[Int64]()))])
+    assert_equal(_dummies_raise(empty, ["a"]), String())
 
 
 def test_memory_observation_platform_and_overlap() raises:

@@ -10,6 +10,8 @@ from dataframe import (
     DataType,
     Expr,
     Series,
+    StringColumn,
+    as_struct,
     col,
     lit,
 )
@@ -148,6 +150,142 @@ def test_rle_id_and_rle() raises:
         [0, 0, 1, 2, 2],
         "text ids",
     )
+
+
+def test_runs_of_every_type_follow_value_equality() raises:
+    """One pattern of runs written in each storage type: a, a, null, null,
+    b, a, a, b, b, null. Runs are found by comparing each row with the one
+    before it as stored (numbers, strings' bytes, categorical codes), so
+    every type gives the same runs; a struct takes the general path and
+    agrees. In Float64 `a` alternates 0.0 and -0.0, in Float32 it is NaN:
+    one value each. In the short strings `a` is the empty string, which is
+    not a null; the long strings differ in their last byte only."""
+    var nan = Float64(0) / Float64(0)
+    var valid: List[Bool] = [
+        True,
+        True,
+        False,
+        False,
+        True,
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+    var whole = Column[Int64]([7, 7, 0, 5, 9, 7, 7, 9, 9, 7], valid.copy())
+    var zeros = Column[Float64](
+        [0.0, -0.0, 1.0, 0.0, 2.5, -0.0, 0.0, 2.5, 2.5, 0.0], valid.copy()
+    )
+    var nans = Column[Float64](
+        [nan, nan, 1.0, nan, 1.5, nan, nan, 1.5, 1.5, nan], valid.copy()
+    )
+    var short = Column[String](
+        ["", "", "x", "", "x", "", "", "x", "x", ""], valid.copy()
+    )
+    var stem = String("a value too long to be held inside its descriptor ")
+    var long = List[String]()
+    for letter in ["a", "a", "b", "b", "b", "a", "a", "b", "b", "a"]:
+        long.append(stem + letter)
+    var flags = Column[Bool](
+        [True, True, False, True, False, True, True, False, False, True],
+        valid.copy(),
+    )
+    var frame = DataFrame(
+        [
+            Series("i64", whole^),
+            Series("zeros", zeros^),
+            Series("nans", nans^),
+            Series("short", short^),
+            Series("long", Column[String](long^, valid.copy())),
+            Series("flags", flags^),
+            Series("g", Column[Int64]([1, 1, 1, 2, 2, 2, 2, 1, 1, 1])),
+        ]
+    ).with_columns(
+        [
+            col("i64").cast(DataType.INT8).alias("i8"),
+            col("i64").cast(DataType.UINT64).alias("u64"),
+            col("i64").cast(DataType.INT128).alias("i128"),
+            col("i64").cast(DataType.decimal(10, 2)).alias("decimal"),
+            col("i64").cast(DataType.DATE).alias("date"),
+            col("nans").cast(DataType.FLOAT32).alias("f32"),
+            col("nans").cast(DataType.FLOAT16).alias("f16"),
+            col("long").cast(DataType.CATEGORICAL).alias("category"),
+            col("long").cast(DataType.BINARY).alias("binary"),
+            as_struct([col("i64"), col("short")], "record"),
+        ]
+    )
+    # The same strings held as views: a descriptor per row over shared bytes.
+    var viewed = List[Series]()
+    var texts: List[String] = ["short", "long"]
+    for name in texts:
+        var strings = frame.column(name)._data[StringColumn]._as_views()
+        assert_true(strings._is_view_storage())
+        viewed.append(Series(name + "_views", strings^))
+    frame = frame.hstack(viewed)
+    var names: List[String] = [
+        "i64",
+        "i8",
+        "u64",
+        "i128",
+        "decimal",
+        "date",
+        "zeros",
+        "nans",
+        "f32",
+        "f16",
+        "short",
+        "long",
+        "short_views",
+        "long_views",
+        "category",
+        "binary",
+        "flags",
+        "record",
+    ]
+    for name in names:
+        var exprs: List[Expr] = [
+            col(name).rle_id().alias("id"),
+            col(name).rle_id().over("g").alias("by_g"),
+        ]
+        for result in _modes(frame, exprs):
+            _expect(
+                _uints(result.column("id")),
+                [0, 0, 1, 1, 2, 3, 3, 4, 4, 5],
+                name + " id",
+            )
+            _expect(
+                _uints(result.column("by_g")),
+                [0, 0, 1, 0, 1, 2, 2, 2, 2, 3],
+                name + " by_g",
+            )
+        for runs in _modes(frame, [col(name).rle().alias("r")]):
+            var lengths = List[Int]()
+            var nulls = List[Int]()
+            for i in range(runs.height()):
+                var run = runs.column("r").get(i)
+                lengths.append(Int(run.struct_field("len").uint32()))
+                nulls.append(Int(run.struct_field("value").is_null()))
+            _expect(lengths, [2, 2, 1, 2, 2, 1], name + " rle len")
+            # A struct of null fields is a value, not a null.
+            if name != "record":
+                _expect(nulls, [0, 1, 0, 0, 0, 1], name + " rle nulls")
+    # One value spread over every row is one run.
+    var constant = frame.with_columns([lit(Int64(4)).alias("four")])
+    for result in _modes(
+        constant,
+        [
+            col("four").rle_id().alias("id"),
+            col("four").rle_id().over("g").alias("by_g"),
+        ],
+    ):
+        for name in ["id", "by_g"]:
+            _expect(
+                _uints(result.column(name)),
+                [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                "constant " + name,
+            )
+    assert_equal(constant.select_exprs([col("four").rle()]).height(), 1)
 
 
 def test_peaks() raises:

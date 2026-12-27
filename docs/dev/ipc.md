@@ -13,6 +13,9 @@ write_ipc(frame, "subset.arrow", compression="zstd", batch_size=65536)
 var fields = read_ipc_schema("features.arrow")
 ```
 
+[From a raw table to model-ready features](model-features.md) uses an IPC
+file to hand a feature table to Python.
+
 For source checkouts, prepare the native wrapper with `pixi run prepare-native`.
 Library lookup follows [Parquet](parquet.md), including
 `DATAFRAME_PARQUET_LIBRARY`. Older native libraries need rebuilding for the
