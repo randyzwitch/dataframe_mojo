@@ -7,7 +7,14 @@ tests/sql/check_answers.py compares many more queries with DuckDB.
 from std.collections import Dict
 from std.testing import assert_equal, assert_true
 
-from dataframe import Column, DataFrame, Series, sql, to_csv_string
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    Series,
+    sql,
+    to_csv_string,
+)
 
 
 def _frames() raises -> Dict[String, DataFrame]:
@@ -328,6 +335,74 @@ def test_value_subqueries_that_read_the_row() raises:
         "count(*) DESC, g LIMIT 1) g FROM t a ORDER BY i, j",
         "i,g / 1,x / 2,x / 2,x / 4, / 7, / ,",
     )
+
+
+def test_aggregates_of_constants() raises:
+    """A constant has a value at every row of the aggregate's input: the
+    rows of the table, of a group, or those a FILTER keeps."""
+    _gives(
+        "SELECT sum(1) s, count(1 + 1) c, avg(1) a, max(2 + 3) m, min('k') k"
+        " FROM t",
+        "s,c,a,m,k / 6,6,1.0,5,k",
+    )
+    _gives(
+        "SELECT g, sum(2) s, max(2 + 3) m, count(1 + 1) c, avg(3) a FROM t"
+        " GROUP BY g ORDER BY g",
+        "g,s,m,c,a / x,4,5,2,3.0 / y,4,5,2,3.0 / ,4,5,2,3.0",
+    )
+    # i > 1 keeps four rows, one of them in x.
+    _gives(
+        "SELECT sum(1) FILTER (WHERE i > 1) s, count(1 + 1) FILTER (WHERE i >"
+        " 1) c, max(5) FILTER (WHERE i > 100) m FROM t",
+        "s,c,m / 4,4,",
+    )
+    _gives(
+        "SELECT g, sum(1) FILTER (WHERE i > 1) s FROM t GROUP BY g ORDER BY g",
+        "g,s / x,1 / y,1 / ,2",
+    )
+    # Equal values count once.
+    _gives(
+        "SELECT count(DISTINCT 1 + 1) c, min(DISTINCT 4) lo, max(DISTINCT 4)"
+        " hi FROM t",
+        "c,lo,hi / 1,4,4",
+    )
+    # No rows: nothing to add up, and nothing to count. No groups either.
+    _gives(
+        "SELECT sum(1) s, count(1 + 1) c, avg(1) a, max(2) m, count(DISTINCT"
+        " 1 + 1) d FROM t WHERE i > 100",
+        "s,c,a,m,d / ,0,,,0",
+    )
+    _gives("SELECT g, sum(1) s FROM t WHERE i > 100 GROUP BY g", "g,s")
+    # A null constant is null at every row, which aggregates skip.
+    _gives(
+        "SELECT sum(CAST(NULL AS INTEGER)) s, count(CAST(NULL AS INTEGER)) c,"
+        " max(CAST(NULL AS VARCHAR)) m FROM t",
+        "s,c,m / ,0,",
+    )
+    # Over a window, the rows of the partition.
+    _gives(
+        "SELECT g, sum(1) OVER (PARTITION BY g) w, count(1 + 1) OVER () c"
+        " FROM t ORDER BY g LIMIT 3",
+        "g,w,c / x,2,6 / x,2,6 / y,2,6",
+    )
+    _gives(
+        "SELECT g FROM t GROUP BY g HAVING sum(1) > 1 ORDER BY g",
+        "g / x / y / ",
+    )
+    # The types are those of the same aggregate of a column: integers add
+    # up as Int64, and an overflow is an error.
+    var schema = sql(
+        "SELECT sum(1) s, count(1 + 1) c, avg(1) a FROM t", _frames()
+    ).schema()
+    assert_true(schema["s"] == DataType.INT64)
+    assert_true(schema["c"] == DataType.INT64)
+    assert_true(schema["a"] == DataType.FLOAT64)
+    var found = String("no error")
+    try:
+        _ = sql("SELECT sum(9223372036854775807) FROM t", _frames()).collect()
+    except error:
+        found = String(error)
+    assert_true("overflow" in found, found)
 
 
 def test_errors_name_the_form() raises:

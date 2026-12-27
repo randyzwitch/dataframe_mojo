@@ -133,6 +133,9 @@ joins. Two tables are paired row by row only when no equality connects them.
   `first`, `last`, `any_value`, `arg_max`, `arg_min`, `max_by`, `min_by`,
   `bool_and`, `bool_or`, `approx_count_distinct`.
 - `count(DISTINCT x)`, and `FILTER (WHERE ...)` after any aggregate.
+- An aggregate of a constant, which has a value at every row: `sum(1)`
+  counts the rows of each group, and `max(2 + 3)` is 5 for a group with rows
+  and null for an input without any.
 
 ### Window functions
 
@@ -299,6 +302,10 @@ Tracked in [#1896](https://github.com/randyzwitch/dataframe_mojo/issues/1896).
   a frame that is part of the partition.
 - `nth_value` over a `RANGE` frame that starts at the current row, and
   `nth_value` with `IGNORE NULLS`.
+- An aggregate of a constant, such as `sum(1)`, over a frame that is part of
+  the partition
+  ([#2274](https://github.com/randyzwitch/dataframe_mojo/issues/2274));
+  `count(1)` counts the frame's rows.
 - Frame offsets that are not whole-number literals, and `EXCLUDE` other than
   `EXCLUDE NO OTHERS`.
 
