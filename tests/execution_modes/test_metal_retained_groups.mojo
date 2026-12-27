@@ -261,7 +261,7 @@ def test_retained_group_constant_map_does_not_consume_budget() raises:
     var result = outcome.take()
     assert_equal(result.height(), 1)
     assert_equal(result.item(0, "k").int32(), Int32(3))
-    assert_equal(result.item(0, "total").int32(), Int32(3 * N))
+    assert_equal(result.item(0, "total").int64(), Int64(3 * N))
     assert_equal(result.item(0, "present").int64(), Int64(N))
     assert_equal(obs[].upload_bytes.load(), Int64(64))
     assert_equal(obs[].completed_launches.load(), Int64(1))

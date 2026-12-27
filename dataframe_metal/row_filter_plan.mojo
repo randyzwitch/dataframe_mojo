@@ -78,7 +78,7 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
             if input.op == COL and input.text not in names:
                 return None
         var combine = len(code) != 0
-        if not _emit(expr, at, frame, clauses, code):
+        if not _emit(expr, at, frame, clauses, code, allow_temporal=True):
             return None
         if combine:
             code.append(-1)

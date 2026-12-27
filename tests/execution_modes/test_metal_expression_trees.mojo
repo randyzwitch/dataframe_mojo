@@ -193,8 +193,8 @@ def test_metal_expression_trees_nullable_sliced_chunked_and_fused() raises:
                     )
                     if kind == 0:
                         assert_equal(
-                            answer.item(0, "s").int32(),
-                            Int32(74 if filtered else 78),
+                            answer.item(0, "s").int64(),
+                            Int64(74 if filtered else 78),
                         )
                         assert_equal(
                             answer.item(0, "lo").int32(),
@@ -282,10 +282,7 @@ def test_metal_expression_tree_checked_faults_masks_ieee_and_rounding() raises:
         same_outcome(fault)
         var safe = frame.lazy().filter(col("p") > 0).select(value.sum())
         var answer = execute_timed(safe)[0].copy()
-        if kind == 0:
-            assert_equal(answer.item().int32(), Int32(4))
-        else:
-            assert_equal(answer.item().int64(), Int64(4))
+        assert_equal(answer.item().int64(), Int64(4))
     var tiny = bitcast[DType.float32](UInt32(1))
     var small = DataFrame([Series("f", Column[Float32]([tiny, 1]))])
     var expression = (col("f") * 0.5) + 1
@@ -314,7 +311,7 @@ def test_metal_expression_tree_checked_faults_masks_ieee_and_rounding() raises:
 # requires: metal
 def test_metal_expression_tree_fixed_topologies_keep_native_semantics() raises:
     from tests.support.metal_outcomes import require_metal
-    from tests.support.metal_matrix_reference import _typed
+    from tests.support.metal_matrix_reference import _typed, _typed_sum
     from dataframe_metal.handoff import execute_timed
 
     var runtime = require_metal()
@@ -359,7 +356,7 @@ def test_metal_expression_tree_fixed_topologies_keep_native_semantics() raises:
             var valid = List[Bool]([True])
             var expected = DataFrame(
                 [
-                    _typed(kind, "s", List[Float64]([value * 2]), valid),
+                    _typed_sum(kind, "s", List[Float64]([value * 2]), valid),
                     Series("n", Column[Int64]([Int64(2)])),
                     Series("avg", Column[Float64]([value])),
                     _typed(kind, "lo", List[Float64]([value]), valid),

@@ -58,6 +58,32 @@ def compare(plan: LazyFrame, expected: DataFrame, require_gpu: Bool) raises:
                 "reason",
                 report.item(i, "fallback_reason").string(),
             )
+            if (
+                report.item(i, "pipeline").int64()
+                == report.item(i, "node").int64()
+                and completed > 0
+            ):
+                print(
+                    "    waits",
+                    report.item(i, "device_waits").int64(),
+                    "uploaded bytes",
+                    report.item(i, "upload_bytes").int64(),
+                    "downloaded bytes",
+                    report.item(i, "download_bytes").int64(),
+                    "peak reserved bytes",
+                    report.item(i, "peak_reserved_bytes").int64(),
+                )
+                if report.item(i, "phase_timing_kind").string() == "host_wall":
+                    print(
+                        "    host setup ms",
+                        report.item(i, "context_wall_ms").float64(),
+                        "input ms",
+                        report.item(i, "input_wall_ms").float64(),
+                        "device work and synchronization ms",
+                        report.item(i, "device_work_wall_ms").float64(),
+                        "host finish ms",
+                        report.item(i, "finish_wall_ms").float64(),
+                    )
         if engine == "accel":
             assert_equal(used_metal, require_gpu)
 
@@ -96,18 +122,27 @@ def main() raises:
                     "result_used",
                     "gpu_completed_launches",
                     "fallback_reason",
+                    "device_waits",
+                    "upload_bytes",
+                    "download_bytes",
                     "peak_reserved_bytes",
                 ]
             )
         )
         return
-    var n = Int(String(args[1])) if len(args) > 1 else 196613
+    var checked = len(args) > 1 and String(args[1]) == "--require-calibration"
+    if checked:
+        var status = calibration_status()
+        if status != "Metal calibration identity matches":
+            raise Error("Expected a matching local profile. " + status)
+    var at = 2 if checked else 1
+    var n = Int(String(args[at])) if len(args) > at else 196613
     if n < 32 or n > 100_000_000:
         raise Error("Choose between 32 and 100 million rows")
     var values = List[Int32](capacity=n)
     var buckets = List[Int32](capacity=n)
     var valid = List[Bool](capacity=n)
-    var total = Int32(0)
+    var total = Int64(0)
     var sums = List[Int64](length=3, fill=0)
     for i in range(n):
         var v = Int32(i % 16 - 8)
@@ -119,7 +154,7 @@ def main() raises:
         if i % 5 != 0:
             sums[2] += Int64(v)
         if i % 4 != 0:
-            total += v
+            total += Int64(v)
     var frame = DataFrame(
         [
             Series("i", Column[Int32](values.copy())),
@@ -131,7 +166,8 @@ def main() raises:
     var query = (
         frame.lazy().filter(col("p") > 0).select(col("i").sum().alias("sum"))
     )
-    compare(query, DataFrame([Series("sum", Column[Int32]([total]))]), True)
+    # A sum of Int32 values is Int64.
+    compare(query, DataFrame([Series("sum", Column[Int64]([total]))]), True)
 
     print("Median (CPU)")
     var median = frame.lazy().select(col("i").median().alias("middle"))

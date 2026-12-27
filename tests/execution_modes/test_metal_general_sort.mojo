@@ -2,7 +2,7 @@
 # contract-group: execution.backends
 from std.memory import ArcPointer, bitcast
 from std.testing import assert_equal, assert_true
-from dataframe import Column, DataFrame, LazyFrame, Series
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.general_sort_plan import SORT_DTYPES, plan_general_sort
 from dataframe_metal.general_sort_reduce import execute_general_sort
@@ -144,6 +144,66 @@ def test_metal_general_sort_signed_unsigned_limbs_and_nulls() raises:
             var last_expected = frame.take([3, 1, 4, 2, 0, 5, 6])
             assert_true(_cpu_result(last).equals(last_expected))
             _ = _rank(last, last_expected)
+
+
+# requires: metal
+def test_metal_general_sort_temporal_physical_ticks_mixed_order_and_nulls() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "day_key",
+                Column[Int64](
+                    [3, -1, 2, 3, 0, 2, -1, 1],
+                    [True, True, True, False, True, True, True, True],
+                ),
+            ).with_dtype(DataType.DATE),
+            Series(
+                "instant",
+                Column[Int64](
+                    [9, 2, 5, 1, 5, 8, 2, 0],
+                    [True, True, True, True, True, False, True, True],
+                ),
+            ).with_dtype(DataType.datetime("ns", "UTC")),
+            Series(
+                "elapsed",
+                Column[Int64](
+                    [4, -2, 1, 4, 0, 1, -2, 3],
+                    [True, True, True, True, True, True, False, True],
+                ),
+            ).with_dtype(DataType.duration("ms")),
+            Series(
+                "clock",
+                Column[Int64](
+                    [7, 3, 3, 1, 9, 7, 3, 1],
+                    [True, True, True, True, False, True, True, True],
+                ),
+            ).with_dtype(DataType.TIME),
+            Series("row_id", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7])),
+        ]
+    )
+    var q = frame.lazy().sort(
+        ["day_key", "instant", "elapsed", "clock"],
+        descending=[False, True, False, True],
+        nulls_last=[True, False, False, True],
+        maintain_order=True,
+    )
+    var expected = _cpu_result(q)
+    var actual = _rank(q, expected)
+    assert_true(q.collect(accelerator=runtime).equals(expected))
+    for name in ["day_key", "instant", "elapsed", "clock"]:
+        var by_time = frame.lazy().sort(
+            [name], nulls_last=True, maintain_order=True
+        )
+        _ = _rank(by_time, _cpu_result(by_time), False)
+    assert_true(actual.column("day_key").dtype() == DataType.DATE)
+    assert_true(
+        actual.column("instant").dtype() == DataType.datetime("ns", "UTC")
+    )
+    assert_true(actual.column("elapsed").dtype() == DataType.duration("ms"))
+    assert_true(actual.column("clock").dtype() == DataType.TIME)
 
 
 # requires: metal
