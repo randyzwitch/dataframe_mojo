@@ -287,14 +287,19 @@ struct _Parser(Movable):
             )
         )
 
-    def expr_list(mut self, close: String) raises -> List[Int]:
-        """Comma-separated expressions, possibly none, up to `close`."""
+    def expr_items(mut self, close: String) raises -> List[Int]:
+        """Comma-separated expressions, possibly none, before `close`."""
         var items = List[Int]()
         if not self.at_symbol(close):
             while True:
                 items.append(self.expr())
                 if not self.take_symbol(","):
                     break
+        return items^
+
+    def expr_list(mut self, close: String) raises -> List[Int]:
+        """Comma-separated expressions, possibly none, up to `close`."""
+        var items = self.expr_items(close)
         if self.at_word("order"):
             raise self.error("ORDER BY inside a function is not supported")
         self.expect_symbol(close)
@@ -1285,6 +1290,7 @@ struct _Parser(Movable):
 
     def call(mut self, start: Int) raises -> Int:
         var node = SqlExpr(CALL, start, start, self.take_text().lower())
+        var nulls_at = -1
         self.expect_symbol("(")
         if node.text == "position":
             # POSITION(needle IN haystack) is strpos(haystack, needle).
@@ -1329,7 +1335,24 @@ struct _Parser(Movable):
             node.flag = self.take_word("distinct")
             if not node.flag:
                 _ = self.take_word("all")
-            node.args = self.expr_list(")")
+            var option_first = (
+                self.at_word("ignore") or self.at_word("respect")
+            ) and self.at_word("nulls", 1)
+            if not option_first:
+                node.args = self.expr_items(")")
+            # lag(x, 2 IGNORE NULLS): the option follows the arguments.
+            var option = self.start()
+            if (
+                self.at_word("ignore") or self.at_word("respect")
+            ) and self.at_word("nulls", 1):
+                nulls_at = option
+                if self.at_word("ignore"):
+                    node.extra = "ignore nulls"
+                self.advance()
+                self.advance()
+            if self.at_word("order"):
+                raise self.error("ORDER BY inside a function is not supported")
+            self.expect_symbol(")")
         if self.at_word("filter") and self.at_symbol("(", 1):
             self.advance()
             self.advance()
@@ -1344,6 +1367,13 @@ struct _Parser(Movable):
                 window.base = self.name("a window name or '(' after OVER")
                 self.tree.windows.append(window^)
                 node.window = len(self.tree.windows) - 1
+        if nulls_at >= 0 and node.window < 0:
+            # Which rows come before a row is only defined in a window.
+            raise self.error_at(
+                nulls_at,
+                "IGNORE NULLS and RESPECT NULLS need a window function, with"
+                " OVER",
+            )
         node.end = self.last_end()
         return self.add(node^)
 
@@ -1374,8 +1404,20 @@ struct _Parser(Movable):
             else:
                 window.from_bound = self.frame_bound(window.from_offset)
                 window.to_bound = "current row"
-            if self.at_word("exclude"):
-                raise self.error("EXCLUDE in a window is not supported")
+            if (
+                self.at_word("exclude")
+                and self.at_word("no", 1)
+                and self.at_word("others", 2)
+            ):
+                # Leaves every row of the frame in, as no EXCLUDE does.
+                self.advance()
+                self.advance()
+                self.advance()
+            elif self.at_word("exclude"):
+                raise self.error(
+                    "EXCLUDE in a window is not supported yet, other than"
+                    " EXCLUDE NO OTHERS"
+                )
         self.expect_symbol(")")
         self.tree.windows.append(window^)
         return len(self.tree.windows) - 1
