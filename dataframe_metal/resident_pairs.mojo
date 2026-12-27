@@ -1,0 +1,161 @@
+"""Exact paired statistics over owned resident Int32 columns."""
+from std.math import nan, sqrt
+from dataframe import DataFrame, Expr, Column, DataType, Series, LazyFrame
+from dataframe.expr import CORR, COV, COL
+from .accelerator.gpu.erased_input import NumericView, resident_view
+from .accelerator.gpu.filter_sum import BLOCK_SIZE
+from .accelerator.gpu.paired import PAIR_WORDS, pair_partials
+from .accelerator.gpu.query_scope import Scope
+from .accelerator.gpu.reduction_inputs import _partials
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import (
+    NativeColumn,
+    NativeColumnAny,
+    _NativeReservation,
+)
+from .row_filter_plan import plan_row_filter
+from .row_filter_reduce import enqueue_filter_mask, FilterMask
+
+
+def _partials_on_device(
+    scope: Scope,
+    columns: Dict[String, NativeColumnAny],
+    region: LazyFrame,
+    x: NativeColumn[DType.int32],
+    y: NativeColumn[DType.int32],
+) raises -> List[Int64]:
+    comptime if not METAL_TARGET:
+        raise Error("Resident paired statistics require Metal")
+    else:
+        var rows = x.length
+        var filtered = len(region._plan._nodes) > 1
+        var filter_plan = plan_row_filter(region)
+        if filtered and not filter_plan:
+            raise Error("Unsupported resident pair filter")
+        if not rows:
+            return List[Int64]()
+        var groups = _partials(rows)
+        var words = groups * PAIR_WORDS
+        var bytes = words * 8
+        var scratch = _NativeReservation(
+            scope, 2 * bytes + 5, owned=bytes + 5, staging=bytes
+        )
+        var ctx = scope.context()
+        var dummy = ctx.enqueue_create_buffer[DType.uint8](1)
+        var flags = ctx.enqueue_create_buffer[DType.uint32](1)
+        var device = ctx.enqueue_create_buffer[DType.int64](words)
+        var host = List[Int64](unsafe_uninit_length=words)
+        var xb = x.validity()
+        var yb = y.validity()
+        var inputs = List[NumericView]()
+        var mask = Optional[FilterMask]()
+        try:
+            if filtered:
+                ref plan = filter_plan.value()
+                for name in plan.inputs:
+                    inputs.append(resident_view(columns[name], dummy))
+                mask = enqueue_filter_mask(
+                    ctx, scope, plan, [inputs.copy()], dummy, rows
+                )
+            ctx.enqueue_function[pair_partials](
+                x.values().create_sub_buffer[DType.int32](x.value_offset, rows),
+                y.values().create_sub_buffer[DType.int32](y.value_offset, rows),
+                xb.value() if xb else dummy,
+                yb.value() if yb else dummy,
+                mask.value().flags if mask else flags,
+                device,
+                UInt32(rows),
+                UInt32(groups * BLOCK_SIZE),
+                UInt32(Bool(xb))
+                | (UInt32(Bool(yb)) << 1)
+                | (UInt32(filtered) << 2),
+                UInt32(x.validity_bit_offset),
+                UInt32(y.validity_bit_offset),
+                grid_dim=groups,
+                block_dim=BLOCK_SIZE,
+            )
+            scope.record_launches()
+            scope.enqueue_download(ctx, device, host.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (dummy^, flags^, device^, inputs^, mask^, host^, scratch^)
+            raise error^
+        _ = (dummy^, flags^, device^, inputs^, mask^, scratch^)
+        return host^
+
+
+def resident_pairs(
+    scope: Scope,
+    columns: Dict[String, NativeColumnAny],
+    region: LazyFrame,
+    exprs: List[Expr],
+) raises -> DataFrame:
+    var names = List[String]()
+    for expr in exprs:
+        if len(expr._nodes) != 3:
+            raise Error("Expected paired reductions on two columns")
+        ref root = expr._nodes[2]
+        if (
+            expr._nodes[0].op != COL
+            or expr._nodes[1].op != COL
+            or root.left != 0
+            or root.right != 1
+            or not (
+                (root.op == CORR and root.text == "pearson")
+                or (root.op == COV and root.integer >= 0)
+            )
+            or expr._name in names
+        ):
+            raise Error(
+                "Expected distinct names and Pearson corr or cov with nonnegative ddof"
+            )
+        names.append(expr._name.copy())
+        for i in range(2):
+            ref name = expr._nodes[i].text
+            if (
+                name != exprs[0]._nodes[i].text
+                or name not in columns
+                or columns[name].logical != DataType.INT32
+            ):
+                raise Error("Expected one pair of resident Int32 columns")
+    var parts = _partials_on_device(
+        scope,
+        columns,
+        region,
+        columns[exprs[0]._nodes[0].text]._storage[NativeColumn[DType.int32]],
+        columns[exprs[0]._nodes[1].text]._storage[NativeColumn[DType.int32]],
+    )
+    var totals = List[Int128](length=PAIR_WORDS, fill=0)
+    for at in range(0, len(parts), PAIR_WORDS):
+        for i in range(PAIR_WORDS):
+            totals[i] += Int128(parts[at + i])
+    # With fewer than 2**31 rows the centered numerators require at most
+    # 126 signed bits. Center exactly before converting to Float64.
+    var n = totals[0]
+    var xx = n * ((totals[3] << 32) + totals[4]) - totals[1] * totals[1]
+    var yy = n * ((totals[5] << 32) + totals[6]) - totals[2] * totals[2]
+    var xy = n * ((totals[7] << 32) + totals[8]) - totals[1] * totals[2]
+    var r = nan[DType.float64]()
+    if n > 1 and xx > 0 and yy > 0:
+        r = xy.cast[DType.float64]() / sqrt(
+            xx.cast[DType.float64]() * yy.cast[DType.float64]()
+        )
+    var outputs = List[Series]()
+    for expr in exprs:
+        ref root = expr._nodes[2]
+        if root.op == CORR:
+            outputs.append(Series(expr._name, Column[Float64]([r])))
+        else:
+            var divisor = n - Int128(root.integer)
+            var cov = Float64(0)
+            if divisor > 0:
+                cov = (
+                    xy.cast[DType.float64]()
+                    / (n * divisor).cast[DType.float64]()
+                )
+            outputs.append(Series(expr._name, Column[Float64]([cov], [n > 0])))
+    return DataFrame(outputs^)

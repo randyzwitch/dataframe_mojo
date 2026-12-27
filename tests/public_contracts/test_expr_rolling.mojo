@@ -7,14 +7,17 @@ from dataframe import (
     DataFrame,
     DataType,
     Expr,
+    ListColumn,
     Series,
     StringColumn,
     all,
     col,
     len as row_len,
+    lit,
     sum_horizontal,
     when,
 )
+from tests.support.coverage_compare import assert_frame
 from tests.support.coverage_generators import chunk_layout
 
 # A null in an expected column.
@@ -206,6 +209,72 @@ def test_over_inside_a_window_stays_in_it() raises:
     assert_equal(windows.item(4, "x").int64(), 35)
 
 
+def test_unreduced_expressions_give_each_window_as_a_list() raises:
+    """A value per row of the window: the list of them (#1774), as
+    `DataFrame.rolling(...).agg` gives. The expected values are Polars
+    2.0's."""
+    var frame = _source()
+    var exprs: List[Expr] = [
+        col("x").rolling("t", "3d").alias("r"),
+        col("x").cum_sum().rolling("t", "3d").alias("c"),
+        col("x").rolling("t", "3d").over("g").alias("o"),
+    ]
+    var expected = DataFrame(
+        [
+            Series(
+                "r",
+                ListColumn(
+                    [Int64(0), 1, 3, 5, 7, 8],
+                    Series(
+                        "item",
+                        Column[Int64](
+                            [1, 1, 0, 0, 3, 3, 4, 5],
+                            [True, True, False, False, True, True, True, True],
+                        ),
+                    ),
+                ),
+            ),
+            Series(
+                "c",
+                ListColumn(
+                    [Int64(0), 1, 3, 5, 7, 8],
+                    Series(
+                        "item",
+                        Column[Int64](
+                            [1, 1, 0, 0, 3, 3, 7, 5],
+                            [True, True, False, False, True, True, True, True],
+                        ),
+                    ),
+                ),
+            ),
+            Series(
+                "o",
+                ListColumn(
+                    [Int64(0), 1, 2, 3, 4, 5],
+                    Series(
+                        "item",
+                        Column[Int64](
+                            [1, 0, 3, 4, 5], [True, False, True, True, True]
+                        ),
+                    ),
+                ),
+            ),
+        ]
+    )
+    assert_frame(frame.select_exprs(exprs), expected)
+    assert_frame(chunk_layout(frame).select_exprs(exprs), expected)
+    # A literal reads no rows: every window's value is the literal.
+    _check(frame, lit(Int64(7)).rolling("t", "3d"), [7, 7, 7, 7, 7])
+    for optimize in [False, True]:
+        for streaming in [False, True]:
+            assert_frame(
+                frame.lazy()
+                .select_exprs(exprs)
+                .collect(optimize=optimize, streaming=streaming, engine="cpu"),
+                expected,
+            )
+
+
 def test_rejected_windows() raises:
     var frame = _source()
     var sum = col("x").sum()
@@ -220,8 +289,6 @@ def test_rejected_windows() raises:
         _ = late.select(sum.rolling("late", "3d"))
     with assert_raises(contains="Date or Datetime index"):
         _ = frame.select(sum.rolling("g", "3d"))
-    with assert_raises(contains="reduces each window"):
-        _ = frame.select(col("x").rolling("t", "3d"))
     with assert_raises(contains="must be positive"):
         _ = frame.select(sum.rolling("t", "0d"))
     with assert_raises(contains="closed must be"):
