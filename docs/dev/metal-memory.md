@@ -88,3 +88,19 @@ final result can still grow with the data. An upload that cannot fit even one
 row propagates the budget refusal to the caller. Other execution errors are
 propagated immediately. Explicit mask-format probes keep a single window so
 their reported allocation remains comparable.
+
+## Diagnosing a rejected readback
+
+A live input mapping and a private copy can coexist with the original CPU
+column. At zero `budget_headroom`, a host readback that needs temporary
+storage can still fail even when the process has free memory. The caller can
+keep using the original frame on CPU. A device operator can also synchronize,
+recycle its private scratch and release the reservation before retrying a
+readback. The released bytes become available to the query even when the
+service keeps the allocation idle for a later query.
+
+The [combined pressure test](../../tests/execution_modes/test_mojo_gpu_scratch_pool.mojo)
+checks both limits, a rejected readback and a successful retry with the same
+input owners. It also checks reuse on the next query. Physical footprint
+can fluctuate independently of the query, so the test checks the headroom
+calculation without requiring a particular change in OS-reported bytes.

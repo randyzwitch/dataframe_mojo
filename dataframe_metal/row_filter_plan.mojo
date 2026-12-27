@@ -254,7 +254,7 @@ def plan_row_filter(region: LazyFrame) raises -> Optional[RowFilterPlan]:
                 code.append(-1)
             continue
         var combine = len(code) != 0
-        if not _emit(expr, at, frame, clauses, code):
+        if not _emit(expr, at, frame, clauses, code, allow_temporal=True):
             return None
         if combine:
             code.append(-1)

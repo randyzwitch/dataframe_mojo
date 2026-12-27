@@ -142,13 +142,13 @@ def filter_join_input(plan: JoinedFilterSum) raises -> LazyFrame:
 def _finish_sum(
     spec: FilterSum, total: Int64, count: Int64
 ) raises -> DataFrame:
-    if total > Int64(Int32.max) or total < Int64(Int32.min):
-        raise data_fault("int32 expression sum overflow")
+    # The Int32 column's sum is Int64 (`DataType.sum_type`), which the
+    # device's 64-bit total already is.
     return DataFrame(
         [
             Series(
                 spec.output,
-                Column[Int32]([Int32(total)], [count >= Int64(spec.min_count)]),
+                Column[Int64]([total], [count >= Int64(spec.min_count)]),
             )
         ]
     )

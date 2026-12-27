@@ -176,7 +176,7 @@ def test_metal_row_rolling_native_integer_widths_and_nullable_unsigned() raises:
             ]
         )
         var out = q.collect(engine="cpu")
-        comptime R = DType.int64 if size_of[Scalar[D]]() <= 2 else D
+        comptime R = DType.int64 if size_of[Scalar[D]]() <= 4 else D
         assert_equal(out.item(1, "s").numeric[R](), Scalar[R](15))
         assert_equal(out.item(1, "m").float64(), Float64(7.5))
         _assert_device(q, out, True)
@@ -293,3 +293,74 @@ def test_metal_row_rolling_budgets_only_a_tile_of_result_staging() raises:
         assert_true(actual.equals(expected))
         assert_equal(stats[].download_bytes.load(), Int64(rows * 16 * 2))
         assert_true(stats[].completed_launches.load() > 2)
+
+
+# requires: metal
+def test_metal_rolling_batch_tail_and_single_tile_budget() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var frame = DataFrame([_part(0, 65539)])
+    var outputs: List[Expr] = [
+        col("x").rolling_sum(2).alias("a"),
+        col("x").rolling_mean(3, 1, center=True).alias("b"),
+        col("x").rolling_sum(4).alias("c"),
+        col("x").rolling_mean(5).alias("d"),
+        col("x").rolling_sum(6).alias("e"),
+    ]
+    var q = frame.lazy().select_exprs(outputs)
+    var expected = q.collect(engine="cpu")
+    comptime if METAL_TARGET:
+        var single = frame.lazy().select_exprs([outputs[0].copy()])
+        var stats = ArcPointer(DeviceObservation())
+        single._plan._device_observation = stats
+        _ = execute_row_rolling(single, False)
+        var budget = Int(stats[].peak_reserved_bytes.load())
+        for tight in [False, True]:
+            var observed = ArcPointer(DeviceObservation())
+            q._plan._device_observation = observed
+            if tight:
+                q._plan._device_memory_limit = budget
+            var result = execute_row_rolling(q, False)
+            assert_true(result[0].equals(expected))
+            # One copy wait, then two tiles for each batch of four or one.
+            assert_equal(observed[].waits.load(), Int64(11 if tight else 5))
+
+
+# requires: metal
+def test_metal_cumulative_integer_windows_share_nullable_prefixes() raises:
+    from tests.support.metal_outcomes import require_metal, same_outcome
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [Series._from_chunks([_part(0, 129), _part(129, 16387)])]
+    )
+    var exprs: List[Expr] = [
+        col("x").cum_sum().alias("prefix"),
+        col("x").cum_sum(True).alias("suffix"),
+        col("x").cum_count().alias("n"),
+        col("x").cum_count(True).alias("rn"),
+        col("x").rolling_mean(7, 1).alias("avg"),
+    ]
+    var q = frame.lazy().select_exprs(exprs)
+    var expected = q.collect(engine="cpu")
+    _assert_device(q, expected, True)
+    assert_true(q.collect(accelerator=runtime).equals(expected))
+    var empty = frame.clear().lazy().select_exprs(exprs)
+    _assert_device(empty, empty.collect(engine="cpu"), False)
+    comptime types: Array[DType, 5] = [
+        DType.int8,
+        DType.uint16,
+        DType.int32,
+        DType.uint32,
+        DType.uint64,
+    ]
+    comptime for k in range(len(types)):
+        comptime D = types[k]
+        var values = Column[Scalar[D]](
+            [Scalar[D](3), 0, 5, 7, 1], [True, False, True, True, True]
+        )
+        var small = DataFrame([Series("x", values^)]).lazy().select_exprs(exprs)
+        _assert_device(small, small.collect(engine="cpu"), True)
+    var overflow = DataFrame([Series("x", Column[Int32]([Int32.max, 1, -1]))])
+    same_outcome(overflow.lazy().select(col("x").cum_sum()))

@@ -38,6 +38,7 @@ from dataframe.planning.model import (
     JOIN,
     SCAN_FRAME,
     SELECT,
+    SHIFT,
     SORT,
     WITH_COLUMNS,
 )
@@ -85,7 +86,7 @@ def _placement(
 
 
 def _handoff_kind(kind: Int) -> Bool:
-    return kind in [SELECT, AGG, FILTER, WITH_COLUMNS, SORT, JOIN]
+    return kind in [SELECT, AGG, FILTER, WITH_COLUMNS, SORT, JOIN, SHIFT]
 
 
 def plan_handoff_region(

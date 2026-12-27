@@ -51,6 +51,7 @@ from .expr import (
     SHIFT,
     _node,
     _set_node_children,
+    reduces_no_rows,
     LIT_INT,
     LIT_FLOAT,
     LIT_BOOL,
@@ -195,7 +196,7 @@ from .categorical import (
     gather,
     recode,
 )
-from .binding import BoundExpr, bind, ROWS, AGGREGATE, SCALAR
+from .binding import BoundExpr, bind, op_name, ROWS, AGGREGATE, SCALAR
 from .window import window_op, interpolate_by_op, rolling_by_op, ewm_by_op
 from dataframe.kernels.fusion import fused
 from dataframe.kernels.temporal import dt_op, temporal_binary
@@ -634,7 +635,9 @@ def _eval[
     if is_window(node.op) or node.op == OVER:
         return aggregates[index].slice(offset, length)
     if is_reduction(node.op):
-        if grouped:
+        # One value per group; a constant's reduction is one value for
+        # every group.
+        if grouped and bound.shapes[index] != SCALAR:
             return aggregates[index].slice(offset, length)
         return aggregates[index].copy()
     if node.op == WHEN:
@@ -889,7 +892,9 @@ def _eval[
         )
     var left_type = bound.dtypes[node.left]
     var right_type = bound.dtypes[node.right]
-    if bound.dtypes[index].is_list_like():
+    # A fill picks whole lists, row by row; it is not arithmetic on their
+    # elements.
+    if bound.dtypes[index].is_list_like() and node.op != FILL_NULL:
         return list_arithmetic(
             node.op,
             _logical(left, left_type),
@@ -1848,10 +1853,17 @@ def _feed[
 struct _ReduceInputs(Movable):
     """What every task of one reduction reads, held once and shared: each
     task keeps only a reference, so a task costs no copy of the
-    expression or the column list."""
+    expression or the column list.
 
-    var bound: BoundExpr
-    var columns: List[Series]
+    The bound expression and the column list are themselves shared: an
+    expression that holds many reductions is one bound expression that
+    each of its reductions reads a different node of, and every reduction
+    of a plan reads the same columns. Holding a reference to each makes a
+    reduction cost its own node, not a copy of the whole expression and a
+    copy of every column's handle."""
+
+    var bound: ArcPointer[BoundExpr]
+    var columns: ArcPointer[List[Series]]
     var states: List[Series]
     var node: Node
 
@@ -1862,9 +1874,22 @@ struct _ReduceInputs(Movable):
         states: List[Series],
         node: Node,
     ):
-        self.bound = bound.copy()
-        self.columns = columns.copy()
+        self.bound = ArcPointer(bound.copy())
+        self.columns = ArcPointer(columns.copy())
         self.states = states.copy()
+        self.node = node.copy()
+
+    def __init__(
+        out self,
+        bound: ArcPointer[BoundExpr],
+        columns: ArcPointer[List[Series]],
+        node: Node,
+    ):
+        """One reduction of a shared bound expression over shared columns,
+        reading no states of other nodes."""
+        self.bound = bound
+        self.columns = columns
+        self.states = List[Series]()
         self.node = node.copy()
 
 
@@ -1903,13 +1928,13 @@ struct _ReduceJob[width: Int](Job):
         self.grouped = grouped
         self.groups = groups
         ref shared = inputs[]
-        self.reducer = _new_reducer(shared.bound, shared.node, group_count)
+        self.reducer = _new_reducer(shared.bound[], shared.node, group_count)
         if shared.node.op == IMPLODE:
             # The lists' child keeps its input's field metadata, as the
             # evaluator's implode does (`_empty_output`).
             try:
                 self.reducer.metadata = _empty_output(
-                    shared.bound, shared.columns, shared.node.left
+                    shared.bound[], shared.columns[], shared.node.left
                 )._field_metadata
             except:
                 pass
@@ -1921,8 +1946,8 @@ struct _ReduceJob[width: Int](Job):
         ref shared = self.inputs[]
         reduce_rows[Self.width](
             self.reducer,
-            shared.bound,
-            shared.columns,
+            shared.bound[],
+            shared.columns[],
             shared.states,
             shared.node,
             self.start,
@@ -2013,6 +2038,10 @@ def _reduction_shape(expr: Expr) -> Tuple[Bool, Bool, Int]:
     steps on columns and literals; whether its value is one per row; and
     how many reductions it holds."""
     var n = len(expr._nodes)
+    if reduces_no_rows(expr):
+        # A reduction of a literal is of that one value, not of a value
+        # per row, which is how the rounds feed a reduction.
+        return (False, False, 0)
     # By node: whether its value can be computed that way, whether it is
     # row-wise on columns and literals, and whether it has a value per row.
     var computable = List[Bool](capacity=n)
@@ -5411,6 +5440,129 @@ def _sequence_grouped[
     return result.take(order) if bound.shape() == ROWS else result^
 
 
+def _reduces_values(bound: BoundExpr, index: Int) -> Bool:
+    """Whether reduction node `index` reduces values that are not plain
+    rows of the input: a value that no row gives (a literal), one value
+    per group (another reduction's result), or rows that an aggregate
+    takes part in (`x - x.mean()`). `_reduce_values` computes it."""
+    ref node = bound.expr._nodes[index]
+    if (
+        not is_reduction(node.op)
+        or node.left < 0
+        or node.op == EXPR_GET
+        or node.op == EXPR_MAX_BY
+        or node.op == EXPR_MIN_BY
+        or is_pair_reduction(node.op)
+    ):
+        return False
+    return bound.shapes[node.left] != ROWS or bound.aggregated[node.left]
+
+
+def _reduce_values[
+    width: Int
+](
+    bound: BoundExpr,
+    columns: List[Series],
+    index: Int,
+    height: Int,
+    batch_size: Int,
+    grouped: Bool,
+    groups: List[Int],
+    group_count: Int,
+    group_rows: Optional[ArcPointer[GroupRows]],
+    layouts: Int,
+) raises -> Series:
+    """Reduction node `index` of an input that is not plain rows
+    (`_reduces_values`), in two steps: the input is evaluated as an
+    expression of its own into a column, and the reduction then runs over
+    that column, so its type, its null handling and its errors are those
+    of any column's.
+
+    What rows the column has follows from what the input is:
+
+    - a value that no row gives (a literal, or steps on literals): one
+      row. The input's rows and groups play no part, and the result is
+      one value for all of them.
+    - a value per row that reads an aggregate, such as `x - x.mean()`:
+      every row, with the aggregate at each row being its group's value
+      (the whole input's without groups), as inside `over()`. The
+      reduction is by the same groups.
+    - one value per group, such as `x.sum()`: one row per group (one row
+      without groups), each a group of its own."""
+    var node = bound.expr._nodes[index].copy()
+    if node.right >= 0 or node.extra >= 0:
+        raise Error(
+            op_name(node.op)
+            + " of an aggregate's result takes one input expression"
+        )
+    var input = bind(subtree(bound.expr, node.left), columns)
+    var constant = bound.shapes[index] == SCALAR
+    var value: Series
+    if constant:
+        value = evaluate[width](input, columns, 1, batch_size=batch_size)
+    elif grouped:
+        value = evaluate[width](
+            input,
+            columns,
+            height,
+            batch_size=batch_size,
+            grouped=True,
+            groups=groups,
+            group_count=group_count,
+            layouts=layouts,
+            group_rows=group_rows,
+        )
+    else:
+        value = evaluate[width](
+            input, columns, height, batch_size=batch_size, layouts=layouts
+        )
+    var by_row = not constant and input.shape() == ROWS
+    var rows = height if by_row else (
+        group_count if grouped and not constant else 1
+    )
+    if len(value) != rows:
+        if len(value) != 1:
+            raise Error("An aggregate's input has a different length")
+        value = value._broadcast(rows) if rows > 0 else value.slice(0, 0)
+    if value.dtype() != bound.dtypes[node.left]:
+        value = value.cast(bound.dtypes[node.left])
+    var name = String("\x1fvalues")
+    node.left = 0
+    var held: List[Series] = [value.rename(name)]
+    var reduction = bind(Expr([_node(COL, text=name), node^], ""), held)
+    var result: Series
+    if constant or not grouped:
+        result = evaluate[width](reduction, held, rows, batch_size=batch_size)
+    elif by_row:
+        result = evaluate[width](
+            reduction,
+            held,
+            rows,
+            batch_size=batch_size,
+            grouped=True,
+            groups=groups,
+            group_count=group_count,
+            group_rows=group_rows,
+        )
+    else:
+        # One value per group: each row is a group of its own.
+        var own = List[Int](capacity=rows)
+        for g in range(rows):
+            own.append(g)
+        result = evaluate[width](
+            reduction,
+            held,
+            rows,
+            batch_size=batch_size,
+            grouped=True,
+            groups=own,
+            group_count=group_count,
+        )
+    if result.dtype() != bound.dtypes[index]:
+        result = result.cast(bound.dtypes[index])
+    return result^
+
+
 # Eight lanes amortize expression-step dispatch across two AVX2 vectors and
 # align fused comparisons with their packed output byte.
 def _reads_group_ids(bound: BoundExpr) -> Bool:
@@ -5582,36 +5734,99 @@ def _impl_evaluate[
             except:
                 # Rerun row by row, so that an error names its row.
                 pass
-    # Fused kernels read source buffers directly. Small chunked inputs are
-    # made contiguous once; large inputs use source chunk windows.
-    var prepared_columns = columns.copy()
-    for i in range(count):
-        if bound.expr._nodes[i].op == COL and bound.sources[i] >= 0:
-            var source = bound.sources[i]
-            if prepared_columns[source].dtype().is_categorical() and not (
-                _reads_codes_only(bound, i)
-            ):
-                prepared_columns[source] = decode(prepared_columns[source])
-
     var has_fused = False
     for i in range(count):
         if bound.fusible[i] and bound.expr._nodes[i].left >= 0:
             has_fused = True
             break
-    # Small frames repay one contiguous copy through lower per-batch overhead;
-    # larger ones keep source chunks and use bounded windows in fused().
-    if has_fused and height < FUSED_CONTIGUOUS_ROWS:
-        for i in range(count):
-            if bound.expr._nodes[i].op == COL:
-                var source = bound.sources[i]
-                if (
-                    source >= 0
-                    and prepared_columns[source].dtype() == DataType.FLOAT64
-                    and prepared_columns[source].is_chunked()
-                ):
-                    prepared_columns[source] = prepared_columns[
-                        source
-                    ].rechunk()
+    # The columns to prepare before the kernels read them, by position: a
+    # categorical the expression reads as strings is decoded, and since
+    # fused kernels read source buffers directly, a small chunked Float64
+    # column is made contiguous once (small frames repay one contiguous
+    # copy through lower per-batch overhead; larger ones keep source
+    # chunks and use bounded windows in fused()).
+    var changed = List[Int]()
+    var replacements = List[Series]()
+    for i in range(count):
+        if bound.expr._nodes[i].op != COL or bound.sources[i] < 0:
+            continue
+        var source = bound.sources[i]
+        if source in changed:
+            continue
+        ref column = columns[source]
+        if column.dtype().is_categorical():
+            if not _reads_codes_only(bound, i):
+                changed.append(source)
+                replacements.append(decode(column))
+        elif (
+            has_fused
+            and height < FUSED_CONTIGUOUS_ROWS
+            and column.dtype() == DataType.FLOAT64
+            and column.is_chunked()
+        ):
+            changed.append(source)
+            replacements.append(column.rechunk())
+    # An expression reads a few columns of a frame that may hold
+    # thousands, and a projection evaluates one expression per output
+    # column: a copy of the whole column list for each expression would
+    # cost the frame's width squared. The list is copied only when one of
+    # its columns is replaced; otherwise the caller's list is read as it
+    # is.
+    if len(changed) == 0:
+        return _evaluate_prepared[width](
+            bound,
+            columns,
+            columns,
+            height,
+            batch_size,
+            grouped,
+            groups,
+            group_count,
+            layouts,
+            group_rows,
+            reduced,
+            workers,
+        )
+    var prepared_columns = columns.copy()
+    for k in range(len(changed)):
+        prepared_columns[changed[k]] = replacements[k].copy()
+    return _evaluate_prepared[width](
+        bound,
+        columns,
+        prepared_columns,
+        height,
+        batch_size,
+        grouped,
+        groups,
+        group_count,
+        layouts,
+        group_rows,
+        reduced,
+        workers,
+    )
+
+
+def _evaluate_prepared[
+    width: Int = 8
+](
+    bound: BoundExpr,
+    columns: List[Series],
+    prepared_columns: List[Series],
+    height: Int,
+    batch_size: Int,
+    grouped: Bool,
+    groups: List[Int],
+    group_count: Int,
+    layouts: Int,
+    group_rows: Optional[ArcPointer[GroupRows]],
+    reduced: Dict[Int, Series],
+    workers: Int,
+) raises -> Series:
+    """`evaluate` of an expression that is not a sequence or a bare
+    column, over `prepared_columns`: `columns` with those the expression
+    reads made ready for its kernels (`_impl_evaluate`)."""
+    var count = len(bound.expr._nodes)
+    var root = count - 1
     var row_mode = grouped and bound.shape() == ROWS
     # Nodes under over() are evaluated by that over() in its own partitions.
     var inside_over = List[Bool](length=count, fill=False)
@@ -5628,6 +5843,20 @@ def _impl_evaluate[
             ref child = bound.expr._nodes[j]
             for dependency in node_children(child):
                 reachable[dependency] = True
+    # So are the nodes under a reduction of values that are not plain rows
+    # (`_reduce_values`), by that reduction.
+    for i in range(count):
+        if inside_over[i] or not _reduces_values(bound, i):
+            continue
+        var reachable = List[Bool](length=count, fill=False)
+        reachable[bound.expr._nodes[i].left] = True
+        for reverse in range(i):
+            var j = i - 1 - reverse
+            if not reachable[j]:
+                continue
+            inside_over[j] = True
+            for dependency in node_children(bound.expr._nodes[j]):
+                reachable[dependency] = True
     var states = List[Series]()
     for i in range(count):
         states.append(_empty(bound.dtypes[i]))
@@ -5639,7 +5868,23 @@ def _impl_evaluate[
             states[node_index] = reduced[node_index].copy()
             continue
         var node = bound.expr._nodes[node_index].copy()
-        if node.op == ROW_LEN:
+        if _reduces_values(bound, node_index):
+            var state = _reduce_values[width](
+                bound,
+                columns,
+                node_index,
+                height,
+                batch_size,
+                grouped,
+                groups,
+                group_count,
+                known_rows,
+                layouts,
+            )
+            if row_mode and bound.shapes[node_index] != SCALAR:
+                state = _to_group_rows(state, groups, known_rows, height)
+            states[node_index] = state^
+        elif node.op == ROW_LEN:
             var counts = List[Int64](
                 length=group_count if grouped else 1, fill=0
             )
@@ -5781,8 +6026,9 @@ def _impl_evaluate[
                 batch_size,
                 layouts,
             )
+    # A value per row, a value per group, or one value that reads no rows.
     var size = height if bound.shape() == ROWS else (
-        group_count if grouped else 1
+        group_count if grouped and bound.shape() == AGGREGATE else 1
     )
     if bound.shape() == ROWS and not bound.dtypes[root].is_categorical():
         var whole = _whole(bound, prepared_columns, states, root, size, grouped)

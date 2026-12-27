@@ -16,8 +16,30 @@ from dataframe import (
     when,
 )
 from dataframe.binding import bind
-from dataframe.expr import ANY, ALL, LEN, NULL_COUNT, COUNT, COL
+from dataframe.expr import ANY, ALL, LEN, NULL_COUNT, COUNT, COL, LIT_INT, GT
 from dataframe.lazy import SCAN_FRAME, FILTER, SELECT, AGG
+
+
+comptime HAS_NULLS_OUTPUT = -1
+
+
+def _is_has_nulls(expression: Expr) -> Bool:
+    if len(expression._nodes) != 4:
+        return False
+    ref column = expression._nodes[0]
+    ref aggregate = expression._nodes[1]
+    ref literal = expression._nodes[2]
+    ref comparison = expression._nodes[3]
+    return (
+        column.op == COL
+        and aggregate.op == NULL_COUNT
+        and aggregate.left == 0
+        and literal.op == LIT_INT
+        and literal.integer == 0
+        and comparison.op == GT
+        and comparison.left == 1
+        and comparison.right == 2
+    )
 
 
 @fieldwise_init
@@ -76,6 +98,7 @@ def plan_logical(region: LazyFrame) raises -> Optional[LogicalPlan]:
                 ALL,
                 NULL_COUNT,
             ]
+            wanted = wanted or _is_has_nulls(expression)
             wanted = wanted or (
                 root.kind == SELECT
                 and expression._nodes[len(expression._nodes) - 1].op == LEN
@@ -127,8 +150,12 @@ def plan_logical(region: LazyFrame) raises -> Optional[LogicalPlan]:
         if not size or expression._name in seen:
             return None
         seen.append(expression._name.copy())
-        ref aggregate = expression._nodes[size - 1]
-        if aggregate.op not in [ANY, ALL, LEN, NULL_COUNT, COUNT]:
+        var has_nulls = _is_has_nulls(expression)
+        ref aggregate = expression._nodes[1 if has_nulls else size - 1]
+        if (
+            aggregate.op not in [ANY, ALL, LEN, NULL_COUNT, COUNT]
+            and not has_nulls
+        ):
             expressions.append(expression.copy())
             outputs.append(
                 LogicalOutput(
@@ -140,10 +167,17 @@ def plan_logical(region: LazyFrame) raises -> Optional[LogicalPlan]:
                 )
             )
             continue
-        if size < 2 or aggregate.left != size - 2:
+        if size < 2 or aggregate.left != (0 if has_nulls else size - 2):
             return None
-        var typed = bind(expression, frame._columns, fuse=False)
-        var input_type = typed.dtypes[size - 2]
+        if has_nulls and expression._nodes[0].text not in frame.columns():
+            return None
+        var input_type = (
+            frame.column(expression._nodes[0].text)
+            .dtype() if has_nulls else bind(
+                expression, frame._columns, fuse=False
+            )
+            .dtypes[size - 2]
+        )
         if input_type not in [
             DataType.INT32,
             DataType.INT64,
@@ -163,8 +197,11 @@ def plan_logical(region: LazyFrame) raises -> Optional[LogicalPlan]:
                 )
             )
             continue
-        var value = expression.copy()
-        _ = value._nodes.pop()
+        var value = col(
+            expression._nodes[0].text.copy()
+        ) if has_nulls else expression.copy()
+        if not has_nulls:
+            _ = value._nodes.pop()
         var total_name = prefix + "true" + String(index)
         var valid_name = prefix + "valid" + String(index)
         if input_type == DataType.BOOL:
@@ -178,7 +215,7 @@ def plan_logical(region: LazyFrame) raises -> Optional[LogicalPlan]:
         outputs.append(
             LogicalOutput(
                 expression._name.copy(),
-                aggregate.op,
+                HAS_NULLS_OUTPUT if has_nulls else aggregate.op,
                 total_name,
                 valid_name,
                 Bool(aggregate.integer),
@@ -222,6 +259,9 @@ def finish_logical(plan: LogicalPlan, result: DataFrame) raises -> DataFrame:
                 values.append(rows)
             elif output.op == NULL_COUNT:
                 values.append(rows - valid)
+            elif output.op == HAS_NULLS_OUTPUT:
+                booleans.append(rows - valid > 0)
+                validity.append(True)
             elif output.op == COUNT:
                 values.append(valid)
             else:
@@ -232,7 +272,11 @@ def finish_logical(plan: LogicalPlan, result: DataFrame) raises -> DataFrame:
                 validity.append(
                     output.ignore_nulls or decisive or valid == rows
                 )
-        if output.op == ANY or output.op == ALL:
+        if (
+            output.op == ANY
+            or output.op == ALL
+            or output.op == HAS_NULLS_OUTPUT
+        ):
             columns.append(
                 Series(output.name.copy(), Column[Bool](booleans^, validity))
             )
