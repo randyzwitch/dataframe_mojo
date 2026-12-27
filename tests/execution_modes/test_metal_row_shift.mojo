@@ -1,0 +1,158 @@
+"""Ungrouped numeric shifts preserve CPU row and null semantics."""
+# contract-group: execution.backends
+from std.memory import ArcPointer
+from std.testing import assert_equal, assert_true, assert_false
+from dataframe import Column, DataFrame, Series, col, lit, null
+from dataframe.execution_observation import DeviceObservation
+from dataframe_metal.row_shift_plan import plan_row_shift
+from dataframe_metal.row_shift_reduce import execute_row_shift
+
+
+from tests.support.metal_outcomes import require_metal
+
+
+# requires: metal
+def test_metal_row_shift_matches_slices_and_nulls() raises:
+    var values = Series(
+        "x",
+        Column[Int32](
+            [90, 10, 20, 30, 40, 99], [True, True, False, True, True, True]
+        ),
+    ).slice(1, 4)
+    var scores = Series("score", Column[Float32]([8, 1, 2, 3, 7])).slice(1, 4)
+    var frame = DataFrame(
+        [values^, scores^, Series("i", Column[Int64]([1, 2, 3, 4]))]
+    )
+    for n in [1, 2, -1, -2, 7, -7]:
+        var query = frame.lazy().shift(n)
+        assert_true(Bool(plan_row_shift(query)))
+        if n == 1:
+            var routed = query.profile(accelerator=require_metal())
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+        var observation = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observation
+        for mapped in [True, False]:
+            var actual = execute_row_shift(query, mapped)
+            for row in range(4):
+                var src = row - n
+                for name in frame.columns():
+                    var expected_null = (
+                        src < 0 or src >= 4 or (name == "x" and src == 1)
+                    )
+                    assert_equal(
+                        actual[0].column(name).slice(row, 1).null_count() == 1,
+                        expected_null,
+                    )
+                    if not expected_null:
+                        assert_true(
+                            actual[0]
+                            .column(name)
+                            .slice(row, 1)
+                            .equals(frame.column(name).slice(src, 1))
+                        )
+            assert_true(observation[].completed_launches.load() > 0)
+        var lag = frame.lazy().select(col("x").shift(n).alias("lag"))
+        if n == 1:
+            var routed = lag.profile(accelerator=require_metal())
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+        var shifted = execute_row_shift(lag)
+        var all_columns = execute_row_shift(query)
+        assert_true(
+            shifted[0]
+            .column("lag")
+            .equals(all_columns[0].column("x").rename("lag"))
+        )
+
+
+# requires: metal
+def test_metal_row_shift_literal_fill_preserves_source_nulls() raises:
+    var x = Series(
+        "x",
+        Column[Int32](
+            [90, 1, 2, -3, 4, 99], [True, True, False, True, True, True]
+        ),
+    ).slice(1, 4)
+    var frame = DataFrame(
+        [
+            x^,
+            Series("i", Column[Int64]([0, 1, 2, 3])),
+            Series("s", Column[Float32]([0, 1, 2, 3])),
+        ]
+    )
+    for n in [1, -1, 2, -2, 7, -7]:
+        var query = frame.lazy().shift(n, fill_value=lit(Int64(-7)))
+        assert_true(Bool(plan_row_shift(query)))
+        var cpu = query.collect(engine="cpu")
+        for mapped in [True, False]:
+            var actual = execute_row_shift(query, mapped)
+            assert_true(actual[0].equals(cpu))
+        for expr in [
+            col("x").shift(n, lit(Int32(-7))),
+            col("x").shift(n, lit(Int64(4294967296))),
+            col("x").shift(n, null("int32")),
+            col("s").shift(n, lit(Float32(1.25))),
+            col("i").shift(n, -19),
+        ]:
+            var projected = frame.lazy().select(expr.alias("moved"))
+            assert_true(Bool(plan_row_shift(projected)))
+            var expected = projected.collect(engine="cpu")
+            var shifted = execute_row_shift(projected)
+            assert_true(shifted[0].equals(expected))
+    var short_form = frame.lazy().select(
+        col("x").shift(fill_value=lit(Int32(-5))).alias("lag")
+    )
+    var result = execute_row_shift(short_form)
+    assert_true(result[0].equals(short_form.collect(engine="cpu")))
+    assert_true(
+        result[0]
+        .column("lag")
+        .equals(
+            Series(
+                "lag", Column[Int32]([-5, 1, 0, -3], [True, True, False, True])
+            )
+        )
+    )
+
+
+# requires: metal
+def test_metal_row_shift_rejects_nonliteral_fills_and_non_numeric_columns() raises:
+    var numeric = DataFrame([Series("x", Column[Int32]([1, 2, 3]))])
+    assert_false(
+        Bool(plan_row_shift(numeric.lazy().shift(1, fill_value=col("x").max())))
+    )
+    assert_false(
+        Bool(
+            plan_row_shift(numeric.lazy().select(col("x").shift(-1, col("x"))))
+        )
+    )
+    assert_false(
+        Bool(
+            plan_row_shift(
+                numeric.lazy().select(
+                    col("x").shift(1, lit(0), ignore_nulls=True)
+                )
+            )
+        )
+    )
+    var mixed = DataFrame(
+        [
+            Series("x", Column[Int32]([1, 2, 3])),
+            Series("label", Column[String](["a", "b", "c"])),
+        ]
+    )
+    assert_false(Bool(plan_row_shift(mixed.lazy().shift(-1))))
+    assert_false(
+        Bool(
+            plan_row_shift(
+                numeric.lazy().select(col("x").shift(1, ignore_nulls=True))
+            )
+        )
+    )

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apple"))
+from metal_calibration import CAPTURE_WORKLOADS, WORKLOADS
 from calibrate_local import audit_case, check_relational_audit, probe_device, training_grid
 
 
@@ -22,6 +23,14 @@ class LocalMetalCalibrationTest(unittest.TestCase):
                 self.assertLessEqual(max(grid), min(budget // per_row, cap))
                 self.assertLess(grid[-2], unseen)
                 self.assertLess(unseen, grid[-1])
+
+    def test_classification_workload_is_opt_in_and_uses_its_own_mode(self):
+        self.assertNotIn("classification", WORKLOADS)
+        minimum, maximum, sizes, chunks, modes = CAPTURE_WORKLOADS["classification"]
+        self.assertEqual((minimum, maximum), (32, 100_000_000))
+        self.assertEqual(tuple(modes), (11,))
+        self.assertEqual(chunks, (1, 8))
+        self.assertGreaterEqual(len(set(sizes)), 3)
 
     def test_invalid_training_grid(self):
         for options in (
