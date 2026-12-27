@@ -30,6 +30,7 @@ from dataframe.sql.ast import (
     STAR,
     STRING_LITERAL,
     SUBSCRIPT,
+    SqlParameter,
     SqlTree,
     TABLE_FUNCTION,
     TABLE_JOIN,
@@ -490,10 +491,103 @@ def test_unsupported_forms_are_named() raises:
     _fails("SELECT * FROM a NATURAL JOIN b", 1, 17, "NATURAL JOIN")
     _fails("SELECT * FROM a ASOF JOIN b", 1, 17, "ASOF JOIN")
     _fails("SELECT * FROM main.t", 1, 15, "schema names")
-    _fails("SELECT a FROM t WHERE a = ?", 1, 27, "query parameters")
-    _fails("SELECT a FROM t WHERE a = $1", 1, 27, "query parameters")
     _fails("SELECT string_agg(a ORDER BY b)", 1, 21, "ORDER BY inside")
     _fails("SELECT 1 UNION BY NAME SELECT 2", 1, 16, "BY NAME")
+
+
+def test_parameters_become_literals() raises:
+    """A parameter is the literal its value would be written as; a negative
+    number is a minus applied to its digits, as written text is."""
+    var values: List[SqlParameter] = [
+        SqlParameter(STRING_LITERAL, "it's", False, False),
+        SqlParameter(NUMBER_LITERAL, "5", False, True),
+        SqlParameter(NUMBER_LITERAL, "3", False, False),
+        SqlParameter(DATE_LITERAL, "2024-01-02", False, False),
+    ]
+    var numbered = parse_query(
+        "SELECT a FROM t WHERE a = $2 AND b = $1 AND c < $4 AND d > $2"
+        " LIMIT $3",
+        values.copy(),
+    )
+    assert_equal(
+        _query(numbered, numbered.root),
+        "select a from t where (and (and (and (= a (- 5)) (= b 'it's'))"
+        " (< c (date 2024-01-02))) (> d (- 5))) limit 3",
+    )
+    var counted = parse_query(
+        "SELECT '?', a -- is this one? no\n"
+        " FROM t WHERE b = ? /* ? */ AND a = ? OFFSET ? ",
+        [values[0].copy(), values[1].copy(), values[2].copy()],
+    )
+    assert_equal(
+        _query(counted, counted.root),
+        "select '?' a from t where (and (= b 'it's') (= a (- 5))) offset 3",
+    )
+    # The literal is where the parameter was, and remembers its number.
+    ref where_ = numbered.exprs[numbered.queries[numbered.root].where_]
+    ref last = numbered.exprs[where_.args[1]]
+    assert_equal(numbered.source(where_.args[1]), "d > $2")
+    assert_equal(numbered.exprs[last.args[1]].parameter, 2)
+    assert_equal(numbered.exprs[last.args[0]].parameter, 0)
+
+
+def test_parameters_and_values_must_match() raises:
+    _fails("SELECT a FROM t WHERE a = ?", 1, 27, "parameter 1 has no value")
+    _fails("SELECT a FROM t WHERE a = $1", 1, 27, "no values were passed")
+    _fails("SELECT a FROM t WHERE a = ? AND b = $1", 1, 37, "not both")
+    _fails("SELECT a FROM t WHERE a = $1 AND b = ?", 1, 38, "not both")
+    _fails("SELECT a FROM t WHERE a = $name", 1, 27, "named parameters")
+    _fails("SELECT a FROM t WHERE a = $0", 1, 27, "numbered from $1")
+    _fails("SELECT a FROM t WHERE a = $1x", 1, 27, "followed by a letter")
+    var one: List[SqlParameter] = [
+        SqlParameter(NUMBER_LITERAL, "1", False, False)
+    ]
+    var two: List[SqlParameter] = [one[0].copy(), one[0].copy()]
+    _fails_with(
+        "SELECT a FROM t WHERE a = ? AND b = ?", one, 37, "parameter 2 has no"
+    )
+    _fails_with("SELECT a FROM t WHERE a = $3", one, 27, "1 value was passed")
+    _fails_with("SELECT a FROM t", one, 1, "the query has no parameters")
+    _fails_with(
+        "SELECT a + INTERVAL ? DAY FROM t", one, 21, "not supported yet"
+    )
+    _fails_with(
+        "SELECT a FROM t WHERE a = ?",
+        two,
+        27,
+        "2 values were passed to sql(), but the query has 1 parameter",
+    )
+    _fails_with(
+        "SELECT a FROM t WHERE a = $2",
+        two,
+        27,
+        "value 1 is not used: the query has no $1",
+    )
+    # LIMIT takes the value itself, so it must be a count of rows.
+    _fails_with(
+        "SELECT a FROM t LIMIT ?",
+        [SqlParameter(STRING_LITERAL, "3", False, False)],
+        23,
+        "LIMIT takes a whole number",
+    )
+    _fails_with(
+        "SELECT a FROM t LIMIT ?",
+        [SqlParameter(NUMBER_LITERAL, "3", False, True)],
+        23,
+        "LIMIT takes a whole number",
+    )
+
+
+def _fails_with(
+    query: String, values: List[SqlParameter], column: Int, message: String
+) raises:
+    var found = String("no error")
+    try:
+        _ = parse_query(query, values.copy())
+    except error:
+        found = String(error)
+    var place = "SQL error at line 1, column " + String(column) + ": "
+    assert_true(place in found and message in found, query + "\n" + found)
 
 
 def test_deep_queries_raise_instead_of_overflowing() raises:

@@ -58,6 +58,32 @@ def compare(plan: LazyFrame, expected: DataFrame, require_gpu: Bool) raises:
                 "reason",
                 report.item(i, "fallback_reason").string(),
             )
+            if (
+                report.item(i, "pipeline").int64()
+                == report.item(i, "node").int64()
+                and completed > 0
+            ):
+                print(
+                    "    waits",
+                    report.item(i, "device_waits").int64(),
+                    "uploaded bytes",
+                    report.item(i, "upload_bytes").int64(),
+                    "downloaded bytes",
+                    report.item(i, "download_bytes").int64(),
+                    "peak reserved bytes",
+                    report.item(i, "peak_reserved_bytes").int64(),
+                )
+                if report.item(i, "phase_timing_kind").string() == "host_wall":
+                    print(
+                        "    host setup ms",
+                        report.item(i, "context_wall_ms").float64(),
+                        "input ms",
+                        report.item(i, "input_wall_ms").float64(),
+                        "device work and synchronization ms",
+                        report.item(i, "device_work_wall_ms").float64(),
+                        "host finish ms",
+                        report.item(i, "finish_wall_ms").float64(),
+                    )
         if engine == "accel":
             assert_equal(used_metal, require_gpu)
 
@@ -96,12 +122,21 @@ def main() raises:
                     "result_used",
                     "gpu_completed_launches",
                     "fallback_reason",
+                    "device_waits",
+                    "upload_bytes",
+                    "download_bytes",
                     "peak_reserved_bytes",
                 ]
             )
         )
         return
-    var n = Int(String(args[1])) if len(args) > 1 else 196613
+    var checked = len(args) > 1 and String(args[1]) == "--require-calibration"
+    if checked:
+        var status = calibration_status()
+        if status != "Metal calibration identity matches":
+            raise Error("Expected a matching local profile. " + status)
+    var at = 2 if checked else 1
+    var n = Int(String(args[at])) if len(args) > at else 196613
     if n < 32 or n > 100_000_000:
         raise Error("Choose between 32 and 100 million rows")
     var values = List[Int32](capacity=n)

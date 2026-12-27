@@ -11,6 +11,7 @@ from dataframe import (
 )
 from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.erased_input import resident_view, NumericView
+from .row_selection import compact_row_flags
 from .row_filter_plan import plan_row_filter, RowFilterPlan
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
 from dataframe.expr import COUNT, NULL_COUNT, COV, CORR
@@ -27,6 +28,7 @@ from .accelerator.gpu.typed_storage import (
     NativeColumnAny,
     _NativeReservation,
     upload_native,
+    wrap_native,
 )
 from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
@@ -45,25 +47,57 @@ def _new_scope(limit: Int) raises -> Scope:
     return Scope(budget=limit)
 
 
+def _store[
+    D: DType
+](
+    scope: Scope, source: Series, map_input: Bool, mut backing: List[Series]
+) raises -> NativeColumnAny:
+    if map_input and len(source) and not source.is_chunked():
+        ref physical = source._data[Column[Scalar[D]]]
+        if not (
+            physical._data.is_borrowed()
+            or physical._bits.is_borrowed()
+            or physical._data.repeats()
+            or physical._bits.repeats()
+        ):
+            # Page alignment can cost more than uploading a small slice.
+            var mapped = Optional[NativeColumn[D]]()
+            try:
+                mapped = wrap_native[D](scope, source, wrap_validity=True)
+            except:
+                mapped = None
+            if mapped:
+                backing.append(source.copy())
+                return NativeColumnAny(mapped.take())
+    return NativeColumnAny(upload_native[D](scope, source))
+
+
 struct ResidentFrame(Movable):
-    """An immutable snapshot with private device storage and a bounded scope.
+    """An immutable snapshot with copied or mapped device storage and a bounded scope.
 
     Selecting a projection before construction limits retained memory. The
     schema has no host rows. Destruction releases the buffers and context.
     """
 
     var _scope: Scope
+    var _rows: Int
     var _schema: DataFrame
+    var _backing: List[Series]
     var _columns: Dict[String, NativeColumnAny]
     var _filters: List[Expr]
 
     def __init__(
-        out self, frame: DataFrame, *, memory_limit_bytes: Int = -1
+        out self,
+        frame: DataFrame,
+        *,
+        memory_limit_bytes: Int = -1,
+        map_input: Bool = False,
     ) raises:
         if frame.height() >= Int(Int32.max):
             raise Error("Resident frame exceeds Metal row limit")
         var scope = _new_scope(memory_limit_bytes)
         var schema = List[Series]()
+        var backing = List[Series]()
         var owners = Dict[String, NativeColumnAny]()
         for name in frame.columns():
             var source = frame.column(name)
@@ -74,28 +108,32 @@ struct ResidentFrame(Movable):
                 )
             schema.append(Series.full_null(name, dtype, 0))
             if dtype == DataType.INT32:
-                owners[name] = NativeColumnAny(
-                    upload_native[DType.int32](scope, source)
+                owners[name] = _store[DType.int32](
+                    scope, source, map_input, backing
                 )
             elif dtype == DataType.INT64:
-                owners[name] = NativeColumnAny(
-                    upload_native[DType.int64](scope, source)
+                owners[name] = _store[DType.int64](
+                    scope, source, map_input, backing
                 )
             else:
-                owners[name] = NativeColumnAny(
-                    upload_native[DType.float32](scope, source)
+                owners[name] = _store[DType.float32](
+                    scope, source, map_input, backing
                 )
+        self._rows = frame.height()
         self._schema = DataFrame(schema^)
         self._columns = owners^
         self._scope = scope^
         self._filters = List[Expr]()
+        self._backing = backing^
 
     def __init__(out self, *, _source: Self, _predicate: Expr):
         self._scope = _source._scope.copy()
+        self._rows = _source._rows
         self._schema = _source._schema.copy()
         self._columns = _source._columns.copy()
         self._filters = _source._filters.copy()
         self._filters.append(_predicate.copy())
+        self._backing = _source._backing.copy()
 
     def filter(self, predicate: Expr) -> Self:
         """Defer selection until a summary or ranking uses this view."""
@@ -106,6 +144,61 @@ struct ResidentFrame(Movable):
         for predicate in self._filters:
             region = region.filter(predicate)
         return region^
+
+    def selected_indices(self) raises -> List[Int]:
+        """Return original positions in input order, for use with DataFrame.take.
+
+        A filtered view evaluates its predicates against the snapshot without
+        uploading input columns again. The result can contain every row.
+        """
+        var result = List[Int]()
+        if not self._filters:
+            result.reserve(self._rows)
+            for i in range(self._rows):
+                result.append(i)
+            return result^
+        var plan = plan_row_filter(self._region())
+        if not plan:
+            raise Error("Unsupported resident filter")
+        if not self._rows:
+            return result^
+        var dummy = _NativeReservation(self._scope, 1)
+        var ctx = self._scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        var inputs = List[NumericView]()
+        for name in plan.value().inputs:
+            inputs.append(resident_view(self._columns[name], bits))
+        var mask = Optional[FilterMask]()
+        var tickets: List[UInt32]
+        try:
+            mask = enqueue_filter_mask(
+                ctx,
+                self._scope,
+                plan.value(),
+                [inputs.copy()],
+                bits,
+                self._rows,
+            )
+            tickets = compact_row_flags(
+                ctx, self._scope, mask.value().flags, self._rows
+            )
+        except error:
+            try:
+                self._scope.synchronize()
+            except:
+                pass
+            _ = (dummy^, bits^, inputs^, mask^)
+            raise error^
+        _ = (dummy^, bits^, inputs^, mask^)
+        result.reserve(len(tickets))
+        var previous = -1
+        for ticket in tickets:
+            var row = Int(ticket)
+            if row <= previous or row >= self._rows:
+                raise Error("Invalid resident selection position")
+            result.append(row)
+            previous = row
+        return result^
 
     def memory_info(self) -> ScopeMemory:
         return self._scope.memory_info()
@@ -381,7 +474,9 @@ struct ResidentFrame(Movable):
                 )
                 selected = mask.value().flags.copy()
             rank.enqueue[D](
-                column.values(),
+                column.values().create_sub_buffer[D](
+                    column.value_offset, column.length
+                ),
                 bits,
                 descending,
                 bit_offset=column.validity_bit_offset,

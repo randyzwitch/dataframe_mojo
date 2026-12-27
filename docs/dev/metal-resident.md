@@ -7,6 +7,14 @@ uses those buffers and returns a host result. Changes to the original data
 require a new snapshot. Keep the original row order if you use returned row
 positions to gather other columns.
 
+Copying is the default. Use `ResidentFrame(frame, map_input=True)` to map
+eligible owned, contiguous
+Int32, Int64 and Float32 buffers on Apple silicon. Mapping retains the backing
+allocation, including through filtered views of a slice. It charges whole
+pages against the memory limit. Chunked, foreign-backed or repeated buffers
+use the upload path, as do mappings that cannot fit the budget. A copy can
+still fail if the budget is too small.
+
 These experimental types belong to the Apple Metal provider. They are
 explicit, synchronous and intended for one caller at a time. The ordinary
 `LazyFrame.collect(engine="auto")` API still chooses placement independently.
@@ -81,6 +89,7 @@ their original order. The indices refer to the complete snapshot.
     var eligible = data.filter(col("score") >= 4).filter(col("score") < 10)
     print(eligible.select(col("score").mean()))
     print(frame.take(eligible.topk_indices("score", 2)))
+    print(frame.take(eligible.selected_indices()))
 ```
 
 Each `filter` returns a view sharing the original device buffers, budget
@@ -93,6 +102,13 @@ during its scan. Top-K builds a temporary device mask and downloads only
 the bounded row positions. Positions still refer to the original frame.
 The view reruns its predicates on each call. It never materializes the
 filtered table. Unsupported combinations raise at the terminal call.
+
+Use `selected_indices()` when a host frame has text or other payloads
+that you left out of the snapshot. Keep the same row order on both sides.
+The device compacts matching positions in input order. The host receives
+block counts and the selected positions. The mask and ticket array require
+temporary space, and a dense selection can return one index per source row.
+Calling this method without predicates returns all positions on the host.
 
 ## Correlation and covariance
 

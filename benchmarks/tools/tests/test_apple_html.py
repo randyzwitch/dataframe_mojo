@@ -160,6 +160,19 @@ def fixture():
 
 
 class ApplePerformanceHTML(unittest.TestCase):
+    def test_join_holdouts_show_timings_replay_and_failures_separately(self):
+        row = dict(engine="auto", round=0, fanout=16, status="completed",
+                   cold_ns=4000000, warm_ns=[3200000, 2700000],
+                   pipelines=[dict(operator="join", device="cpu", used=1,
+                                   reason="cost < threshold", completed=0,
+                                   waits=0, upload=0, download=0, peak=1024)])
+        section = report.join_holdout_section([
+            row, dict(row, engine="metal", status="timeout", reason="worker timeout")
+        ])
+        for value in ("4.000", "2.700", "cost &lt; threshold", "1024 B peak reserved", "worker timeout"):
+            self.assertIn(value, section)
+        self.assertEqual(report.join_holdout_section([]), "")
+
     def test_cpu_placement_wall_times_exclude_discarded_attempts(self):
         row = dict(operator="FILTER", result_used=True, result_device="cpu",
                    fallback_reason="cost < margin", wall_ms=6.25)

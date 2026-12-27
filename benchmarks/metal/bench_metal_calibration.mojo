@@ -13,6 +13,38 @@ from dataframe_metal.calibration_capture import _check, capture
 from dataframe_metal.calibration import calibration_status, identity_json
 from dataframe_metal.metal import MetalRuntime
 from dataframe.json.value import json_quote
+from std.utils.numerics import inf
+from std.math import nan
+
+
+def _classification(rows: Int, nulls: Bool) raises -> DataFrame:
+    var f = List[Float32](capacity=rows)
+    var i = List[Int32](capacity=rows)
+    var fv = List[Bool](capacity=rows if nulls else 0)
+    var iv = List[Bool](capacity=rows if nulls else 0)
+    for row in range(rows):
+        if row % 8 == 2:
+            f.append(inf[DType.float32]())
+        elif row % 8 == 3:
+            f.append(-inf[DType.float32]())
+        elif row % 8 == 4:
+            f.append(nan[DType.float32]())
+        else:
+            f.append(Float32(row % 16 - 8) / 4)
+        i.append(Int32(row % 16 - 8))
+        if nulls:
+            fv.append(row % 16 != 7)
+            iv.append(row % 8 != 1)
+    if nulls:
+        return DataFrame(
+            [
+                Series("f", Column[Float32](f^, fv)),
+                Series("i", Column[Int32](i^, iv)),
+            ]
+        )
+    return DataFrame(
+        [Series("f", Column[Float32](f^)), Series("i", Column[Int32](i^))]
+    )
 
 
 def _table(rows: Int, nulls: Bool) raises -> DataFrame:
@@ -72,6 +104,14 @@ def _chunks(frame: DataFrame, count: Int) raises -> DataFrame:
 
 
 def _reference(rows: Int, nulls: Bool, mode: Int) raises -> DataFrame:
+    if mode == 11:
+        var finite_sum = Int64(0)
+        for row in range(16):
+            if row % 8 in [2, 3, 4] or (nulls and (row == 7 or row % 8 == 1)):
+                continue
+            var weight = Int64(rows // 16 + Int(row < rows % 16))
+            finite_sum += Int64(row - 8) * weight
+        return DataFrame([Series("sum", Column[Int64]([finite_sum]))])
     # A period covers all values, predicates and independent null masks.
     var integer = Int64(0)
     var count = Int64(0)
@@ -253,6 +293,10 @@ def _expressions(mode: Int) -> List[Expr]:
 
 def _query(frame: DataFrame, mode: Int) raises -> LazyFrame:
     var offered = frame.lazy()
+    if mode == 11:
+        return offered.filter(col("f").is_finite()).select(
+            col("i").sum().alias("sum")
+        )
     if mode == 9:
         offered = offered.filter((col("p") > 0) & (col("a") > 0))
     elif mode == 10:
@@ -423,11 +467,14 @@ def main() raises:
             or nulls > 1
             or chunks not in [1, 8]
             or mode < 0
-            or mode >= 11
+            or mode >= 12
             or repetitions < (3 if command == "capture" else 1)
         ):
             raise Error("Invalid single-case Metal calibration arguments")
-        var frame = _chunks(_table(rows, Bool(nulls)), chunks)
+        var base = _classification(rows, Bool(nulls)) if mode == 11 else _table(
+            rows, Bool(nulls)
+        )
+        var frame = _chunks(base, chunks)
         var plan = _query(frame, mode)
         var expected = _reference(rows, Bool(nulls), mode)
         if command == "capture":

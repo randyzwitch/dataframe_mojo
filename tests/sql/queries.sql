@@ -398,3 +398,25 @@ select g, count(*) c, sum(count(*)) over (order by grouping(g), g) running from 
 select i, s ~ 'b' a, s !~ '^a' b, s ~* 'B.' c, s !~* 'ABC' d, s similar to 'b' e, s similar to '.b.' f from t order by i, j;
 select i, d from t where d between 0 and 10 + 3 or d = 1 or d > 99 order by i, j;
 select i, d > 1 a, d = 1 b, d <> 100000000000 c, 1 >= d e, d between -1 and 0 f from t order by i, j;
+-- aggregates of constants: a constant has a value at every row of the aggregate's input.
+select sum(1), count(1 + 1), avg(1), max(2 + 3), min(7), first(7), last(7), any_value(7), product(2) from t;
+select median(3), stddev(1), stddev_pop(1), variance(2), var_pop(2), quantile_cont(4, 0.5), approx_count_distinct(3), bool_and(true), bool_or(false) from t;
+select g, sum(2), count(1 + 1), avg(3), max(2 + 3), product(2) from t group by g order by g;
+select sum(1) filter (where i > 1), count(1 + 1) filter (where i > 1), max(5) filter (where i > 100), avg(2) filter (where b) from t;
+select g, sum(1) filter (where i > 1), count(1 + 1) filter (where i > 100) from t group by g order by g;
+select count(distinct 1 + 1), min(distinct 4), max(distinct 4), count(distinct 1 + 1) filter (where i > 100) from t;
+select sum(1), count(1 + 1), avg(1), max(2), min('x'), first(3), last(4), count(distinct 1 + 1) from t where i > 100;
+select g, sum(1), count(1 + 1) from t where i > 100 group by g;
+select sum(cast(null as integer)), count(cast(null as integer)), avg(cast(null as bigint)), max(cast(null as varchar)), count(distinct cast(null as integer)) from t;
+select sum(null), count(null), max(null), avg(null) from t;
+select sum(1.5), avg(1.5), max(1.5), sum(1e0), max('a'), min('b'), count('a'), sum(2.5::double) from t;
+select arg_max(1, i), max_by(7, 2), arg_min(7, 1), arg_max(j, 1) is not null from t;
+select sum(1) + max(i), sum(i) + sum(1), sum(-1), sum(0), avg(-2), min(1 - 3), sum(2 * 3), sum(2147483647) from t;
+select max(date '2024-01-02'), min(timestamp '2024-01-02 03:04:05'), count(date '2024-01-02') from t;
+select g, i, sum(1) over (partition by g) w, count(1 + 1) over () c, max(3) over (partition by g) p, avg(2) over (partition by g, i) a from t order by g, i;
+select sum(1), max(2 + 3), count(1 + 1), avg(4);
+select g from t group by g having sum(1) > 1 order by g;
+select i, (select sum(1) from u where u.g = t.g) c from t order by i, j;
+select g, sum(1), count(1 + 1) from t group by rollup (g) order by g;
+select g, sum(1) over (), sum(sum(1)) over () from t group by g order by g;
+select sum(1), count(1 + 1), max(u.k * 0 + 1) from t join u on t.i = u.i;
