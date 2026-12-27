@@ -1,8 +1,27 @@
 """Row-wise operations that pair the elements of two list columns by
 position: the element-wise product, and the float folds over vectors held
 as lists or arrays (inner product, cosine similarity, Euclidean distance).
-A null row on either side gives a null row."""
+A null row on either side gives a null row.
+
+The order of a fold's sums. Adding a row's terms one at a time makes every
+addition wait for the one before it. The folds instead keep L partial sums
+side by side (L lanes: eight Float32 or four Float64 values, 256 bits),
+element k going to lane k mod L, and where the row is long enough several
+such accumulators in turn, so that additions overlap. The accumulators are
+added together, the lanes are added together, and the elements left over
+after the last whole group of L are added one at a time. This lane order
+depends only on the row's length and the element type, never on the
+machine, so a row gives the same bits everywhere. A row shorter than L has
+no whole group and is summed one element at a time.
+
+The lane order adds the same terms as the one-at-a-time order (the
+reference order, kept behind `reference`), so the two results differ only
+by rounding: for n terms, by at most 2 (n - 1) eps times the sum of the
+terms' magnitudes. They are equal where no addition rounds, and where a
+row is shorter than L. Where partial sums leave the float range the order
+decides which of them overflow, as it does for any sum."""
 from std.math import isfinite, isnan, nan, sqrt
+from std.memory import Pointer
 from dataframe.dtype import DataType
 from dataframe.expr import (
     MUL,
@@ -217,45 +236,291 @@ def vector_fold(
     kind: Int,
     arrays: Bool,
     dtype: DataType,
+    reference: Bool = False,
 ) raises -> Series:
     """The inner product, cosine similarity or Euclidean distance of each
     row's two vectors, in `dtype` (Float32 or Float64). A null element in
     a row whose vectors are both valid raises, as do lists of different
     lengths. Empty vectors give 0 (inner product, distance) or null
-    (cosine similarity, which needs a direction)."""
+    (cosine similarity, which needs a direction).
+
+    `reference` adds every sum one element at a time, in index order: the
+    order the lane order is checked against."""
     if dtype == DataType.FLOAT32:
-        return _fold[DType.float32](left, right, kind, arrays)
-    return _fold[DType.float64](left, right, kind, arrays)
+        return _fold[DType.float32](left, right, kind, arrays, not reference)
+    return _fold[DType.float64](left, right, kind, arrays, not reference)
+
+
+@always_inline
+def _dot[
+    D: DType
+](
+    x: Pointer[Scalar[D], MutAnyOrigin],
+    y: Pointer[Scalar[D], MutAnyOrigin],
+    count: Int,
+    lanes: Bool,
+) -> Scalar[D]:
+    """The sum of x[k] * y[k] over `count` elements, in the lane order
+    when `lanes` (four accumulators: one sum, so four independent chains
+    of additions) and one element at a time otherwise."""
+    comptime L = 8 if D == DType.float32 else 4
+    var total = Scalar[D](0)
+    var k = 0
+    if lanes and count >= L:
+        var s0 = SIMD[D, L](0)
+        if 4 * L <= count:
+            var s1 = SIMD[D, L](0)
+            var s2 = SIMD[D, L](0)
+            var s3 = SIMD[D, L](0)
+            while k + 4 * L <= count:
+                s0 += x.unsafe_load[width=L](k) * y.unsafe_load[width=L](k)
+                s1 += x.unsafe_load[width=L](k + L) * y.unsafe_load[width=L](
+                    k + L
+                )
+                s2 += x.unsafe_load[width=L](k + 2 * L) * y.unsafe_load[
+                    width=L
+                ](k + 2 * L)
+                s3 += x.unsafe_load[width=L](k + 3 * L) * y.unsafe_load[
+                    width=L
+                ](k + 3 * L)
+                k += 4 * L
+            s0 = (s0 + s1) + (s2 + s3)
+        while k + L <= count:
+            s0 += x.unsafe_load[width=L](k) * y.unsafe_load[width=L](k)
+            k += L
+        total = s0.reduce_add()
+    while k < count:
+        total += x[unsafe_offset=k] * y[unsafe_offset=k]
+        k += 1
+    return total
+
+
+@always_inline
+def _squared_distance[
+    D: DType
+](
+    x: Pointer[Scalar[D], MutAnyOrigin],
+    y: Pointer[Scalar[D], MutAnyOrigin],
+    count: Int,
+    lanes: Bool,
+) -> Scalar[D]:
+    """The sum of (x[k] - y[k])^2 over `count` elements, ordered as _dot
+    orders its sum."""
+    comptime L = 8 if D == DType.float32 else 4
+    var total = Scalar[D](0)
+    var k = 0
+    if lanes and count >= L:
+        var s0 = SIMD[D, L](0)
+        if 4 * L <= count:
+            var s1 = SIMD[D, L](0)
+            var s2 = SIMD[D, L](0)
+            var s3 = SIMD[D, L](0)
+            while k + 4 * L <= count:
+                var d0 = x.unsafe_load[width=L](k) - y.unsafe_load[width=L](k)
+                var d1 = x.unsafe_load[width=L](k + L) - y.unsafe_load[width=L](
+                    k + L
+                )
+                var d2 = x.unsafe_load[width=L](k + 2 * L) - y.unsafe_load[
+                    width=L
+                ](k + 2 * L)
+                var d3 = x.unsafe_load[width=L](k + 3 * L) - y.unsafe_load[
+                    width=L
+                ](k + 3 * L)
+                s0 += d0 * d0
+                s1 += d1 * d1
+                s2 += d2 * d2
+                s3 += d3 * d3
+                k += 4 * L
+            s0 = (s0 + s1) + (s2 + s3)
+        while k + L <= count:
+            var d = x.unsafe_load[width=L](k) - y.unsafe_load[width=L](k)
+            s0 += d * d
+            k += L
+        total = s0.reduce_add()
+    while k < count:
+        var d = x[unsafe_offset=k] - y[unsafe_offset=k]
+        total += d * d
+        k += 1
+    return total
+
+
+@fieldwise_init
+struct _CosineSums[D: DType](Copyable, Movable):
+    """The three sums cosine similarity is made of: x·y, x·x and y·y."""
+
+    var dot: Scalar[Self.D]
+    var norm_x: Scalar[Self.D]
+    var norm_y: Scalar[Self.D]
+
+
+@always_inline
+def _cosine_sums[
+    D: DType
+](
+    x: Pointer[Scalar[D], MutAnyOrigin],
+    y: Pointer[Scalar[D], MutAnyOrigin],
+    count: Int,
+    lanes: Bool,
+) -> _CosineSums[D]:
+    """x·y, x·x and y·y over `count` elements in one pass. Three sums at
+    once leave room for two accumulators each, so the lane order here has
+    two chains where _dot has four."""
+    comptime L = 8 if D == DType.float32 else 4
+    var dot = Scalar[D](0)
+    var norm_x = Scalar[D](0)
+    var norm_y = Scalar[D](0)
+    var k = 0
+    if lanes and count >= L:
+        var d0 = SIMD[D, L](0)
+        var x0 = SIMD[D, L](0)
+        var y0 = SIMD[D, L](0)
+        if 2 * L <= count:
+            var d1 = SIMD[D, L](0)
+            var x1 = SIMD[D, L](0)
+            var y1 = SIMD[D, L](0)
+            while k + 2 * L <= count:
+                var a = x.unsafe_load[width=L](k)
+                var b = y.unsafe_load[width=L](k)
+                d0 += a * b
+                x0 += a * a
+                y0 += b * b
+                var c = x.unsafe_load[width=L](k + L)
+                var d = y.unsafe_load[width=L](k + L)
+                d1 += c * d
+                x1 += c * c
+                y1 += d * d
+                k += 2 * L
+            d0 += d1
+            x0 += x1
+            y0 += y1
+        while k + L <= count:
+            var a = x.unsafe_load[width=L](k)
+            var b = y.unsafe_load[width=L](k)
+            d0 += a * b
+            x0 += a * a
+            y0 += b * b
+            k += L
+        dot = d0.reduce_add()
+        norm_x = x0.reduce_add()
+        norm_y = y0.reduce_add()
+    while k < count:
+        var a = x[unsafe_offset=k]
+        var b = y[unsafe_offset=k]
+        dot += a * b
+        norm_x += a * a
+        norm_y += b * b
+        k += 1
+    return _CosineSums[D](dot, norm_x, norm_y)
+
+
+@always_inline
+def _query_sums[
+    D: DType
+](
+    query: Pointer[Scalar[D], MutAnyOrigin],
+    y: Pointer[Scalar[D], MutAnyOrigin],
+    count: Int,
+    lanes: Bool,
+) -> _CosineSums[D]:
+    """_cosine_sums without the query's own sum (left 0): query·y and y·y,
+    each element in the lane and chain _cosine_sums gives it, so both have
+    the bits they have there."""
+    comptime L = 8 if D == DType.float32 else 4
+    var dot = Scalar[D](0)
+    var norm_y = Scalar[D](0)
+    var k = 0
+    if lanes and count >= L:
+        var d0 = SIMD[D, L](0)
+        var y0 = SIMD[D, L](0)
+        if 2 * L <= count:
+            var d1 = SIMD[D, L](0)
+            var y1 = SIMD[D, L](0)
+            while k + 2 * L <= count:
+                var b = y.unsafe_load[width=L](k)
+                d0 += query.unsafe_load[width=L](k) * b
+                y0 += b * b
+                var d = y.unsafe_load[width=L](k + L)
+                d1 += query.unsafe_load[width=L](k + L) * d
+                y1 += d * d
+                k += 2 * L
+            d0 += d1
+            y0 += y1
+        while k + L <= count:
+            var b = y.unsafe_load[width=L](k)
+            d0 += query.unsafe_load[width=L](k) * b
+            y0 += b * b
+            k += L
+        dot = d0.reduce_add()
+        norm_y = y0.reduce_add()
+    while k < count:
+        var b = y[unsafe_offset=k]
+        dot += query[unsafe_offset=k] * b
+        norm_y += b * b
+        k += 1
+    return _CosineSums[D](dot, Scalar[D](0), norm_y)
+
+
+def _squares[
+    D: DType
+](x: Pointer[Scalar[D], MutAnyOrigin], count: Int, lanes: Bool) -> Scalar[D]:
+    """x·x over `count` elements, ordered as _cosine_sums orders it."""
+    comptime L = 8 if D == DType.float32 else 4
+    var total = Scalar[D](0)
+    var k = 0
+    if lanes and count >= L:
+        var x0 = SIMD[D, L](0)
+        if 2 * L <= count:
+            var x1 = SIMD[D, L](0)
+            while k + 2 * L <= count:
+                var a = x.unsafe_load[width=L](k)
+                x0 += a * a
+                var c = x.unsafe_load[width=L](k + L)
+                x1 += c * c
+                k += 2 * L
+            x0 += x1
+        while k + L <= count:
+            var a = x.unsafe_load[width=L](k)
+            x0 += a * a
+            k += L
+        total = x0.reduce_add()
+    while k < count:
+        var a = x[unsafe_offset=k]
+        total += a * a
+        k += 1
+    return total
+
+
+def _largest[
+    D: DType
+](x: Pointer[Scalar[D], MutAnyOrigin], count: Int) -> Scalar[D]:
+    """The largest magnitude among `count` elements."""
+    var largest = Scalar[D](0)
+    for k in range(count):
+        largest = max(largest, abs(x[unsafe_offset=k]))
+    return largest
 
 
 struct _QueryNorms[D: DType](Copyable, Movable):
     """What cosine similarity needs from a vector that meets every row of
-    a column: its squared norm, its largest magnitude, and its squared
-    norm after dividing by that magnitude. Each is a sum over the query's
-    own elements in index order, so computing it once gives the bits a
-    per-row recomputation would."""
+    a column: its squared norm and its largest magnitude. Each depends on
+    the query's elements alone and is computed as a row's is, so computing
+    it once gives the bits a per-row recomputation would."""
 
     var norm: Scalar[Self.D]
     var largest: Scalar[Self.D]
-    var scaled_norm: Scalar[Self.D]
 
     def __init__(out self):
         self.norm = 0
         self.largest = 0
-        self.scaled_norm = 0
 
-    def __init__(out self, values: Column[Scalar[Self.D]]):
-        self.norm = 0
-        self.largest = 0
-        self.scaled_norm = 0
-        for k in range(len(values)):
-            var x = values._get(k)
-            self.norm += x * x
-            self.largest = max(self.largest, abs(x))
-        if self.largest != 0 and isfinite(self.largest):
-            for k in range(len(values)):
-                var x = values._get(k) / self.largest
-                self.scaled_norm += x * x
+    def __init__(
+        out self,
+        query: Pointer[Scalar[Self.D], MutAnyOrigin],
+        count: Int,
+        lanes: Bool,
+    ):
+        self.norm = _squares[Self.D](query, count, lanes)
+        self.largest = _largest[Self.D](query, count)
 
 
 def _first_null[
@@ -271,7 +536,9 @@ def _first_null[
 
 def _fold[
     D: DType
-](left: Series, right: Series, kind: Int, arrays: Bool) raises -> Series:
+](
+    left: Series, right: Series, kind: Int, arrays: Bool, lanes: Bool
+) raises -> Series:
     var name = vector_fold_name(kind, arrays)
     var a = _lists(left)
     var b = _lists(right)
@@ -308,12 +575,16 @@ def _fold[
     # none): found once, it fails every row the query meets.
     var a_hole = _first_null[D](ca, 0, len(ca)) if query_a else 0
     var b_hole = _first_null[D](cb, 0, len(cb)) if query_b else 0
+    # A side whose elements are all valid needs no look at its validity
+    # row by row.
+    var scan_a = not query_a and ca.null_count() != 0
+    var scan_b = not query_b and cb.null_count() != 0
     var reuse = kind == VECTOR_COSINE_SIMILARITY and (query_a or query_b)
     var norms = _QueryNorms[D]()
-    if reuse and query_a:
-        norms = _QueryNorms[D](ca)
-    elif reuse:
-        norms = _QueryNorms[D](cb)
+    if reuse and query_a and len(ca) > 0:
+        norms = _QueryNorms[D](ca._ptr(), len(ca), lanes)
+    elif reuse and query_b and len(cb) > 0:
+        norms = _QueryNorms[D](cb._ptr(), len(cb), lanes)
     for i in range(n):
         out[i] = 0
         valid[i] = (a_valid if query_a else a._valid(i)) and (
@@ -325,133 +596,130 @@ def _fold[
         var other = len(cb) if query_b else b._physical_count(i)
         if count != other:
             raise _length_error(name, i, count, other)
+        if count == 0:
+            # Nothing to read: 0, or no direction for cosine similarity.
+            valid[i] = kind != VECTOR_COSINE_SIMILARITY
+            continue
         var sa = 0 if query_a else a._start(i)
         var sb = 0 if query_b else b._start(i)
         # The first null element of the row fails it, the left one when
         # both sides hold one at the same place.
-        var hole_a = a_hole if query_a else _first_null[D](ca, sa, count)
-        var hole_b = b_hole if query_b else _first_null[D](cb, sb, count)
+        var hole_a = count
+        if query_a:
+            hole_a = a_hole
+        elif scan_a:
+            hole_a = _first_null[D](ca, sa, count)
+        var hole_b = count
+        if query_b:
+            hole_b = b_hole
+        elif scan_b:
+            hole_b = _first_null[D](cb, sb, count)
         if hole_a < count and hole_a <= hole_b:
             raise Error(name + ": left argument can not contain nulls")
         if hole_b < count:
             raise Error(name + ": right argument can not contain nulls")
+        var x = ca._ptr().unsafe_offset(sa)
+        var y = cb._ptr().unsafe_offset(sb)
         if kind == VECTOR_COSINE_SIMILARITY:
-            if count == 0:
-                valid[i] = False
-                continue
             if reuse:
                 # Products commute exactly, so one routine serves a query
                 # on either side.
                 if query_a:
-                    out[i] = _cosine_query[D](ca, cb, sb, count, norms)
+                    out[i] = _cosine_query[D](x, y, count, norms, lanes)
                 else:
-                    out[i] = _cosine_query[D](cb, ca, sa, count, norms)
+                    out[i] = _cosine_query[D](y, x, count, norms, lanes)
             else:
-                out[i] = _cosine[D](ca, cb, sa, sb, count)
+                out[i] = _cosine[D](x, y, count, lanes)
         elif kind == VECTOR_DISTANCE:
-            var total = Scalar[D](0)
-            for k in range(count):
-                var d = ca._get(sa + k) - cb._get(sb + k)
-                total += d * d
-            out[i] = sqrt(total)
+            out[i] = sqrt(_squared_distance[D](x, y, count, lanes))
         else:
-            var total = Scalar[D](0)
-            for k in range(count):
-                total += ca._get(sa + k) * cb._get(sb + k)
-            out[i] = total
-    return Series("", Column[Scalar[D]](out^, valid))
+            out[i] = _dot[D](x, y, count, lanes)
+    var result = Series("", Column[Scalar[D]](out^, valid))
+    # The elements were read through pointers: their columns live to here.
+    _ = xa^
+    _ = xb^
+    return result^
 
 
 def _cosine[
     D: DType
 ](
-    ca: Column[Scalar[D]], cb: Column[Scalar[D]], sa: Int, sb: Int, count: Int
+    x: Pointer[Scalar[D], MutAnyOrigin],
+    y: Pointer[Scalar[D], MutAnyOrigin],
+    count: Int,
+    lanes: Bool,
 ) -> Scalar[D]:
-    """dot(a, b) / (|a| |b|), clamped to [-1, 1]. When the sums overflow or
+    """dot(x, y) / (|x| |y|), clamped to [-1, 1]. When the sums overflow or
     underflow, both vectors are first divided by their largest magnitude,
     which leaves the angle unchanged. A zero, infinite or NaN vector has
     no direction: NaN."""
-    var dot = Scalar[D](0)
-    var norm_a = Scalar[D](0)
-    var norm_b = Scalar[D](0)
-    for k in range(count):
-        var x = ca._get(sa + k)
-        var y = cb._get(sb + k)
-        dot += x * y
-        norm_a += x * x
-        norm_b += y * y
+    var sums = _cosine_sums[D](x, y, count, lanes)
     # The smallest normal float: a smaller product of norms has lost
     # precision to underflow.
     comptime TINY = Scalar[D](
         1.1754943508222875e-38
     ) if D == DType.float32 else Scalar[D](2.2250738585072014e-308)
-    var norms = norm_a * norm_b
-    if isfinite(dot) and isfinite(norms) and norms >= TINY:
-        return _clamp(dot / sqrt(norms))
-    var max_a = Scalar[D](0)
-    var max_b = Scalar[D](0)
-    for k in range(count):
-        max_a = max(max_a, abs(ca._get(sa + k)))
-        max_b = max(max_b, abs(cb._get(sb + k)))
-    if max_a == 0 or max_b == 0 or not isfinite(max_a) or not isfinite(max_b):
-        return nan[D]()
-    dot = 0
-    norm_a = 0
-    norm_b = 0
-    for k in range(count):
-        var x = ca._get(sa + k) / max_a
-        var y = cb._get(sb + k) / max_b
-        dot += x * y
-        norm_a += x * x
-        norm_b += y * y
-    return _clamp(dot / sqrt(norm_a * norm_b))
+    var norms = sums.norm_x * sums.norm_y
+    if isfinite(sums.dot) and isfinite(norms) and norms >= TINY:
+        return _clamp(sums.dot / sqrt(norms))
+    return _cosine_rescaled[D](
+        x, y, count, _largest[D](x, count), _largest[D](y, count)
+    )
 
 
 def _cosine_query[
     D: DType
 ](
-    query: Column[Scalar[D]],
-    rows: Column[Scalar[D]],
-    start: Int,
+    query: Pointer[Scalar[D], MutAnyOrigin],
+    y: Pointer[Scalar[D], MutAnyOrigin],
     count: Int,
     known: _QueryNorms[D],
+    lanes: Bool,
 ) -> Scalar[D]:
-    """_cosine of the whole of `query` with `count` elements of `rows`
-    from `start`, taking the query's sums from `known`. Each sum runs over
-    the same elements in the same order as in _cosine, and the products
-    that join the two sides commute, so the result has the same bits."""
-    var dot = Scalar[D](0)
-    var norm = Scalar[D](0)
-    for k in range(count):
-        var y = rows._get(start + k)
-        dot += query._get(k) * y
-        norm += y * y
-    # As in _cosine: below the smallest normal float the product has
-    # lost precision.
+    """_cosine of `query` and `y`, taking the query's own sums from
+    `known`. The sums left to compute are ordered as _cosine orders them,
+    and the products that join the two sides commute, so the result has
+    the bits _cosine gives."""
+    var sums = _query_sums[D](query, y, count, lanes)
     comptime TINY = Scalar[D](
         1.1754943508222875e-38
     ) if D == DType.float32 else Scalar[D](2.2250738585072014e-308)
-    var norms = known.norm * norm
-    if isfinite(dot) and isfinite(norms) and norms >= TINY:
-        return _clamp(dot / sqrt(norms))
-    var largest = Scalar[D](0)
-    for k in range(count):
-        largest = max(largest, abs(rows._get(start + k)))
+    var norms = known.norm * sums.norm_y
+    if isfinite(sums.dot) and isfinite(norms) and norms >= TINY:
+        return _clamp(sums.dot / sqrt(norms))
+    return _cosine_rescaled[D](
+        query, y, count, known.largest, _largest[D](y, count)
+    )
+
+
+def _cosine_rescaled[
+    D: DType
+](
+    x: Pointer[Scalar[D], MutAnyOrigin],
+    y: Pointer[Scalar[D], MutAnyOrigin],
+    count: Int,
+    largest_x: Scalar[D],
+    largest_y: Scalar[D],
+) -> Scalar[D]:
+    """Cosine similarity of x / largest_x and y / largest_y, one element
+    at a time: the rare path for sums that left the float range."""
     if (
-        known.largest == 0
-        or largest == 0
-        or not isfinite(known.largest)
-        or not isfinite(largest)
+        largest_x == 0
+        or largest_y == 0
+        or not isfinite(largest_x)
+        or not isfinite(largest_y)
     ):
         return nan[D]()
-    dot = 0
-    norm = 0
+    var dot = Scalar[D](0)
+    var norm_x = Scalar[D](0)
+    var norm_y = Scalar[D](0)
     for k in range(count):
-        var x = query._get(k) / known.largest
-        var y = rows._get(start + k) / largest
-        dot += x * y
-        norm += y * y
-    return _clamp(dot / sqrt(known.scaled_norm * norm))
+        var a = x[unsafe_offset=k] / largest_x
+        var b = y[unsafe_offset=k] / largest_y
+        dot += a * b
+        norm_x += a * a
+        norm_y += b * b
+    return _clamp(dot / sqrt(norm_x * norm_y))
 
 
 def _clamp[D: DType](value: Scalar[D]) -> Scalar[D]:
