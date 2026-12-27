@@ -4671,8 +4671,17 @@ struct LazyTimeGroupBy(Copyable):
     def agg(self, exprs: List[Expr], *, batch_size: Int = 1024) -> LazyFrame:
         """One row per window: the `group_by` keys, the index column (the
         window's label) and the aggregations; see TimeGroupBy.agg."""
+        # A window's output row holds one value per expression, as a
+        # group's does: an expression that still has a value per row gives
+        # the list of them.
+        var prepared = List[Expr](capacity=len(exprs))
+        for expression in exprs:
+            if group_sequence_rows(expression):
+                prepared.append(expression.implode())
+            else:
+                prepared.append(expression.copy())
         var node = self._node.copy()
-        node.set_window_aggregations(exprs.copy(), batch_size)
+        node.set_window_aggregations(prepared^, batch_size)
         return self._frame._push(node^)
 
     def agg(self, expr: Expr, *, batch_size: Int = 1024) -> LazyFrame:
