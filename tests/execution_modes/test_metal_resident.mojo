@@ -440,3 +440,70 @@ def test_metal_resident_selected_indices_preserve_original_payload_order() raise
     with assert_raises(contains="budget"):
         _ = limited.filter(col("id") > 2).selected_indices()
     assert_equal(limited.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_mixed_pairs_and_summaries_keep_requested_order() raises:
+    from dataframe import Expr, corr, cov
+
+    var frame = ResidentFrame(
+        DataFrame(
+            [
+                Series("x", Column[Int32]([1, 2, 3, 4, 5, 6])),
+                Series(
+                    "y",
+                    Column[Int32](
+                        [2, 4, 6, 8, 10, 12],
+                        [True, True, False, True, True, True],
+                    ),
+                ),
+                Series("a", Column[Int32]([10, 20, 30, 40, 50, 60])),
+                Series("b", Column[Int32]([3, 6, 9, 12, 15, 18])),
+                Series(
+                    "z",
+                    Column[Int64](
+                        [10, 20, 0, 40, 50, 60],
+                        [True, True, False, True, True, True],
+                    ),
+                ),
+            ]
+        )
+    )
+    var expressions: List[Expr] = [
+        col("z").sum().alias("total"),
+        corr(col("x"), col("y")).alias("xy_corr"),
+        cov(col("a"), col("b"), ddof=0).alias("ab_population"),
+        cov(col("x"), col("y")).alias("xy_sample"),
+        corr(col("a"), col("b")).alias("ab_corr"),
+        col("z").null_count().alias("__resident_selected"),
+        col("z").count().alias("z_count"),
+    ]
+    var live_bytes = frame.memory_info().live_reserved
+    var selected = frame.filter(col("x") > 1).select(
+        expressions, predicate=col("x") < 5
+    )
+    assert_equal(frame.memory_info().live_reserved, live_bytes)
+    var names: List[String] = [
+        "total",
+        "xy_corr",
+        "ab_population",
+        "xy_sample",
+        "ab_corr",
+        "__resident_selected",
+        "z_count",
+    ]
+    assert_equal(selected.columns(), names)
+    assert_equal(selected.item(0, "total").int64(), Int64(60))
+    assert_equal(selected.item(0, "xy_corr").float64(), Float64(1))
+    assert_equal(selected.item(0, "xy_sample").float64(), Float64(4))
+    assert_equal(selected.item(0, "ab_population").float64(), Float64(20))
+    assert_equal(selected.item(0, "ab_corr").float64(), Float64(1))
+    assert_equal(selected.item(0, "__resident_selected").int64(), Int64(1))
+    assert_equal(selected.item(0, "z_count").int64(), Int64(2))
+    with assert_raises():
+        _ = frame.select(
+            [
+                corr(col("x"), col("a")).alias("duplicate"),
+                col("z").sum().alias("duplicate"),
+            ]
+        )
