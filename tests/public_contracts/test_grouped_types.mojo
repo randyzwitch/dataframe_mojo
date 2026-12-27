@@ -1,6 +1,6 @@
 """Complete typed grouped results independent of unspecified output order."""
 # contract-group: reduce.grouped
-from std.testing import assert_equal, assert_true
+from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import (
     Column,
     DataFrame,
@@ -568,3 +568,133 @@ def test_grouped_reductions_over_promoted_operands_bind_their_own_nodes() raises
                 assert_equal(grouped.item(1, "ux").numeric[DType.int64](), 19)
                 assert_equal(grouped.item(2, "ux").numeric[DType.int64](), 13)
             _ = workers^
+
+
+def _wide_sums[D: DType]() raises:
+    """Sums of a 32-bit column whose totals pass its own range, by every
+    route: Int64 values, read from the 32-bit column as it is stored."""
+    var big = Scalar[D].max
+    var most = big.cast[DType.int64]()
+    var raw = DataFrame(
+        [
+            Series("g", Column[Int64]([0, 1, 0, 1, 2])),
+            Series(
+                "x",
+                Column[Scalar[D]](
+                    [big, 2, big, 5, 9], [True, True, True, True, False]
+                ),
+            ),
+        ]
+    )
+    var reductions: List[Expr] = [
+        col("x").sum().alias("s"),
+        col("x").sum(min_count=1).alias("s1"),
+        col("x").filter(col("x") > 2).sum().alias("f"),
+        (col("x").sum() + 1).alias("p"),
+        col("x").mean().alias("m"),
+        col("x").min().alias("lo"),
+        col("x").max().alias("hi"),
+    ]
+    var expected = DataFrame(
+        [
+            Series("g", Column[Int64]([0, 1, 2])),
+            Series("s", Column[Int64]([2 * most, 7, 0])),
+            Series("s1", Column[Int64]([2 * most, 7, 0], [True, True, False])),
+            Series("f", Column[Int64]([2 * most, 5, 0])),
+            Series("p", Column[Int64]([2 * most + 1, 8, 1])),
+            Series(
+                "m",
+                Column[Float64]([Float64(most), 3.5, 0], [True, True, False]),
+            ),
+            Series("lo", Column[Scalar[D]]([big, 2, 0], [True, True, False])),
+            Series("hi", Column[Scalar[D]]([big, 5, 0], [True, True, False])),
+        ]
+    )
+    var whole = DataFrame(
+        [
+            Series("s", Column[Int64]([2 * most + 7])),
+            Series("s1", Column[Int64]([2 * most + 7])),
+            Series("f", Column[Int64]([2 * most + 5])),
+            Series("p", Column[Int64]([2 * most + 8])),
+            Series("m", Column[Float64]([(2 * Float64(most) + 7) / 4])),
+            Series("lo", Column[Scalar[D]]([2])),
+            Series("hi", Column[Scalar[D]]([big])),
+        ]
+    )
+    for layout in range(3):
+        var frame = (
+            raw.copy() if layout
+            == 0 else offset_layout(raw) if layout
+            == 1 else chunk_layout(raw)
+        )
+        assert_true(frame.select_exprs(reductions).equals(whole))
+        assert_true(
+            frame.group_by("g", maintain_order=True)
+            .agg(reductions)
+            .equals(expected)
+        )
+        assert_true(
+            frame.group_by("g").agg(reductions).sort("g").equals(expected)
+        )
+        for optimize in [False, True]:
+            assert_true(
+                frame.lazy()
+                .select_exprs(reductions)
+                .collect(engine="cpu", optimize=optimize)
+                .equals(whole)
+            )
+            assert_true(
+                frame.lazy()
+                .group_by("g", maintain_order=True)
+                .agg(reductions)
+                .collect(engine="cpu", optimize=optimize, batch_size=1)
+                .equals(expected)
+            )
+        # A group's total on each of its rows.
+        var spread = frame.select(col("x").sum().over("g").alias("o"))
+        assert_true(
+            spread.equals(
+                DataFrame(
+                    [
+                        Series(
+                            "o",
+                            Column[Int64]([2 * most, 7, 2 * most, 7, 0]),
+                        )
+                    ]
+                )
+            )
+        )
+        # No rows: the same types.
+        var none = frame.filter(col("g") > 9)
+        assert_true(none.group_by("g").agg(reductions).equals(expected.head(0)))
+        assert_true(
+            none.lazy()
+            .group_by("g")
+            .agg(reductions)
+            .collect()
+            .equals(expected.head(0))
+        )
+        assert_true(
+            none.select(col("x").sum().alias("s")).column("s").dtype()
+            == DataType.INT64
+        )
+    assert_equal(raw.column("x").sum().int64(), 2 * most + 7)
+
+
+def test_sums_of_32_bit_integers_are_int64_and_int64_sums_still_raise() raises:
+    # A 32-bit total passes its own range with ordinary data, so `sum`
+    # widens it as it does 8- and 16-bit totals (#1876).
+    _wide_sums[DType.int32]()
+    _wide_sums[DType.uint32]()
+    var wide = DataFrame(
+        [
+            Series("g", Column[Int64]([0, 0])),
+            Series("x", Column[Int64]([Int64.max, 1])),
+        ]
+    )
+    with assert_raises(contains="sum overflow"):
+        _ = wide.select(col("x").sum())
+    with assert_raises(contains="sum overflow"):
+        _ = wide.group_by("g").agg(col("x").sum())
+    with assert_raises(contains="sum overflow"):
+        _ = wide.lazy().group_by("g").agg(col("x").sum()).collect()

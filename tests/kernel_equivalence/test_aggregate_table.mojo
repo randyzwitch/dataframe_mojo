@@ -495,7 +495,8 @@ def test_results_written_from_group_rows_match_the_single_thread_route() raises:
     _ = workers^
 
 
-def test_int32_sum_past_its_type_raises_from_group_rows() raises:
+def test_int32_sum_past_its_type_is_int64_from_group_rows() raises:
+    # Each group's total passes Int32; the sum is Int64 (#1876).
     var workers = ScopedEnvironment("DATAFRAME_THREADS", "4")
     var rows = 40_000
     var keys = List[Int64]()
@@ -509,8 +510,16 @@ def test_int32_sum_past_its_type_raises_from_group_rows() raises:
             Series("v", Column[Int32](values^)),
         ]
     )
-    with assert_raises():
-        _ = frame.group_by(["k"]).agg([col("v").sum().alias("total")])
+    var totals = (
+        frame.group_by(["k"]).agg([col("v").sum().alias("total")]).sort("k")
+    )
+    assert_equal(totals.height(), 9_000)
+    assert_true(totals.column("total").dtype() == DataType.INT64)
+    for k in [0, 3_999, 4_000, 8_999]:
+        assert_equal(
+            totals.item(k, "total").int64(),
+            Int64(2_000_000_000) * Int64(5 if k < 4_000 else 4),
+        )
     _ = workers^
 
 

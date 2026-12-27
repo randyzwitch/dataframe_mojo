@@ -1,18 +1,18 @@
 """Encode one physical native sort-key span, using integer loads even for floats."""
 from max.gpu import global_idx
 from std.memory import Pointer
+from std.sys import size_of
 from ...group_key_format import float_key_word
 
 comptime ReadBytes = Pointer[UInt8, UntrackedOrigin[mut=False]]
-comptime WriteCodes = Pointer[UInt64, MutUntrackedOrigin]
 
 
 def encode_sort_span[
-    width: Int, signed_key: Bool, floating: Bool
+    width: Int, signed_key: Bool, floating: Bool, C: DType
 ](
     values: ReadBytes,
     bits: ReadBytes,
-    codes: WriteCodes,
+    codes: Pointer[Scalar[C], MutUntrackedOrigin],
     rows: UInt32,
     span_rows: UInt32,
     base: UInt32,
@@ -20,6 +20,7 @@ def encode_sort_span[
     bit_offset: UInt64,
     flags: UInt32,
 ):
+    comptime assert width <= 32 or C == DType.uint64
     var i = global_idx.x
     if i >= Int(span_rows):
         return
@@ -33,13 +34,15 @@ def encode_sort_span[
     var nulls_last = Bool(flags & 2)
     comptime if width >= 64:
         if flags & 16:
-            codes[unsafe_offset=at] = UInt64(1) if valid else UInt64(
+            codes[unsafe_offset=at] = Scalar[C](1) if valid else Scalar[C](
                 2
-            ) if nulls_last else UInt64(0)
+            ) if nulls_last else Scalar[C](0)
             at += Int(rows)
     if not valid:
         comptime if width < 64:
-            codes[unsafe_offset=at] = UInt64.max if nulls_last else UInt64(0)
+            codes[unsafe_offset=at] = Scalar[C].max if nulls_last else Scalar[
+                C
+            ](0)
         else:
             codes[unsafe_offset=at] = 0
             comptime if width == 128:
@@ -50,7 +53,7 @@ def encode_sort_span[
         var bit_value = (
             values[unsafe_offset=address >> 3] >> UInt8(address & 7)
         ) & 1
-        codes[unsafe_offset=at] = UInt64(Bool(bit_value) != descending) + 1
+        codes[unsafe_offset=at] = Scalar[C](Bool(bit_value) != descending) + 1
     elif width == 128:
         # On Apple the original low limb precedes the high limb in memory.
         # The sort compares the high limb before deciding on the low limb.
@@ -59,8 +62,10 @@ def encode_sort_span[
         var high = raw[unsafe_offset=2 * physical + 1]
         comptime if signed_key:
             high ^= UInt64(1) << 63
-        codes[unsafe_offset=at] = ~high if descending else high
-        codes[unsafe_offset=at + Int(rows)] = ~low if descending else low
+        codes[unsafe_offset=at] = (~high if descending else high).cast[C]()
+        codes[unsafe_offset=at + Int(rows)] = (
+            ~low if descending else low
+        ).cast[C]()
     else:
         comptime U = (
             DType.uint8 if width
@@ -81,7 +86,8 @@ def encode_sort_span[
             raw ^= SIGN
         if descending:
             raw = ~raw & MASK
-        comptime if width < 64:
-            # All valid ranks fit strictly between 0 and UInt64.max.
+        comptime if width < 8 * size_of[Scalar[C]]():
+            # Leave both endpoints for nulls. Full-width compact keys
+            # use every rank and require a validity-free source.
             raw += 1
-        codes[unsafe_offset=at] = raw
+        codes[unsafe_offset=at] = raw.cast[C]()

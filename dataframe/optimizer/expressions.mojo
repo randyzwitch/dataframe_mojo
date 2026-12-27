@@ -72,6 +72,7 @@ from dataframe.expr import (
     changes_length,
     col,
     is_reduction,
+    reduces_no_rows,
     is_sequence,
     is_udf,
     is_window,
@@ -834,6 +835,9 @@ def outer_reductions(expr: Expr) -> Optional[Tuple[List[Int], Bool]]:
     var n = len(expr._nodes)
     if n == 0:
         return Tuple(found^, rows)
+    if reduces_no_rows(expr):
+        # A reduction of a literal reads no row of the input.
+        return None
     var outside = List[Bool](length=n, fill=False)
     outside[n - 1] = True
     for i in range(n - 1, -1, -1):

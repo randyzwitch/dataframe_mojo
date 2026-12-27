@@ -57,13 +57,16 @@ def test_numeric_dtype_names_predicates_storage_and_sum_rules_are_consistent() r
         assert_equal(dtype.is_integer(), not D.is_floating_point())
         assert_equal(dtype.is_unsigned(), D.is_unsigned())
         assert_equal(dtype.is_signed(), i < 4 or i >= 8)
+        # Sums of integers up to 32 bits are Int64; a cumulative sum, one
+        # value per row, keeps a 32-bit input's type.
+        var narrow = i == 0 or i == 1 or i == 4 or i == 5
         var sum_type = (
-            DataType.INT64 if i == 0
-            or i == 1
-            or i == 4
-            or i == 5 else dtype.copy()
+            DataType.INT64 if narrow or i == 2 or i == 6 else dtype.copy()
         )
         assert_true(dtype.sum_type() == sum_type)
+        assert_true(
+            dtype.cum_sum_type() == (DataType.INT64 if narrow else dtype.copy())
+        )
         comptime for j in range(len(numeric)):
             assert_equal(dtype == DataType.of(numeric[j]), i == j)
             assert_equal(dtype != DataType.of(numeric[j]), i != j)

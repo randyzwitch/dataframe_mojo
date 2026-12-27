@@ -1,5 +1,5 @@
-"""Lazy describe, clear, gather, top_k, bottom_k and diagonal and
-horizontal concat give the eager DataFrame results under every executor
+"""Lazy describe, clear, gather, top_k, bottom_k, the row count and diagonal
+and horizontal concat give the eager DataFrame results under every executor
 setting. Filters written above a gather stay above it, filters and column
 selections above a diagonal concat reach every input, and column
 selections above a horizontal concat reach both inputs."""
@@ -13,6 +13,7 @@ from dataframe import (
     CsvSchema,
     DataFrame,
     DataType,
+    Expr,
     LazyFrame,
     Series,
     col,
@@ -21,6 +22,7 @@ from dataframe import (
     read_csv,
     scan_csv,
 )
+from dataframe.row_expressions import len as row_count
 from tests.support.coverage_compare import assert_frame
 from tests.support.group_strategy_reference import ScopedEnvironment
 
@@ -497,3 +499,46 @@ def test_horizontal_concat() raises:
     # Heights must match and names must not repeat.
     check_fails(concat([left.lazy(), right.lazy().head(3)], how="horizontal"))
     check_fails(concat([left.lazy(), left.lazy()], how="horizontal"))
+
+
+def _unchanged(frame: DataFrame) raises -> DataFrame:
+    return frame.copy()
+
+
+def test_row_count_is_not_a_column_with_no_name() raises:
+    """`len()` reads no column and has no name of its own, and a column
+    may be named "" (a pivot or crosstab names its columns by values, the
+    empty string among them). The count of rows stays the count: one
+    Int64, not that column."""
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int64]([1, 2, 3])),
+            Series("", Column[Float64]([0.25, 0.5, 0.75])),
+        ]
+    )
+    var count = frame.select(row_count().alias("n"))
+    assert_true(count.column("n").dtype() == DataType.INT64)
+    assert_ints(count, "n", [3])
+    check(frame.lazy().select(row_count().alias("n")), count)
+    check(frame.lazy().select(row_count()), frame.select(row_count()))
+    check(
+        frame.lazy().map_batches(_unchanged).select(row_count().alias("n")),
+        count,
+    )
+    # Beside the columns, and beside another reduction.
+    var beside = frame.with_columns(row_count().alias("n"))
+    assert_ints(beside, "n", [3, 3, 3])
+    check(frame.lazy().with_columns(row_count().alias("n")), beside)
+    var both: List[Expr] = [
+        row_count().alias("n"),
+        col("k").sum().alias("total"),
+    ]
+    var totals = frame.select_exprs(both)
+    assert_ints(totals, "n", [3])
+    assert_ints(totals, "total", [6])
+    check(frame.lazy().select_exprs(both), totals)
+    # The column itself is still read by its name.
+    check(
+        frame.lazy().select_exprs([col(""), row_count().alias("n")]),
+        frame.select_exprs([col(""), row_count().alias("n")]),
+    )
