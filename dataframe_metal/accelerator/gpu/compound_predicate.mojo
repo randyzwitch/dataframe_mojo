@@ -3,7 +3,18 @@ from std.memory import Pointer, bitcast
 from .multi_reduce import Bytes, read_integer
 from .filter_sum import _valid
 from .float_predicate import float_in_range, _ordered
-from dataframe.expr import EQ, GT, GE, LT, LE, EQ_MISSING
+from dataframe.expr import (
+    EQ,
+    GT,
+    GE,
+    LT,
+    LE,
+    EQ_MISSING,
+    IS_NAN,
+    IS_NOT_NAN,
+    IS_FINITE,
+    IS_INFINITE,
+)
 from ...expression_format import BOOL_COLUMN_COMPARISON
 from .null_value import equal_missing_float32, equal_missing_integer
 
@@ -147,7 +158,26 @@ def predicate_matches(
         var matched = False
         var kept = False
         if kind == 1:
-            if flags >> 5 == UInt32(BOOL_COLUMN_COMPARISON):
+            var unary = flags >> 5
+            var classify = unary >= UInt32(IS_NAN) and unary <= UInt32(
+                IS_INFINITE
+            )
+            if classify:
+                # Raw bits preserve subnormals, signed zero and NaN payloads.
+                if valid:
+                    var magnitude = (
+                        values.unsafe_bitcast[UInt32]()[unsafe_offset=row]
+                        & 0x7FFF_FFFF
+                    )
+                    if unary == UInt32(IS_NAN):
+                        matched = magnitude > 0x7F80_0000
+                    elif unary == UInt32(IS_NOT_NAN):
+                        matched = magnitude <= 0x7F80_0000
+                    elif unary == UInt32(IS_FINITE):
+                        matched = magnitude < 0x7F80_0000
+                    else:
+                        matched = magnitude == 0x7F80_0000
+            elif flags >> 5 == UInt32(BOOL_COLUMN_COMPARISON):
                 var value_bit = (
                     Int((clause[unsafe_offset=1] >> 35) & 7) + row_base + row
                 )
@@ -167,7 +197,7 @@ def predicate_matches(
             else:
                 matched = not valid
             kept = not matched if inverted else matched
-            if flags >> 5 == UInt32(BOOL_COLUMN_COMPARISON):
+            if classify or unary == UInt32(BOOL_COLUMN_COMPARISON):
                 kept = valid and kept
         elif kind == 2:
             var right_slot = Int(clause[unsafe_offset=2])

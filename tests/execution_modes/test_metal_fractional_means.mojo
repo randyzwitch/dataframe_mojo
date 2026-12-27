@@ -221,3 +221,60 @@ def test_metal_fractional_means_separate_full_width_keys_with_correlated_halves(
     for i in range(2048):
         assert_equal(profiled[0].item(i, "key").int64(), keys[i])
         assert_equal(profiled[0].item(i, "answer").float64(), Float64(i) + 0.5)
+
+
+def test_metal_float64_mean_eligibility_guide() raises:
+    from dataframe_metal.fractional_mean_plan import plan_fractional_means
+
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32]([1, 1, 2])),
+            Series("b", Column[Int64]([1, 2, 3])),
+            Series("d", Column[Float64]([1, 2, 3])),
+            Series("f", Column[Float32]([2, 3, 4])),
+            Series("v", Column[Int32]([3, 4, 5])),
+            Series("w", Column[Int64]([4, 5, 6])),
+        ]
+    )
+    var source = frame.lazy()
+    var mean = col("d").mean()
+    for key in ["k", "b"]:
+        var grouped = source.group_by(key)
+        var direct = plan_fractional_means(grouped.agg(mean))
+        assert_true(Bool(direct))
+        assert_true(direct.value().wide)
+        var mixed = grouped.agg(
+            [
+                mean.copy(),
+                col("f").mean(),
+                col("v").mean(),
+                col("w").mean(),
+                mean.alias("d_again"),
+            ]
+        )
+        var matched = plan_fractional_means(mixed)
+        assert_true(Bool(matched))
+        assert_equal(len(matched.value().values), 4)
+        assert_equal(len(matched.value().fields), 5)
+    var fifth = source.group_by("k").agg(
+        [
+            mean.copy(),
+            col("f").mean(),
+            col("v").mean(),
+            col("w").mean(),
+            col("b").mean(),
+        ]
+    )
+    assert_true(not plan_fractional_means(fifth))
+    assert_true(not plan_fractional_means(source.select(mean)))
+    assert_true(
+        not plan_fractional_means(source.group_by(["k", "b"]).agg(mean))
+    )
+    assert_true(not plan_fractional_means(source.group_by("f").agg(mean)))
+    assert_true(
+        not plan_fractional_means(
+            source.group_by("k").agg((col("d") + 1).mean())
+        )
+    )
+    var filtered = source.filter(col("k") > 0).group_by("k").agg(mean)
+    assert_true(not plan_fractional_means(filtered))
