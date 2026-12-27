@@ -1,4 +1,4 @@
-"""Paired reductions through public CPU plans and explicit Metal snapshots.
+"""Paired reductions through public CPU, forced and automatic plans and explicit Metal snapshots.
 
 Build against the Metal provider and run with DATAFRAME_THREADS=4. The fixed
 fixture sizes bound every centered product below the signed Int64 limit.
@@ -120,18 +120,54 @@ def _compare(rows: Int, filtered: Bool) raises:
     var query = (
         base.filter(col("x") >= 0) if filtered else base.copy()
     ).select_exprs(exprs)
+    # An eligible filter alone must not count as a successful pair reduction.
+    # The direct Int32 kernel returns nine Int64 words per partial.
+    var forced = query.profile(engine="accel")
+    _check(forced[0], r, c)
+    ref report = forced[1]
+    var selected = False
+    for row in range(report.height()):
+        if (
+            report.item(row, "result_used").bool()
+            and report.item(row, "result_device").string() == "metal"
+        ):
+            var completed = report.item(row, "gpu_completed_launches").int64()
+            assert_true(completed > 0)
+            assert_equal(report.item(row, "gpu_launches").int64(), completed)
+            assert_equal(
+                report.item(row, "device_status").string(), "completed"
+            )
+            var downloads = report.item(row, "download_bytes").int64()
+            if downloads == Int64(min(1024, (rows + 255) // 256) * 9 * 8):
+                selected = True
+                print(
+                    "forced",
+                    rows,
+                    filtered,
+                    completed,
+                    report.item(row, "upload_bytes").int64(),
+                    downloads,
+                    report.item(row, "peak_reserved_bytes").int64(),
+                )
+    assert_true(selected)
+    var auto_profile = query.profile(engine="auto")
+    _check(auto_profile[0], r, c)
+    for i in range(auto_profile[1].height()):
+        assert_equal(auto_profile[1].item(i, "gpu_launches").int64(), Int64(0))
     var started = perf_counter_ns()
     var table = ResidentFrame(frame)
     var setup = perf_counter_ns() - started
     print("setup", rows, filtered, setup, table.transfers()[0])
-    for trial in range(8):
-        for slot in range(2):
-            var cpu = (trial + slot) % 2 == 0
+    var engines: List[String] = ["cpu", "accel", "auto", "resident"]
+    # Warm each path once, then rotate each through every position twice.
+    for trial in range(9):
+        for slot in range(4):
+            ref engine = engines[(trial + slot) % 4]
             var before = table.transfers()
             var result: DataFrame
             started = perf_counter_ns()
-            if cpu:
-                result = query.collect(engine="cpu")
+            if engine != "resident":
+                result = query.collect(engine=engine)
             elif filtered:
                 result = table.filter(col("x") >= 0).select(exprs)
             else:
@@ -139,13 +175,13 @@ def _compare(rows: Int, filtered: Bool) raises:
             var elapsed = perf_counter_ns() - started
             var after = table.transfers()
             _check(result, r, c)
-            assert_equal(after[3] - before[3], 0 if cpu else 1)
+            assert_equal(after[3] - before[3], 1 if engine == "resident" else 0)
             print(
                 "sample",
                 rows,
                 filtered,
                 trial,
-                "cpu" if cpu else "resident",
+                engine,
                 elapsed,
                 after[0] - before[0],
                 after[1] - before[1],
