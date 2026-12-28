@@ -45,7 +45,7 @@ def test_metal_rolling_by_int32_duplicates_closed_edges_and_nulls() raises:
 
 
 # requires: metal
-def test_metal_rolling_by_declines_unsorted_and_multi_month_windows() raises:
+def test_metal_rolling_by_declines_unsorted_and_mixed_calendar_windows() raises:
     from tests.support.metal_outcomes import require_metal
 
     var runtime = require_metal()
@@ -71,7 +71,7 @@ def test_metal_rolling_by_declines_unsorted_and_multi_month_windows() raises:
         ]
     )
     var calendar = sorted.lazy().select(
-        col("x").rolling_sum_by("t", "2mo").alias("sum")
+        col("x").rolling_sum_by("t", "2mo1d").alias("sum")
     )
     assert_false(Bool(plan_rolling_by(calendar)))
     assert_true(
@@ -485,13 +485,6 @@ def test_metal_rolling_sum_by_calendar_month() raises:
     assert_true(report.item(last, "result_used").bool())
     assert_true(report.item(last, "result_device").string() == "metal")
     assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
-    assert_false(
-        Bool(
-            plan_rolling_by(
-                frame.lazy().select(col("x").rolling_mean_by("t", "1mo"))
-            )
-        )
-    )
     for key in [
         Series("t", Column[Int64]([Int64.min])).with_dtype(DataType.DATE),
         Series("t", Column[Int64]([0], [False])).with_dtype(DataType.DATE),
@@ -499,6 +492,163 @@ def test_metal_rolling_sum_by_calendar_month() raises:
     ]:
         var rejected = DataFrame([key.copy(), Series("x", Column[Int32]([1]))])
         assert_false(Bool(plan_rolling_by(rejected.lazy().select(expr))))
+
+
+# requires: metal
+def test_metal_calendar_window_clamping_and_statistics() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe import Expr
+
+    var runtime = require_metal()
+    # Include February 28 and 29, two month-end ties and a null.
+    var frame = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        -719529,
+                        -32,
+                        -1,
+                        0,
+                        11015,
+                        11016,
+                        11016,
+                        11046,
+                        11047,
+                        11047,
+                    ]
+                ),
+            ).with_dtype(DataType.DATE),
+            Series(
+                "x",
+                Column[Int32](
+                    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                    [
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        False,
+                        True,
+                        True,
+                    ],
+                ),
+            ),
+        ]
+    )
+    var x = col("x")
+    for closed in ["both", "left", "none", "right"]:
+        var expressions: List[Expr] = [
+            x.rolling_mean_by("t", "1mo", closed, 1),
+            x.rolling_min_by("t", "1mo", closed, 2),
+            x.rolling_max_by("t", "1mo", closed, 1),
+            x.rolling_var_by("t", "1mo", closed, 1, 0),
+            x.rolling_std_by("t", "1mo", closed, 1, 1),
+            x.rolling_median_by("t", "1mo", closed, 1),
+            x.rolling_quantile_by("t", "1q", 0.75, "nearest", closed, 2),
+            x.rolling_sum_by("t", "2mo", closed, 1),
+            x.rolling_sum_by("t", "1y", closed, 0),
+        ]
+        if closed == "both" or closed == "right":
+            expressions.append(
+                x.rolling_rank_by("t", "1mo", "dense", closed=closed)
+            )
+        for expr in expressions:
+            var q = frame.lazy().select(expr.alias("result"))
+            assert_true(Bool(plan_rolling_by(q)))
+            assert_true(
+                execute_rolling_by(q, False)[0].equals(q.collect(engine="cpu"))
+            )
+        var grouped = (
+            frame.lazy()
+            .rolling("t", "1mo", closed=closed)
+            .agg(
+                [
+                    x.mean().alias("mean"),
+                    x.min().alias("low"),
+                    x.max().alias("high"),
+                ]
+            )
+        )
+        var routed = grouped.profile(accelerator=runtime)
+        assert_true(routed[0].equals(grouped.collect(engine="cpu")))
+        var last = routed[1].height() - 1
+        assert_true(routed[1].item(last, "result_device").string() == "metal")
+        assert_true(routed[1].item(last, "gpu_completed_launches").int64() >= 3)
+
+
+# requires: metal
+def test_metal_calendar_window_index_and_extremes() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var ticks = List[Int64]()
+    var values = List[Float64]()
+    for i in range(200):
+        ticks.append(Int64(10994 + i // 2))
+        values.append(Float64(i % 17))
+    var raw = Series("x", Column[Float64](values^))
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^))
+            .with_dtype(DataType.DATE)
+            .slice(1, 198),
+            raw.slice(1, 77).append(raw.slice(78, 121)),
+        ]
+    )
+    var x = col("x")
+    for expr in [
+        x.rolling_min_by("t", "1mo", "both"),
+        x.rolling_max_by("t", "2mo", "none"),
+        x.rolling_quantile_by("t", "1mo", 0.5, "linear", "both"),
+        x.rolling_rank_by("t", "1mo", "min"),
+    ]:
+        var q = frame.lazy().select(expr.alias("value"))
+        var offered = plan_rolling_by(q)
+        var plan = offered.take()
+        assert_true(plan.order_width > 32 or plan.tree_width > 32)
+        var routed = q.profile(accelerator=runtime)
+        assert_true(routed[0].equals(q.collect(engine="cpu")))
+        var last = routed[1].height() - 1
+        assert_true(routed[1].item(last, "result_device").string() == "metal")
+        assert_true(routed[1].item(last, "gpu_completed_launches").int64() > 0)
+    var edges = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        Int64.min + 400,
+                        Int64.min + 420,
+                        Int64.max - 33,
+                        Int64.max - 1,
+                    ]
+                ),
+            ).with_dtype(DataType.DATE),
+            Series("x", Column[Int32]([1, 2, 3, 4])),
+        ]
+    )
+    var sums = edges.lazy().select(x.rolling_sum_by("t", "1y", "both"))
+    assert_true(execute_rolling_by(sums)[0].equals(sums.collect(engine="cpu")))
+    assert_false(
+        Bool(plan_rolling_by(edges.lazy().select(x.rolling_sum_by("t", "2y"))))
+    )
+    var final_day = DataFrame(
+        [
+            Series("t", Column[Int64]([Int64.max - 5, Int64.max])).with_dtype(
+                DataType.DATE
+            ),
+            Series("x", Column[Int32]([3, 4])),
+        ]
+    )
+    var left = final_day.lazy().select(x.rolling_sum_by("t", "1mo", "left"))
+    assert_true(execute_rolling_by(left)[0].equals(left.collect(engine="cpu")))
+    var both = final_day.lazy().select(x.rolling_sum_by("t", "1mo", "both"))
+    assert_false(Bool(plan_rolling_by(both)))
 
 
 # requires: metal

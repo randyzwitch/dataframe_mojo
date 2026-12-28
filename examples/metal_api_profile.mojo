@@ -1657,6 +1657,26 @@ def check_partitions() raises -> Int:
         "monthly",
         observations.lazy().select(x.rolling_sum_by("t", "1mo")),
     )
+    fails += check(
+        "monthly_variance",
+        observations.lazy().select(x.rolling_var_by("t", "1mo")),
+    )
+    fails += check(
+        "quarterly_mean",
+        observations.lazy().select(x.rolling_mean_by("t", "1q")),
+    )
+    fails += check(
+        "quarterly_low",
+        quotes_window.lazy().select(x.rolling_min_by("t", "1q")),
+    )
+    fails += check(
+        "annual_median",
+        quotes_window.lazy().select(x.rolling_median_by("t", "1y")),
+    )
+    fails += check(
+        "monthly_rank",
+        observations.lazy().select(x.rolling_rank_by("t", "1mo", "min")),
+    )
     fails += check("row_index", times.lazy().with_row_index("id", offset=7))
     var gapped = DataFrame(
         [
