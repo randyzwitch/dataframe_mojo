@@ -10,11 +10,14 @@ from dataframe import (
     LazyFrame,
     Series,
 )
-from dataframe.expr import COL
+from dataframe.expr import COL, VAR, STD, MEAN
 from dataframe.planning.model import SCAN_FRAME, FILTER, SELECT
 from .row_selection_layout import row_scan_frame
 from .selection_plan import SelectionReduction, plan_selection
-from .selection_reduce import _Total, _finish, _merge_partials, _field
+from .selection_reduce import _Total, _finish, _merge_partials, _field, _launch
+from .moment_plan import MomentOutput
+from .moment_reduce import finish_moment_outputs
+from .multi_plan import ReductionOutput
 from .text_windows import summary_blocks
 from .utf8_literal_predicate import literal_key
 from .validity_summary import (
@@ -43,18 +46,23 @@ struct TextSummary(Copyable, Movable):
     var predicate: ValiditySummary
     var signature: String
     var reductions: SelectionReduction
+    var outputs: List[MomentOutput]
+    var moments: List[Bool]
 
 
 def plan_text_summary(region: LazyFrame) raises -> Optional[TextSummary]:
     ref nodes = region._plan._nodes
     var last = len(nodes) - 1
     if (
-        last < 2
+        last < 1
         or nodes[0].kind != SCAN_FRAME
         or nodes[0].source_failure
-        or nodes[1].kind != FILTER
+        or (last > 1 and nodes[1].kind != FILTER)
         or nodes[last].kind != SELECT
     ):
+        return None
+    var limited = region._plan.device_memory_limit() >= 0
+    if last == 1 and not limited:
         return None
     var frame = row_scan_frame(region, 0)
     if frame.height() > Int(Int32.max):
@@ -78,13 +86,9 @@ def plan_text_summary(region: LazyFrame) raises -> Optional[TextSummary]:
                 ]
             ):
                 wider = True
-    if not wider:
+    if not wider and not limited:
         return None
-    var condition = plan_window_filter(region)
-    if not condition or (
-        not condition.value().text and not condition.value().inputs
-    ):
-        return None
+    var any_moments = False
     for expr in nodes[last].exprs:
         if (
             len(expr._nodes) != 2
@@ -92,7 +96,34 @@ def plan_text_summary(region: LazyFrame) raises -> Optional[TextSummary]:
             or expr._nodes[0].text not in names
         ):
             return None
+        ref aggregate = expr._nodes[1]
+        if aggregate.op in [VAR, STD]:
+            if (
+                aggregate.integer < 0
+                or aggregate.right >= 0
+                or aggregate.extra >= 0
+            ):
+                return None
+            any_moments = True
+    if not wider and not any_moments:
+        return None
+    var condition = plan_window_filter(region)
+    if not condition or (
+        not (limited and any_moments)
+        and not condition.value().text
+        and not condition.value().inputs
+    ):
+        return None
     var summary = frame.lazy().select_exprs(nodes[last].exprs)
+    # Bind moments to the same field as an ordinary mean, while preserving
+    # the requested operation and ddof for the final result.
+    if any_moments:
+        for i in range(len(nodes[last].exprs)):
+            ref op = summary._plan._nodes[1].exprs[i]._nodes[1]
+            if op.op in [VAR, STD]:
+                op.op = MEAN
+                op.integer = 0
+                op.min_count = 0
     var reductions = plan_selection(summary._plan, masked=True)
     if not reductions:
         return None
@@ -115,7 +146,26 @@ def plan_text_summary(region: LazyFrame) raises -> Optional[TextSummary]:
         ) else String("mixed_summary:v1:")
         + condition.value().key(frame)
     )
-    return TextSummary(condition.take(), signature^, reductions.take())
+    var outputs = List[MomentOutput]()
+    var moments = List[Bool](length=len(reductions.value().fields), fill=False)
+    if any_moments:
+        signature = String("windowed_moments:v1:") + signature.copy()
+        for i in range(len(reductions.value().outputs)):
+            ref binding = reductions.value().outputs[i]
+            ref op = nodes[last].exprs[i]._nodes[1]
+            var parameter = Int64(binding.min_count)
+            if op.op in [VAR, STD]:
+                moments[binding.field] = True
+                parameter = op.integer
+            outputs.append(
+                MomentOutput(
+                    binding.field, binding.name.copy(), op.op, parameter
+                )
+            )
+            signature += ":out" + String(op.op) + "/" + String(parameter)
+    return TextSummary(
+        condition.take(), signature^, reductions.take(), outputs^, moments^
+    )
 
 
 def text_summary_key(plan: TextSummary) -> String:
@@ -143,6 +193,8 @@ def _reduce_field[
     source: Series,
     flags: DeviceBuffer[DType.uint32],
     mut total: _Total,
+    mut data: List[Int128],
+    filtered: Bool,
     mut times: HandoffTimings,
 ) raises:
     var started = Int(perf_counter_ns())
@@ -150,9 +202,10 @@ def _reduce_field[
     var rows = len(source)
     var blocks = summary_blocks(rows)
     var exact = D == DType.float32 and plan.fields[index].needs_sum
-    var words = blocks * (SELECTION_STATE_WORDS + 1)
+    var trailer = (18 if D == DType.float32 else 8) if data else 0
+    var words = blocks * (SELECTION_STATE_WORDS + 1 + trailer)
     var aux = 9 * blocks if exact else 0
-    var special_count = 6 * blocks if exact else 0
+    var special_count = (7 if data else 6) * blocks if exact else 0
     var bytes = (SELECTION_WORDS + words + aux) * 8 + special_count * 4
     var reservation = _NativeReservation(
         scope, 2 * bytes, owned=bytes, staging=bytes
@@ -171,6 +224,8 @@ def _reduce_field[
     group.grid = blocks
     group.count = 1
     var meta: List[UInt64] = [0, UInt64(blocks), UInt64(rows), 0, 0, 0]
+    if not filtered:
+        meta[4] = UInt64.max
     var desc = ctx.enqueue_create_buffer[DType.uint64](SELECTION_WORDS)
     var states = ctx.enqueue_create_buffer[DType.int64](words)
     var bins = states.copy()
@@ -186,9 +241,14 @@ def _reduce_field[
         scope.record_upload(SELECTION_WORDS * 8)
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
-        _field[D, True](
-            plan, scope, view, group, flags, desc, states, bins, specials
-        )
+        if data:
+            _launch[D, True, True, True, True](
+                scope, view, group, flags, desc, states, bins, specials
+            )
+        else:
+            _field[D, True](
+                plan, scope, view, group, flags, desc, states, bins, specials
+            )
         scope.enqueue_download(ctx, states, host.unsafe_ptr())
         if exact:
             scope.enqueue_download(ctx, bins, host_bins.unsafe_ptr())
@@ -212,6 +272,19 @@ def _reduce_field[
     )
     for b in range(blocks):
         total.selected += Int(host[blocks * SELECTION_STATE_WORDS + b])
+        if data:
+            var at = blocks * (SELECTION_STATE_WORDS + 1) + b * trailer
+            comptime if D == DType.float32:
+                for word in range(18):
+                    data[9 + word] += Int128(host[at + word])
+                data[27] |= Int128(host_specials[6 * blocks + b])
+            else:
+                if host[at + 6] != host[b * SELECTION_STATE_WORDS + 2]:
+                    raise Error("Window moment and selection counts differ")
+                data[0] += Int128(host[at])
+                data[1] += Int128(host[at + 1])
+                for word in range(4):
+                    data[9 + word] += Int128(host[at + 2 + word])
     _ = (reservation^, host^, host_bins^, host_specials^)
     times.finish_ns += Int(perf_counter_ns()) - started
 
@@ -220,6 +293,8 @@ def _reduce_field[
 struct _SummarySink(WindowSink):
     var reductions: SelectionReduction
     var totals: List[_Total]
+    var data: List[List[Int128]]
+    var partial_bytes: Int
 
     def scratch(self, plan: ValiditySummary, rows: Int) -> Int:
         # Fields run serially. Cover one native column, validity staging,
@@ -228,7 +303,7 @@ struct _SummarySink(WindowSink):
             selection_bytes(plan, rows)
             + 10 * rows
             + 96
-            + 320 * summary_blocks(rows)
+            + 2 * self.partial_bytes * summary_blocks(rows)
         )
 
     def consume(
@@ -260,6 +335,8 @@ struct _SummarySink(WindowSink):
                             source,
                             selected.flags,
                             self.totals[index],
+                            self.data[index],
+                            Bool(plan.code),
                             times,
                         )
         except error:
@@ -287,13 +364,53 @@ def execute_text_summary(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
-        var sink = _SummarySink(plan.reductions.copy(), List[_Total]())
-        for _ in range(len(plan.reductions.fields)):
+        var sink = _SummarySink(
+            plan.reductions.copy(), List[_Total](), List[List[Int128]](), 0
+        )
+        for i in range(len(plan.reductions.fields)):
+            ref field = plan.reductions.fields[i]
+            var floating = field.dtype == DataType.FLOAT32
+            var size = 160 if floating and field.needs_sum else 64
+            if plan.moments[i]:
+                size += 148 if floating else 64
+            sink.partial_bytes = max(sink.partial_bytes, size)
             sink.totals.append(_Total())
+            sink.data.append(
+                List[Int128](length=28 if plan.moments[i] else 0, fill=0)
+            )
         if frame.height():
             selected_windows(scope, frame, plan.predicate, sink, times)
         var finish = Int(perf_counter_ns())
-        var result = _finish(plan.reductions, sink.totals)
+        var result: DataFrame
+        if plan.outputs:
+            # Do not evaluate the surrogate means. A Float32 variance
+            # has its own centering and precision checks.
+            var ordinary = plan.reductions.copy()
+            ordinary.outputs = List[ReductionOutput]()
+            for i in range(len(plan.outputs)):
+                if plan.outputs[i].op not in [VAR, STD]:
+                    ordinary.outputs.append(plan.reductions.outputs[i].copy())
+            var counts = List[Int]()
+            var floats = List[Bool]()
+            for i in range(len(sink.totals)):
+                counts.append(sink.totals[i].count)
+                var floating = (
+                    plan.reductions.fields[i].dtype == DataType.FLOAT32
+                )
+                floats.append(floating)
+                if floating and plan.moments[i]:
+                    for b in range(9):
+                        sink.data[i][b] = sink.totals[i].bins[b]
+            result = finish_moment_outputs(
+                plan.outputs,
+                _finish(ordinary, sink.totals),
+                sink.data,
+                counts,
+                floats,
+                True,
+            )
+        else:
+            result = _finish(plan.reductions, sink.totals)
         times.finish_ns += Int(perf_counter_ns()) - finish
         if scope.initialized():
             scope.mark_success()

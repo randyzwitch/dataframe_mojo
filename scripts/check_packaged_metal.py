@@ -100,6 +100,12 @@ def contracts():
             "tests.execution_modes.test_metal_public_pairs",
         "test_metal_public_pair_select_rejects_unmatched_or_non_int32_inputs":
             "tests.execution_modes.test_metal_public_pairs",
+        "test_metal_windowed_moment_int64_extremes":
+            "tests.execution_modes.test_metal_text_summary",
+        "test_metal_windowed_moments":
+            "tests.execution_modes.test_metal_text_summary",
+        "test_metal_windowed_moment_boundaries":
+            "tests.execution_modes.test_metal_text_summary",
         "test_metal_mixed_filter_summaries":
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_mixed_filter_summary_boundaries":

@@ -532,7 +532,7 @@ def direct_match(plan: ValiditySummary) -> Bool:
 
 
 def selection_bytes(plan: ValiditySummary, rows: Int) -> Int:
-    if direct_match(plan):
+    if not plan.code or direct_match(plan):
         return 0
     return 4 * rows + 8 * (
         len(plan.code) + ((rows + 31) // 32) * len(plan.inputs)
@@ -557,7 +557,7 @@ def expand_selection(
     mut times: HandoffTimings,
 ) raises -> SelectionFlags:
     # One text predicate already has the format needed by numeric consumers.
-    if direct_match(plan):
+    if not plan.code or direct_match(plan):
         return SelectionFlags(flags.copy(), flags.copy(), List[UInt32](), None)
     if plan.measures or not plan.code:
         raise Error("Invalid filter-only program")

@@ -265,6 +265,43 @@ profile row for a used Metal result, completed launches and download bytes.
 The [regression tests](../../tests/execution_modes/test_metal_text_summary.mojo)
 include independently chunked inputs and an oversized final row.
 
+## Filtered variance and standard deviation
+
+You can request variance and standard deviation on the same direct
+Int32, Int64 or Float32 columns as the [other summaries](#text-filtered-summaries).
+Each measure shares its scan with its sum, mean, extrema and counts.
+
+```mojo
+var sales = col("sales")
+var query = frame.lazy().filter(
+    col("region").str().starts_with("EU-") & (col("units") > 0)
+).select_exprs([
+    sales.mean().alias("average"),
+    sales.var(0).alias("population_variance"),
+    sales.std(1).alias("sample_sd"),
+])
+```
+
+The provider combines partial sums and squares across all windows before
+centering. It skips missing values and returns null when the valid count
+does not exceed the requested nonnegative degrees of freedom. For
+integers the scan preserves ordinary sums separately from the rounded
+values that enter the CPU variance calculation. For Float32 the device
+accumulates exact sum and square bins. Both use the existing
+[statistical checks](design/metal-moments.md) for nonfinite inputs,
+sensitive centering and accumulation precision. A CPU replay can still
+be necessary even when every device launch completes.
+
+A finite memory limit also enables windows for direct native moments
+without a text filter. An unfiltered scan reads the full range without
+allocating flags per row. The largest partial per block is 128 bytes for
+integer moments and 308 bytes for Float32 moments, including the ordinary
+summary fields. The budget reserves both device and host copies, plus
+the descriptor, one measure upload and the current filter buffers. Extra
+aliases and degrees of freedom reuse the partials. See the
+[window tests](../../tests/execution_modes/test_metal_text_summary.mojo)
+for fragmented columns, tight budgets and fallback checks.
+
 ## Filtered covariance and correlation
 
 A public query can request several covariance and Pearson correlation
