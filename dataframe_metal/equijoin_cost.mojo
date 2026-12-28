@@ -9,7 +9,7 @@ from dataframe import (
     Series,
     StringColumn,
 )
-from dataframe.join_type import JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
+from dataframe.join_type import JOIN_FULL, JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
 from dataframe.placement import calibration_path
 from .equijoin_plan import EquiJoinPlan, equijoin_key, _key_supported
 from .group_key_format import KEY_TYPES
@@ -42,6 +42,7 @@ def _fanout(
     bk: List[String],
     pk: List[String],
     outer: Bool,
+    full: Bool = False,
 ) raises -> String:
     # Use an exact bounded build histogram. Sampling the build alone could
     # miss a hot duplicate key and price a cross product as a sparse gather.
@@ -49,6 +50,7 @@ def _fanout(
         not build.height()
         or not probe.height()
         or build.height() > EXACT_BUILD_LIMIT
+        or (full and probe.height() > EXACT_BUILD_LIMIT)
     ):
         return String()
     var b = List[Series]()
@@ -62,16 +64,41 @@ def _fanout(
         if key:
             ref count = frequencies.setdefault(key.value(), 0)
             count += 1
-    var sample = min(FANOUT_SAMPLE_ROWS, probe.height())
+    # A full join appends right rows that never matched. Only an exact
+    # probe pass can determine this tail, including duplicates and nulls.
+    var sample = probe.height() if full else min(
+        FANOUT_SAMPLE_ROWS, probe.height()
+    )
+    var unmatched = build.height()
     var output = 0
     var hit = 0
     var largest = 0
     for i in range(sample):
         var key = _sample_tuple(p, (2 * i + 1) * probe.height() // (2 * sample))
         var count = frequencies.get(key.value(), 0) if key else 0
+        if full:
+            # A negative frequency has been matched by an earlier probe.
+            # Its multiplicity still contributes to each Cartesian product.
+            if count > 0:
+                unmatched -= count
+                frequencies[key.value()] = -count
+            count = abs(count)
         hit += Int(count > 0)
         largest = max(count, largest)
         output += max(Int(outer), count)
+    if full:
+        return (
+            ":full_exact_v1:domain="
+            + String(len(frequencies))
+            + ":matched="
+            + String(hit)
+            + ":unmatched_build="
+            + String(unmatched)
+            + ":output="
+            + String(output + unmatched)
+            + ":peak="
+            + String(largest)
+        )
     return (
         ":domain="
         + String(len(frequencies))
@@ -144,6 +171,13 @@ def equijoin_layout_keys(
 ) raises -> Tuple[String, String]:
     var left = row_scan_frame(region, plan.left_scan)
     var right = row_scan_frame(region, plan.right_scan)
+    var full = plan.how == JOIN_FULL
+    if full and (
+        max(left.height(), right.height()) > EXACT_BUILD_LIMIT
+        or len(plan.left_keys) > 4
+        or (require_calibration and not calibration_path())
+    ):
+        return (String(), String())
     var dictionaries = String()
     for i in range(len(plan.left_keys)):
         var a = left.column(plan.left_keys[i])
@@ -151,6 +185,9 @@ def equijoin_layout_keys(
         if not _key_supported(a) or not _key_supported(b):
             return (String(), String())
         if a.dtype() == DataType.STRING:
+            # Keep the exact two-sided pass bounded to fixed-width keys.
+            if full:
+                return (String(), String())
             var owners = Dict[Int, Int]()
             for side in range(2):
                 var col = b.copy() if side else a.copy()
@@ -195,7 +232,12 @@ def equijoin_layout_keys(
         work = _fanout(left, right, plan.left_keys, plan.right_keys, True)
     else:
         work = _fanout(
-            right, left, plan.right_keys, plan.left_keys, plan.how != JOIN_INNER
+            right,
+            left,
+            plan.right_keys,
+            plan.left_keys,
+            plan.how != JOIN_INNER,
+            full,
         )
     if not work:
         return (String(), String())

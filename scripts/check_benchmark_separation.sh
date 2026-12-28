@@ -18,9 +18,12 @@ if [ -z "$engine" ] || [ -z "$bench" ]; then
     echo "benchmark separation: ok"
     exit 0
 fi
-if git log --format=%B "$base..$head_ref" | grep -q '^Benchmark-Change:'; then
+# Read the log once: under pipefail, `git log | grep -q` fails when grep
+# stops early and git log is killed writing a long history.
+trailers="$(git log --format=%B "$base..$head_ref" | grep '^Benchmark-Change:' || true)"
+if [ -n "$trailers" ]; then
     echo "benchmark separation: engine and benchmark changes together, explained by:"
-    git log --format=%B "$base..$head_ref" | grep '^Benchmark-Change:'
+    echo "$trailers"
     exit 0
 fi
 echo "This PR changes both the engine and the benchmarks that measure it:" >&2

@@ -77,6 +77,7 @@ from dataframe.optimizer.expressions import (
 )
 from dataframe.planning.context import (
     QueryContext,
+    _context_supports,
 )
 from dataframe.planning.graph import (
     plan_class_refs,
@@ -94,6 +95,7 @@ from dataframe.planning.graph import (
 )
 from dataframe.planning.model import (
     PlanNode,
+    HANDOFF_FORCED,
     MAP_FRAME,
     AGG,
     ASOF,
@@ -107,6 +109,7 @@ from dataframe.planning.model import (
     JOIN,
     PIVOT,
     RANGE_JOIN,
+    ROW_INDEX,
     SCAN_CSV,
     SCAN_FRAME,
     SCAN_IPC,
@@ -151,6 +154,20 @@ from std.memory import (
 
 
 def plan_optimized(self: QueryContext) raises -> QueryContext:
+    # A provider accepting the complete bounded update has already
+    # checked the exact join, writes, restoration sort and hidden fields.
+    # Projection pushdown would split this into independently placed nodes.
+    if (
+        self._handoff == HANDOFF_FORCED
+        and len(self._nodes) == 9
+        and self._nodes[8].kind == DROP
+        and self._nodes[0].kind == SCAN_FRAME
+        and self._nodes[1].kind == ROW_INDEX
+        and self._nodes[2].kind == SCAN_FRAME
+        and self._nodes[3].kind == ROW_INDEX
+        and _context_supports(self)
+    ):
+        return self.copy()
     var plan = self.copy()
     plan_order_enums(plan)
     plan_fold_casts(plan)
@@ -965,8 +982,8 @@ def plan_unique_as_aggregate(mut self: QueryContext) raises:
     kept row's own value (-0.0 and 0.0, or two NaNs, are one group).
     A select restores the input's column order.
 
-    Run whether or not the plan is optimized: no other route runs a
-    unique."""
+    Run even without optimization. A provider may accept a standalone
+    unique directly when explicitly requested."""
     var count = len(self._nodes)
     var changed = False
     var owned = plan_remember_schemas(self)
@@ -985,6 +1002,27 @@ def plan_unique_as_aggregate(mut self: QueryContext) raises:
         var schema = self._execute(node.left, True)
         # Raises for a missing or repeated subset column, or none at all.
         _ = schema._subset_keys(node.names)
+        # Validate keep and the subset before offering the original node.
+        # In forced mode, preserve the entire supported ordered-unique
+        # expansion. Turning its middle UNIQUE into an AGG first would
+        # leave the provider with only the final order restoration.
+        # CPU, automatic and unsupported plans retain the group rewrite.
+        if (
+            self._handoff == HANDOFF_FORCED
+            and self._nodes[0].kind == SCAN_FRAME
+        ):
+            var direct = count == 2 and i == 1 and node.left == 0
+            var ordered = count == 3 and i == 2 and self._nodes[1].kind == SORT
+            var restored = (
+                count == 6
+                and i == 3
+                and self._nodes[1].kind == ROW_INDEX
+                and self._nodes[2].kind == SORT
+                and self._nodes[4].kind == SORT
+                and self._nodes[5].kind == DROP
+            )
+            if (direct or ordered or restored) and _context_supports(self):
+                continue
         var columns = schema.columns()
         var keys = node.names.copy() if len(node.names) > 0 else (
             columns.copy()

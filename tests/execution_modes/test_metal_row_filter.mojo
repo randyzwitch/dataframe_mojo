@@ -2,13 +2,65 @@
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from std.testing import assert_equal, assert_false, assert_raises, assert_true
-from dataframe import Column, DataFrame, Series, col, lit
+from dataframe import Column, DataFrame, DataType, Series, col, lit
 from dataframe.execution_observation import DeviceObservation
 from dataframe_metal.row_filter_plan import (
     plan_row_filter,
     row_filter_layout_keys,
 )
 from dataframe_metal.row_selection import gather_row_tickets
+
+
+def _ticks(dtype: DataType) raises -> DataFrame:
+    return DataFrame(
+        [
+            Series("id", Column[Int32]([0, 1, 2, 3])),
+            Series(
+                "t",
+                Column[Int64](
+                    [99, 0, 3, 2, 1], [True, True, False, True, True]
+                ),
+            )
+            .slice(1, 4)
+            .with_dtype(dtype),
+        ]
+    )
+
+
+def test_metal_row_filter_accepts_only_exactly_typed_temporal_literals() raises:
+    var frame = _ticks(DataType.datetime("ms", "UTC"))
+    for invalid in [
+        lit(Int64(1)),
+        lit(Int64(1), DataType.datetime("us", "UTC")),
+        lit(Int64(1), DataType.datetime("ms", "America/New_York")),
+        lit(Int64(1), DataType.DATE),
+    ]:
+        assert_false(
+            Bool(plan_row_filter(frame.lazy().filter(col("t") >= invalid)))
+        )
+
+
+# requires: metal
+def test_metal_row_filter_executes_typed_temporal_literal_with_nulls() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+
+    _ = require_metal()
+    for dtype in [
+        DataType.DATE,
+        DataType.datetime("ms", "UTC"),
+        DataType.duration("ms"),
+        DataType.TIME,
+    ]:
+        var frame = _ticks(dtype)
+        var bound = lit(Int64(1), dtype)
+        var query = frame.lazy().filter(col("t") >= bound)
+        assert_true(Bool(plan_row_filter(query)))
+        var expected = frame.take([2, 3])
+        for mapped in [True, False]:
+            assert_true(execute_row_filter(query, mapped)[0].equals(expected))
+        var negated = frame.lazy().filter(~(col("t") >= bound))
+        assert_true(execute_row_filter(negated)[0].equals(frame.take([0])))
 
 
 def test_metal_row_filter_admission_and_result_work() raises:
@@ -329,3 +381,271 @@ def test_metal_row_filter_all_none_and_empty_preserve_payload_schema() raises:
         assert_true(gpu[0].equals(cpu))
         var empty = frame.clear().lazy().filter(expr)
         assert_true(execute_row_filter(empty)[0].equals(frame.clear()))
+
+
+# requires: metal
+def test_metal_filter_device_offsets_and_budget() raises:
+    from dataframe_metal.accelerator.gpu.query_scope import Scope
+    from dataframe_metal.row_selection import compact_row_flags
+
+    # A partial final block, with the first and last row selected.
+    var rows = 65537
+    var flags = List[UInt32](length=rows, fill=0)
+    var expected = List[UInt32]()
+    for i in range(0, rows, 8):
+        flags[i] = UInt32(7)
+        expected.append(UInt32(i))
+    var blocks = (rows + 255) // 256
+    for tight in [False, True]:
+        var stats = ArcPointer(DeviceObservation())
+        var budget = 4 * (blocks + len(expected)) if tight else -1
+        var scope = Scope(budget=budget, observation=stats)
+        var ctx = scope.context()
+        var device = ctx.enqueue_create_buffer[DType.uint32](rows)
+        ctx.enqueue_copy(device, flags.unsafe_ptr())
+        ctx.synchronize()
+        var tickets = compact_row_flags(
+            ctx, scope, device, rows, device_scan=True
+        )
+        assert_equal(tickets, expected)
+        assert_equal(scope.info()[0], 0)
+        assert_equal(stats[].waits.load(), Int64(2))
+        assert_equal(
+            stats[].upload_bytes.load(), Int64(4 * blocks if tight else 0)
+        )
+        assert_equal(
+            stats[].download_bytes.load(),
+            Int64(4 * len(expected) + (4 * blocks if tight else 8)),
+        )
+
+
+# requires: metal
+def test_metal_packed_filter_word_boundaries() raises:
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+    from tests.support.metal_outcomes import require_metal
+    from tests.execution_modes.test_metal_float64_selection import _chunks
+
+    _ = require_metal()
+    for n in [31, 32, 33, 255, 256, 257, 511, 513]:
+        var ids = List[Int64]()
+        var valid = List[Bool]()
+        var expected = List[Int]()
+        for i in range(n):
+            ids.append(Int64(i))
+            valid.append(i % 9 != 0)
+            if valid[i] and i >= 2 and i < n - 1:
+                expected.append(i)
+        var frame = DataFrame(
+            [
+                _chunks[DType.int64]("a", ids, valid, 3),
+                _chunks[DType.int64]("b", ids, valid, n - 2),
+            ]
+        )
+        var q = frame.lazy().filter(col("a") >= 2).filter(col("b") < (n - 1))
+        assert_true(
+            execute_row_filter(q, packed=True)[0].equals(frame.take(expected))
+        )
+
+    var dense = DataFrame(
+        [Series("v", Column[Int64](List[Int64](length=65537, fill=1)))]
+    )
+    var selected = dense.lazy().filter(col("v") > 0)
+    var obs = ArcPointer(DeviceObservation())
+    selected._plan._device_observation = obs
+    assert_true(
+        execute_row_filter(selected, False, packed=True)[0].equals(dense)
+    )
+    selected._plan._device_memory_limit = Int(obs[].peak_reserved_bytes.load())
+    assert_true(execute_row_filter(selected, False)[0].equals(dense))
+    from std.testing import assert_raises
+
+    with assert_raises():
+        _ = execute_row_filter(selected, False, packed=False)
+
+
+# requires: metal
+def test_metal_row_filter_bounds_predicate_windows_under_device_budget() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+
+    _ = require_metal()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    var payload = List[String]()
+    var expected = List[Int]()
+    for i in range(5_003):
+        values.append(Int64(i % 23))
+        valid.append(i % 11 != 0)
+        payload.append("row-" + String(i))
+        if valid[i] and values[i] >= 9:
+            expected.append(i)
+    var frame = DataFrame(
+        [
+            Series("x", Column[Int64](values^, valid)),
+            Series("payload", Column[String](payload^)),
+        ]
+    )
+    var query = frame.lazy().filter(col("x") >= 9).select(["payload"])
+    var result = DataFrame([frame.column("payload")]).take(expected)
+    for mapped in [False, True]:
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        query._plan._device_memory_limit = 8192
+        var actual, _ = execute_row_filter(query, mapped)
+        assert_true(actual.equals(result))
+        assert_true(0 < obs[].peak_reserved_bytes.load() <= 8192)
+    query._plan._device_memory_limit = 2
+    with assert_raises(contains="memory budget"):
+        _ = execute_row_filter(query, False)
+
+
+# requires: metal
+def test_metal_dictionary_label_predicates_preserve_rows_and_nulls() raises:
+    from dataframe import DataType, Expr, StringColumn
+    from dataframe.storage.string import StringCodes
+    from dataframe.dtype import CategoricalDictionary
+    from dataframe.categorical import decode
+    from dataframe_metal.row_filter_reduce import execute_row_filter
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var labels = CategoricalDictionary()
+    labels.append("élan")
+    labels.append("beta")
+    labels.append("éclair")
+    labels.append("élan")
+    var dtype = DataType.categorical(labels^)
+    var codes = Series(
+        "k",
+        Column[UInt32](
+            [UInt32(2), 1, 3, 0, 2, 1], [True, True, True, False, True, True]
+        ),
+    ).with_dtype(dtype)
+    var ids = Series("id", Column[Int32]([1, 2, 3, 4, 5]))
+    for category in [True, False]:
+        var key = codes.copy() if category else decode(codes)
+        if not category:
+            var raw = (
+                DataFrame([key.copy()])
+                .lazy()
+                .filter(col("k").str().starts_with("é"))
+            )
+            assert_false(Bool(plan_row_filter(raw)))
+            key._data[StringColumn]._codes = ArcPointer(
+                StringCodes(codes._data[Column[UInt32]]._data, dtype)
+            )
+        var frame = DataFrame([key.slice(1, 5), ids.copy()])
+        var expressions = List[Expr]()
+        if category:
+            expressions.append(col("k").cat().starts_with("é"))
+            expressions.append(~col("k").cat().ends_with("a"))
+            expressions.append(col("k").cat().starts_with("missing"))
+        else:
+            expressions.append(col("k").str().starts_with("é"))
+            expressions.append(~col("k").str().ends_with("a"))
+            expressions.append(col("k").str().contains("cl", literal=True))
+            assert_false(
+                Bool(
+                    plan_row_filter(
+                        frame.lazy().filter(col("k").str().contains("a.*"))
+                    )
+                )
+            )
+        for pred in expressions:
+            var q = frame.lazy().filter(pred)
+            var expected = q.collect(engine="cpu")
+            assert_true(Bool(plan_row_filter(q)))
+            var observed = ArcPointer(DeviceObservation())
+            q._plan._device_observation = observed
+            for mapped in [True, False]:
+                assert_true(execute_row_filter(q, mapped)[0].equals(expected))
+            assert_true(observed[].completed_launches.load() > 0)
+            assert_true(
+                Bool(plan_row_filter(frame.clear().lazy().filter(pred)))
+            )
+            var routed = q.profile(accelerator=runtime)
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_true(report.item(last, "result_used").bool())
+            assert_true(report.item(last, "result_device").string() == "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+            assert_true(q.collect(accelerator=runtime).equals(expected))
+
+    # A window must slice the physical codes at the same logical row as
+    # the payload. Combine a label predicate with an ordinary numeric filter.
+    var many = List[UInt32]()
+    var valid = List[Bool]()
+    var sequence = List[Int32]()
+    var kept = List[Int]()
+    for i in range(4097):
+        many.append(UInt32(i % 3))
+        valid.append(i % 11 != 0)
+        sequence.append(Int32(i))
+        if i >= 17 and valid[i] and i % 3 != 1:
+            kept.append(i)
+    var large = DataFrame(
+        [
+            Series("k", Column[UInt32](many^, valid)).with_dtype(dtype),
+            Series("id", Column[Int32](sequence^)),
+        ]
+    )
+    var mixed = (
+        large.lazy()
+        .filter(col("k").cat().starts_with("é"))
+        .filter(col("id") >= 17)
+    )
+    mixed._plan._device_memory_limit = 8192
+    assert_true(execute_row_filter(mixed, True)[0].equals(large.take(kept)))
+
+
+# requires: metal
+def test_metal_lazy_drop_nans_preserves_nulls_and_uses_row_filter() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.memory import bitcast
+
+    var nan_value = bitcast[DType.float32](UInt32(0x7FC0_0017))
+    var source = DataFrame(
+        [
+            Series("id", Column[Int32]([0, 1, 2, 3, 4, 5])),
+            Series(
+                "x",
+                Column[Float32](
+                    [1, nan_value, 0, 4, 5, nan_value],
+                    [True, True, True, False, True, True],
+                ),
+            ),
+            Series(
+                "y",
+                Column[Float32](
+                    [nan_value, 2, 3, 4, nan_value, 6],
+                    [True, True, False, True, True, True],
+                ),
+            ),
+        ]
+    )
+    var query = source.lazy().drop_nans()
+    assert_true(Bool(plan_row_filter(query)))
+    var expected = source.take([2, 3])
+    assert_true(query.collect(engine="cpu").equals(expected))
+    var runtime = require_metal()
+    var actual = query.collect(accelerator=runtime)
+    assert_true(actual.equals(expected))
+    var profiled = query.profile(accelerator=runtime)
+    assert_true(profiled[0].equals(expected))
+    ref report = profiled[1]
+    var last = report.height() - 1
+    assert_true(report.item(last, "result_used").bool())
+    assert_true(report.item(last, "result_device").string() == "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+
+    var subset = source.lazy().drop_nans(["x"])
+    assert_true(Bool(plan_row_filter(subset)))
+    var subset_expected = source.take([0, 2, 3, 4])
+    assert_true(subset.collect(accelerator=runtime).equals(subset_expected))
+    var inverted = source.lazy().filter(
+        ~col("x").is_not_nan().fill_null(lit(True))
+    )
+    assert_true(Bool(plan_row_filter(inverted)))
+    assert_true(
+        inverted.collect(accelerator=runtime).equals(source.take([1, 5]))
+    )

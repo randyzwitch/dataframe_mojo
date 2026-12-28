@@ -1,4 +1,4 @@
-"""Stable top-K over native signed-integer keys and independently chunked payloads."""
+"""Stable top-K over native signed integer and Float32 keys and independently chunked payloads."""
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_true
 from dataframe import Column, DataFrame, LazyFrame, Series, StringColumn
@@ -18,7 +18,7 @@ def _bounded(
     return region^
 
 
-def test_topk_admits_only_stable_bounded_integer_single_keys() raises:
+def test_topk_admits_only_stable_bounded_native_single_keys() raises:
     var frame = DataFrame([Series("k", Column[Int32]([2, 1]))])
     for k in [1, 32, MAX_TOPK]:
         assert_true(Bool(plan_topk(_bounded(frame, k, False, True, True))))
@@ -40,7 +40,7 @@ def test_topk_admits_only_stable_bounded_integer_single_keys() raises:
     extra._plan._nodes[1].set_sort_limit(1)
     assert_true(not plan_topk(extra))
     var floats = DataFrame([Series("k", Column[Float32]([3, 2]))])
-    assert_true(not plan_topk(_bounded(floats, 1, False, True, True)))
+    assert_true(Bool(plan_topk(_bounded(floats, 1, False, True, True))))
 
 
 def _fixture[D: DType](n: Int) raises -> DataFrame:
@@ -384,3 +384,111 @@ def test_metal_filtered_topk_reads_back_only_final_tickets() raises:
                 assert_equal(observation[].download_bytes.load(), Int64(4 * k))
                 assert_true(observation[].peak_reserved_bytes.load() > 0)
                 assert_true(observation[].completed_launches.load() > 0)
+
+
+# requires: metal
+def test_metal_float32_topk_filtered_and_resident_uses_total_order() raises:
+    from std.memory import bitcast, ArcPointer
+    from dataframe import col
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.resident import ResidentFrame
+    from dataframe_metal.topk_reduce import execute_topk
+
+    var minus = bitcast[DType.float32](UInt32(0x80000000))
+    var small = bitcast[DType.float32](UInt32(1))
+    var na = bitcast[DType.float32](UInt32(0xFFC00001))
+    var nb = bitcast[DType.float32](UInt32(0x7FC00007))
+    var infinity = bitcast[DType.float32](UInt32(0x7F800000))
+    var key = Series(
+        "k",
+        Column[Float32](
+            [1, na, minus, 0, -1, infinity, small, nb, 5, -infinity],
+            [True, True, True, True, True, True, True, True, False, True],
+        ),
+    ).slice(1, 9)
+    var frame = DataFrame(
+        [key^, Series("id", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7, 8]))]
+    )
+    var expected: List[Int] = [8, 3, 1, 2, 5, 4, 0, 6, 7]
+    var descending: List[Int] = [7, 0, 6, 4, 5, 1, 2, 3, 8]
+    for mapped in [True, False]:
+        var table = ResidentFrame(frame, map_input=mapped)
+        var before = table.transfers()[0]
+        assert_equal(
+            table.topk_indices("k", 9, descending=False, nulls_last=True),
+            expected,
+        )
+        assert_equal(table.topk_indices("k", 9), descending)
+        assert_equal(table.transfers()[0], before)
+        var subset = table.filter(col("id") > 0)
+        var want: List[Int] = [6, 4, 5, 1, 2]
+        assert_equal(subset.topk_indices("k", 5, nulls_last=True), want)
+        var query = (
+            frame.lazy()
+            .filter(col("id") > 0)
+            .sort("k", descending=True, nulls_last=True, maintain_order=True)
+        )
+        query._plan._nodes[2].set_sort_limit(5)
+        assert_true(Bool(plan_topk(query)))
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        var got = execute_topk(query, mapped)[0].copy()
+        assert_true(got.column("id").equals(frame.take(want).column("id")))
+        assert_true(obs[].completed_launches.load() >= 2)
+        assert_equal(
+            bitcast[DType.uint32](got.column("k").float32().value(0)),
+            UInt32(0x7FC00007),
+        )
+        assert_equal(
+            bitcast[DType.uint32](got.column("k").float32().value(3)),
+            UInt32(0x80000000),
+        )
+
+
+# requires: metal
+def test_metal_filtered_topk_budget_replays_after_partial_ranking() raises:
+    from std.memory import ArcPointer
+    from dataframe import col
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_REASON
+    from dataframe_metal.provider import run_pipeline
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    # The final chunk contributes the first valid minimum after the filter.
+    # Equal keys in other chunks must retain their original row order.
+    var frame = _fixture[DType.int64](1027)
+    var ranked = (
+        frame.lazy()
+        .filter(col("rowid") >= 974)
+        .sort(["k"], nulls_last=True, maintain_order=True)
+    )
+    var expected = ranked.head(32).collect(engine="cpu")
+    # Offer the bounded sort region used by automatic placement directly to
+    # its provider so the test does not depend on a machine cost profile.
+    ranked._plan._nodes[2].set_sort_limit(32)
+    var peak = 0
+    for trial in range(3):
+        var observed = ArcPointer(DeviceObservation())
+        observed[].begin()
+        ranked._plan._device_observation = observed
+        # The filter mask is live while each independently owned sort chunk
+        # is bound. Reject the last binding after earlier runs were queued.
+        ranked._plan._device_memory_limit = peak - 1 if trial == 1 else -1
+        var actual = run_pipeline(ranked, 0)
+        assert_true(actual.equals(expected))
+        var launches = observed[].launches.load()
+        assert_true(launches > 1)
+        assert_equal(observed[].completed_launches.load(), launches)
+        if trial == 1:
+            assert_equal(observed[].status, "cpu_fallback")
+            assert_equal(observed[].reason, DEVICE_MEMORY_BUDGET_REASON)
+            assert_equal(observed[].result_device, "cpu")
+            assert_equal(observed[].download_bytes.load(), Int64(0))
+        else:
+            assert_equal(observed[].status, "completed")
+            assert_equal(observed[].result_device, "metal")
+            assert_equal(observed[].download_bytes.load(), Int64(4 * 32))
+            assert_equal(observed[].waits.load(), Int64(1))
+            peak = Int(observed[].peak_reserved_bytes.load())
+            assert_true(peak > 1)

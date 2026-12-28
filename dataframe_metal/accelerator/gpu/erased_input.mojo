@@ -50,9 +50,27 @@ def resident_view(
     owner: NativeColumnAny, empty: DeviceBuffer[DType.uint8]
 ) raises -> NumericView:
     """Borrow the snapshot's native values and validity without placement."""
+    if owner.is_packed_bool():
+        ref column = owner._storage[NativeColumn[DType.uint8]]
+        var start = owner.value_offset
+        var size = (start % 8 + owner.length + 7) // 8
+        return NumericView(
+            column.values().create_sub_buffer[DType.uint8](start // 8, size),
+            column.validity().value().copy(),
+            owner.validity_bit_offset,
+            owner.length,
+            3,
+            True,
+            start % 8,
+        )
+    # Exact logical literal matching is performed by the row filter.
+    # Compare temporal ticks using their Int64 storage tag.
+    var dtype = (
+        owner.logical.physical() if owner.logical.is_temporal() else owner.logical
+    )
     comptime for tag in range(3):
         comptime D = KEY_TYPES[tag]
-        if owner.logical == DataType.of(D):
+        if dtype == DataType.of(D):
             return _native_view[D](owner._storage[NativeColumn[D]], empty, tag)
     raise Error("Unsupported resident column type")
 
@@ -91,6 +109,11 @@ def numeric_views(
     coalesce: Bool = False,
 ) raises -> List[NumericView]:
     var dtype = frame.column(name).dtype()
+    # The row filter has already checked the exact temporal literal type.
+    # Use the storage tag for the device comparison and retain the logical
+    # dtype on the owner and the eventual gathered output.
+    if dtype.is_temporal():
+        dtype = dtype.physical()
     if dtype == DataType.BOOL:
         return place_packed_bool(
             frame.column(name), scope, zero_copy, owners, coalesce

@@ -111,7 +111,7 @@ struct MetalRuntime(AcceleratorBackend):
         from .selection_reduce import selection_supports
 
         try:
-            var offered = query.copy()
+            var offered = query._with_handoff()
             offered._plan._selection_supports = selection_supports
             var nodes = offered._handoff_nodes()
             if len(nodes) == 0:

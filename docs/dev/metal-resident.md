@@ -7,12 +7,49 @@ uses those buffers and returns a host result. Changes to the original data
 require a new snapshot. Keep the original row order if you use returned row
 positions to gather other columns.
 
+Copying is the default. Use `ResidentFrame(frame, map_input=True)` to map
+eligible owned, contiguous
+numeric, temporal, decimal and dictionary-code buffers on Apple silicon. Mapping retains the backing
+allocation, including through filtered views of a slice. It charges whole
+pages against the memory limit. Chunked, foreign-backed or repeated buffers
+use the upload path, as do mappings that cannot fit the budget. A copy can
+still fail if the budget is too small.
+
 These experimental types belong to the Apple Metal provider. They are
 explicit, synchronous and intended for one caller at a time. The ordinary
 `LazyFrame.collect(engine="auto")` API still chooses placement independently.
 Use that API for general expressions, automatic CPU fallback or a one-off
 query. A snapshot rejects incompatible inputs, unsupported operations and
 insufficient budgets with an error.
+
+Use `snapshot.collect()` to return the stored columns as a host dataframe,
+including after one or more calls to `filter`. This works after the source
+frame goes out of scope. The snapshot reads up to 65,536 rows at a time,
+reducing that window to fit its remaining budget. Filters run on Metal.
+For windows of 256 rows or more with sufficient scratch space, Metal
+packs the filter bits, counts matches and keeps the selected row positions
+on the device. The host reads eight bytes for the count and status. Each
+requested column then returns only the values and validity bytes for the
+requested page in input order. Skipped matches and gaps between selected
+rows do not cause extra payload reads. For example, a four-row Int64
+page within one such window reads 44 bytes including status and validity.
+
+When a page includes String or Binary fields, even windows smaller than
+256 rows keep positions on Metal if scratch space permits. A skipped row
+can contain megabytes of text. With a tight budget the snapshot may instead
+read the positions back. In that case it copies each contiguous run of
+matching text rows separately, skipping the gaps. Small numeric windows
+can use a host gather. Empty
+windows skip column downloads. Budget for the final host dataframe
+separately. Use `select` for a summary to avoid reading back rows.
+
+For a preview use
+`snapshot.filter(col("score") > 3).collect(columns=["score"], offset=1, limit=5)`.
+This skips the first matching row and returns up to five more, stopping
+after the window that supplies the fifth row. A predicate may read a field
+omitted from the result. An empty column list requests every field.
+The offset must be nonnegative. Omit the limit or use `-1` for all
+remaining matches. A zero limit returns just the requested schema.
 
 ## Repeated summaries and ranking
 
@@ -35,6 +72,7 @@ def main() raises:
         col("score").std(ddof=1).alias("sample_sd"),
     ]))
     print(frame.take(data.topk_indices("score", 2)))
+    print(data.filter(col("score") > 3).collect())
     print(data.transfers())
     print(data.memory_info().peak_reserved)
 
@@ -54,26 +92,240 @@ pixi run --locked mojo build -O3 -j 1 --target-accelerator=metal:1 -I . build/re
 build/resident_example
 ```
 
-`ResidentFrame` accepts nullable Int32, Int64 and Float32 columns. Project
-just the columns you need before constructing it. Pass one expression or
+`ResidentFrame` can store and return nullable signed and unsigned integers
+through 64 bits, Float16, Float32, Float64, Date, Datetime, Duration and
+Time. It also preserves categorical and enum codes with their dictionaries
+and Decimal32 and Decimal64 coefficients with their precision and scale.
+The dictionary stays on the host. These columns are payloads for collection.
+Ranking and arithmetic cannot treat their stored integers as measurements.
+Decimal128 is unsupported.
+
+String and Binary fields can accompany a numeric ranking or filter key.
+For example, `snapshot.filter(col("score") > 0).topk("score", 10,
+columns=["label"])` can return text labels without retaining the source
+frame. String and Binary payloads are always copied, including with
+`map_input=True`. Each field stores the valid bytes and four bytes per
+offset, including the final offset. The high bit marks nulls. This limits
+each packed field to 2,147,483,647 bytes. Construction charges temporary
+host packing space as well as the retained buffers.
+
+For device-selected pages and ranked results, Metal computes the output
+offsets and gathers the matching bytes. It reads back four bytes per output
+offset and the requested payload, with at most 1 MiB of payload in flight
+per transfer. Contiguous pages can copy the byte range directly. The
+compact offsets and staging buffers must fit the remaining snapshot
+budget. The final host dataframe has its own storage. Text fields support direct counts. They cannot
+serve as numeric ranking keys or arithmetic operands.
+
+### Filtering on missing values
+
+Use `col("reading").is_null()` and `col("reading").is_not_null()` on
+any stored column. For example,
+
+```mojo
+var gaps = snapshot.filter(col("reading").is_null() | col("station").is_null())
+var missing = gaps.select(col("reading").len().alias("rows"))
+var preview = gaps.collect(columns=["timestamp"], limit=10)
+```
+
+The [validity kernel](../../dataframe_metal/accelerator/gpu/resident_predicate.mojo)
+reads the high bit of each String or Binary offset or the validity bitmap
+for a fixed-width field. A missing bitmap means all values are present.
+Empty strings, NaNs and zero values are present unless explicitly marked
+null. The kernel needs no descriptor upload. A numeric filter can instead
+fuse a validity test into the existing numeric expression.
+
+These tests work in mixed Boolean expressions and support paged collection,
+row positions, summaries and numeric Top-K. Filtered arithmetic summaries and rankings
+using a separate mask still need space for it across all rows.
+Testing a computed expression for nulls has separate planner limits.
+
+### Filtering resident text
+
+Deferred text predicates can feed `selected_indices()`, projected
+or paged `collect()`, `select()` summaries and both Top-K methods on a numeric key.
+For example, `snapshot.filter(col("label").str().starts_with("EU-")).topk("score", 10)`
+ranks the matching rows without downloading labels to test the prefix.
+The filter reads the snapshot's packed directory and payload on Metal.
+The [kernel](../../dataframe_metal/accelerator/gpu/resident_predicate.mojo)
+uses the same literal, membership, comparison and bounded regex rules as
+[direct text filters](metal-api.md#compiled-regex-programs). Binary fields
+support literal prefix, suffix and containment tests. Use explicit null tests or
+null-safe comparisons to select missing rows.
+
+Each window uploads a predicate descriptor padded to whole eight-byte
+words, with a minimum of one word. A host copy and a device copy remain
+charged until the mask is consumed. Small selections may additionally
+upload one four-byte prefix per 256 rows during ticket compaction.
+The source text and offsets are never uploaded again.
+
+Combine text, binary, Boolean and numeric conditions with `&`, `|`
+and `~`. Chaining two filters intersects their results. For example,
+
+```mojo
+var region = col("label").str().starts_with("EU-")
+var positive = col("score") > 0
+var a = snapshot.filter(region | positive).selected_indices()
+var b = snapshot.filter(~(region & positive)).collect()
+```
+
+In the first query a missing label can pass if the score is positive.
+In the second query a missing label with a positive score is excluded.
+The [planner](../../dataframe_metal/resident_predicate.mojo) applies
+negation to individual tests before combining their true rows, so that
+negating an unknown result cannot select it. Null-safe comparisons such as
+`eq_missing` follow their own two-valued rules.
+
+The mixed planner accepts up to 16 terms. Existing numeric and regex
+limits apply to the underlying tests. Simple conjunctions intersect
+each text result with one selection buffer. A nested Boolean expression
+reuses buffers when a subexpression has been consumed. For instance,
+`(a | b) | c` needs two buffers, and `a | (b | c)` needs three.
+Each live buffer uses one bit per row for a packed page gather or
+four bytes per row for index selection, summaries and Top-K. Preflight
+counts all descriptors and the maximum number of live buffers before
+the first launch. An unsupported resident request raises an error
+because the snapshot has no host execution fallback.
+
+A filtered collection can compare a temporal column with a literal
+of exactly the same type, including unit and time zone. Float64 payloads
+retain their original bits. Arithmetic summaries and Top-K keys still use Int32, Int64
+or Float32. Direct row and validity counts work across snapshot types. Project just the columns you need before constructing it. Pass one expression or
 a list to `select` for a one-row result. Give each output a distinct name.
 A single scan can summarize up to four distinct numeric values using
 `sum`, `count`, `mean`, `min`, `max`, `var` and `std`. Use `count` for valid
-values and `null_count` for missing ones. A filtered `null_count` needs a
-field for the matching row count within the same four-field limit. Variance and standard deviation
+values and `null_count` for missing ones. A fused filtered `null_count` uses one
+field for the matching row count. Wider direct counts use separate scans. Variance and standard deviation
 default to a sample estimate and accept `ddof=0` for a population estimate.
 An empty or insufficient sample yields a null estimate.
 
-Both forms accept a numeric `predicate` on any resident column. A single
+### Counting rows and missing values
+
+Use `col("label").len()` for all selected rows, `count()` for valid
+values and `null_count()` for missing ones. Each returns Int64.
+Direct counts apply to every stored column type, including String, Binary,
+Boolean, categorical, enum, temporal and decimal columns. They can be
+combined with numeric summaries. The four-field limit applies to numeric
+value scans. Wider direct count lists use separate validity reductions.
+
+An unfiltered length is available from the snapshot metadata. For a
+[validity scan](../../dataframe_metal/accelerator/gpu/resident_counts.mojo),
+the GPU reads the validity bitmap or the high bits of text offsets.
+It counts both selected and valid rows, so multiple aliases and a
+missing count for the same column share one scan. With no bitmap,
+a fixed-width column has as many valid values as selected rows.
+A scan returns eight bytes per block for at most 1,024 blocks. Device
+and staging buffers are charged together and released between columns.
+Neither the string bytes nor the numeric values need to be read back.
+
+### Counting under a memory limit
+
+A filter followed only by direct counts can use packed selection windows
+on Apple silicon. The dedicated count path caps each window at 4,194,304
+rows and reduces it to fit the available memory. Each live mask takes
+four bytes per 32 rows, rounded up. Alongside the predicate descriptors,
+the minimum scratch allocation includes a one-byte placeholder and 21
+bytes for the reduction. If even one word per live mask cannot fit, the
+request fails before the first predicate upload.
+
+For example, with 102 bytes free after the snapshot upload, a filter
+such as `col("s").is_null() | col("x").is_null()` uses two ten-word
+masks. One block can count all 320 rows of the window by striding over
+the input. The last window can be shorter. The host adds the partial
+totals across windows. This limit applies to the dedicated count path.
+Small fused numeric summaries and counts mixed with arithmetic still
+use their own reduction limits.
+
+### Measuring filtered counts
+
+The [count benchmark](../../benchmarks/metal/bench_resident_counts.mojo)
+filters rows with a missing String label or UInt64 reading. It counts rows,
+present labels and missing readings. Each answer is checked against CPU.
+Run one size at a time with the Metal package on the import path.
+
+```sh
+pixi run --locked mojo build -O3 -j 1 --target-accelerator=metal:1 -I build/placement-package benchmarks/metal/bench_resident_counts.mojo -o build/bench-counts
+for n in 16384 262144 1048576; do
+    DATAFRAME_THREADS=4 build/bench-counts "$n" 9
+done
+```
+
+On an M1 Mac mini running macOS 26.5.2 and Mojo 1.3.0 with four CPU
+workers, median milliseconds over nine serial rounds were as follows.
+One warmup round was excluded and the first route rotated each round.
+All routes start with an existing host frame or snapshot and return a
+three-column, one-row host frame. Fresh includes snapshot construction.
+Gather downloads both selected fields from a reused snapshot before CPU
+aggregation. Bounded allows 8 KiB of scratch above the retained inputs.
+
+| Rows | CPU | Gather | Reused snapshot | Bounded | Fresh |
+|---:|---:|---:|---:|---:|---:|
+| 16,384 | 0.209 | 2.390 | 0.880 | 0.888 | 2.644 |
+| 262,144 | 1.413 | 14.201 | 1.118 | 9.717 | 8.199 |
+| 1,048,576 | 4.681 | 56.408 | 1.484 | 35.771 | 24.749 |
+
+For 329,553 matches in the largest input, the snapshot held 16,309,104
+bytes. The following counters cover a single query per reused snapshot.
+Peak is the maximum logical reservation in that snapshot's scope, including
+setup. It does not measure process RSS or the final host result.
+
+| Route | Downloaded bytes | Launches | Waits | Peak bytes |
+|---|---:|---:|---:|---:|
+| Gather | 5,003,405 | 144 | 64 | 16,943,053 |
+| Reused snapshot | 16,384 | 5 | 2 | 16,587,638 |
+| Bounded | 704 | 165 | 66 | 16,317,294 |
+
+All three reused routes uploaded zero bytes during the query. Packing
+smaller windows saved memory but required more waits. CPU was faster
+than constructing a new snapshot at all three sizes. Reusing the snapshot
+paid off on the two larger inputs with the default budget. These specific
+measurements do not set an automatic placement threshold.
+
+### Sharing a selection across summaries
+
+A text or binary condition can be passed to `filter` or as the `predicate`
+argument to `select`. A mixed example with Int32 `x` and `y` is
+
+```mojo
+var totals = snapshot.filter(col("label").str().starts_with("EU-")).select(
+    [col("x").sum().alias("total"), corr(col("x"), col("y")).alias("r")],
+    predicate=col("y") > 0,
+)
+```
+
+The [snapshot](../../dataframe_metal/resident.mojo) builds one device
+selection for the entire call. Ordinary reductions read it as a zero-or-one
+input. [Covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
+use the same buffer directly. Each distinct ordered pair adds one reduction
+launch. Only partial results are read back. Each live mask needs four bytes
+per snapshot row in addition to the predicate descriptors and reduction
+scratch. It must fit the budget for the whole call. There is no row gather
+or transfer of the mask. Text can filter the numeric fields but cannot be
+a numeric measure itself.
+
+Both forms also accept a supported numeric `predicate` on a summary-compatible column. A single
 sum with a range on the same column retains the specialized sum kernel.
 General summaries upload query metadata and read partials for host finishing.
 They reuse the device columns. If precision checks require CPU evaluation,
 the snapshot raises an error. Use the original frame for CPU evaluation.
 
-`topk_indices` accepts an Int32 or Int64 key and a limit
+`topk_indices` accepts an Int32, Int64 or Float32 key and a limit
 from 1 through 128. It defaults to descending order and nulls first.
 Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
-their original order. The indices refer to the complete snapshot.
+their original order. Float32 NaNs rank above numbers, while positive and
+negative zero tie. The indices refer to the complete snapshot.
+
+Use `snapshot.topk("score", 10, columns=["id", "when"])` to retrieve
+the winning rows in rank order. Filter and sort keys can stay out of the
+projection. Omit `columns` to read all snapshot fields. The method uses
+the same ordering, key types and limits as `topk_indices`. If fewer than
+ten rows pass the filter, it returns only those rows.
+
+Metal keeps the winning indices while it gathers each requested payload.
+The host reads the index list and one small buffer of values and validity
+per projected field. Filter descriptors still upload for each request.
+Scratch space is reused across fields, and a wide projection adds one
+synchronization per field. Use `topk_indices` when positions alone suffice.
 
 ## Chain filters before summaries or Top-K
 
@@ -81,6 +333,7 @@ their original order. The indices refer to the complete snapshot.
     var eligible = data.filter(col("score") >= 4).filter(col("score") < 10)
     print(eligible.select(col("score").mean()))
     print(frame.take(eligible.topk_indices("score", 2)))
+    print(frame.take(eligible.selected_indices()))
 ```
 
 Each `filter` returns a view sharing the original device buffers, budget
@@ -94,11 +347,68 @@ the bounded row positions. Positions still refer to the original frame.
 The view reruns its predicates on each call. It never materializes the
 filtered table. Unsupported combinations raise at the terminal call.
 
+Use `selected_indices()` when a host frame has text or other payloads
+that you left out of the snapshot. Keep the same row order on both sides.
+The device compacts matching positions in input order. The host receives
+counts and the selected positions. Filtering uses windows of up to
+4,194,304 rows, reduced to fit the snapshot's remaining device budget.
+Positions refer to the original snapshot, even after several windows or
+filters. The final host list can still contain one index per source row.
+Calling this method without predicates returns all positions on the host.
+
+## Correlation and covariance
+
+For resident Int32 columns, request Pearson correlation and covariance
+together for each ordered pair. Each compatible pair group shares one scan.
+A single select list may mix different pairs with ordinary numeric summaries.
+The result columns stay in the requested alias order. The ordinary summaries
+use the existing resident summary path, and every path reuses resident buffers
+and the same deferred filters. Only rows passing the filters with both pair
+values valid contribute. Repeated expressions over the same ordered pair are
+grouped together. Reversing a pair creates a separate group.
+
+```mojo
+from dataframe import col, corr, cov
+from dataframe_metal.resident import ResidentFrame
+
+
+def association(data: ResidentFrame) raises:
+    var x = col("visits")
+    var y = col("orders")
+    var a = col("discounts")
+    var b = col("returns")
+    print(data.filter(x > 0).select([
+        col("revenue").sum().alias("revenue_sum"),
+        corr(x, y).alias("visit_order_r"),
+        cov(x, y, ddof=0).alias("visit_order_cov"),
+        corr(a, b).alias("discount_return_r"),
+        col("revenue").count().alias("revenue_count"),
+    ]))
+```
+
+All output aliases must be distinct, including names shared between paired
+statistics and ordinary summaries. Duplicate names raise before any pair work
+is submitted. A pair group still requires Pearson correlation or covariance
+with nonnegative ddof over the same ordered pair of resident Int32 columns.
+
+Centering uses exact integer arithmetic before Float64 finishing.
+Correlation is NaN for fewer than two pairs or a constant column.
+Covariance is null with no pairs, zero for a nonempty sample no larger
+than `ddof`, and otherwise uses the divisor `count - ddof`. The default
+`ddof` is one. Use the original frame with the CPU engine for other
+numeric types, Spearman correlation or mixed bundles. Automatic placement
+does not use this path.
+
 ## Search a fixed-width array column
 
 Pass a Float32 array series directly, for example
 `ResidentEmbeddings(frame.column("embedding"))`. Construction validates the
-coordinates once. By default Metal maps the pages of an eligible immutable
+coordinates once. For numeric feature columns, use
+`ResidentEmbeddings.from_matrix(FeatureMatrix[DType.float32](frame))`.
+The index reads the dense buffer directly without constructing per-row
+lists or offsets. Each row must be contiguous. A column-major matrix with
+multiple rows and columns raises. Make an explicit row-major matrix first.
+By default Metal maps the pages of an eligible immutable
 child column, and the index holds that storage until the index is released.
 A slice can keep its entire backing allocation alive. Chunked arrays may
 need an initial rechunk. The index copies foreign buffers and falls back

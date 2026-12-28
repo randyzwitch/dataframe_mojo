@@ -73,3 +73,507 @@ and idle pool bytes explain logical contributors, including shared input
 mappings which can have overlapping host and GPU views. The diagnostics
 cannot decompose physical footprint exactly into mapped, staging, retained,
 and idle bytes.
+
+## Standalone row filters
+
+A standalone filter first tries the whole predicate input, including a packed
+mask when needed. If a checked device reservation exceeds the limit, it
+drains the outstanding work, releases the window and tries an upload instead
+of a whole-page mapping. Further budget refusals halve the row window.
+Completed windows contribute their original row positions in input order.
+The host gathers the projected payload once after the last successful window.
+
+This bounds device reservations. Host input, selected row positions and the
+final result can still grow with the data. An upload that cannot fit even one
+row propagates the budget refusal to the caller. Other execution errors are
+propagated immediately. Explicit mask-format probes keep a single window so
+their reported allocation remains comparable.
+
+## Counting missing values
+
+Use a lazy query to count missing values without copying text, wide
+numbers or nested children to the device. For example,
+
+```mojo
+var missing = col("label").is_null() | col("reading").is_null()
+var query = frame.lazy().filter(missing).select_exprs([
+    col("reading").len().alias("rows"),
+    col("label").count().alias("present"),
+    col("reading").null_count().alias("gaps"),
+    col("label").has_nulls().alias("any_missing"),
+])
+var report = query.profile(accelerator=MetalRuntime())
+```
+
+The [planner](../../dataframe_metal/validity_summary.mojo) accepts a
+frame scan, optional filters on direct columns using `is_null()`,
+`is_not_null()`, `&`, `|` and `~`, and a final selection of direct
+counts. The filter operations have two possible outcomes per row. This
+rule does not extend to comparisons that can also return null.
+A null list or struct is missing. A valid parent with a null child is
+present. Empty strings, NaNs and infinities are present unless their
+validity bit is clear.
+
+The [kernel](../../dataframe_metal/accelerator/gpu/validity_summary.mojo)
+combines 32 rows per lane and returns one selected count plus one valid
+count per distinct measure per block of up to 8,192 rows. Aliases reuse
+the same counts. The host packs the source validity bits across slices
+and chunk boundaries and fills in any omitted all-valid bitmaps. It adds
+the block totals and computes missing counts by subtraction.
+
+The route allows up to 16 distinct validity inputs, 64 instructions and
+16 simultaneous operands. It requires a bitmap input or text match. Small
+native numeric and Boolean queries and specialized Float64 summaries
+keep their existing routes. A length with no predicate or other measures
+does not require a bitmap. More general expressions can use another
+plan or execute on CPU.
+
+A window covers at most 1,048,576 rows. Let W be the number of 32-row
+words rounded up, B the number of 256-word blocks rounded up, F the
+number of bitmap inputs, M the number of distinct counted fields and
+P the number of filter instructions. The combined input, partials and
+host staging reserve `8 * (P + M + W * F + B * (M + 1))` bytes.
+The planner reduces the window under a memory limit. If one word per
+field cannot fit, forced Metal raises a budget error before launching.
+Automatic placement can replay a budget failure on CPU. This route has
+no automatic calibration entry yet. Check the last operator's device and completed launches
+in the [routing example](../../examples/metal_api_profile.mojo).
+
+### Counting after a numeric filter
+
+To count missing labels for rows with a positive score, use
+`frame.lazy().filter(col("score") > 0).select(col("label").null_count())`.
+The [row filter planner](../../dataframe_metal/row_filter_plan.mojo)
+checks the predicate. A supported compound numeric or Boolean predicate
+can supply the whole selection. Supported comparisons can also be
+combined with null tests on other fields. A temporal comparison still
+requires an exact match on logical type, unit and time zone.
+
+The predicate uploads its inputs in copied windows, packing adjacent
+logical chunks into a single segment. Metal writes a selection bit per
+row. The count kernel reads the packed words before the inputs and mask
+are released. Counted columns only supply validity unless they also
+participate in the comparison. Nested columns use parent validity.
+
+The budget includes one placeholder byte, device and host predicate
+descriptors, the filter input buffers, four selection bytes per 32 rows
+rounded up, and the count buffers described above. The input estimate
+allows ten bytes per row per predicate column to cover values and
+validity. Windows shrink to fit before submission. The execution key
+includes the numeric predicate signature. No automatic placement
+threshold is assigned.
+
+### Combining text matches and missing values
+
+A count query can combine text, binary and native numeric comparisons
+with null tests using `&`, `|`, `~` or successive calls to `filter`.
+For example, to count unknown readings in the selected region while
+retaining unlabeled rows, use
+
+```mojo
+var region = col("label").str().starts_with("EU-") | col("label").is_null()
+var counts = frame.lazy().filter(region).select_exprs([
+    col("reading").len().alias("rows"),
+    col("reading").null_count().alias("unknown"),
+])
+```
+
+The comparison can use the [bounded regex engine](metal-api.md#compiled-regex-programs)
+or supported literal tests. Null tests can use other columns. Negation
+moves to individual comparisons before they produce match flags. For
+example, negating a prefix test leaves missing labels unselected, while
+`ne_missing` can include them.
+
+To narrow the same query to high scores, use
+`frame.lazy().filter(region & (col("score") > 80))` before selecting
+the counts. A combined program accepts up to 16 match or native
+predicate results in addition to the validity inputs. A compound native
+predicate that fits a single row filter uses one result.
+
+The provider ends each window at the earliest participating text chunk
+boundary. It checks every window before the first launch and repeats the
+walk during execution to keep the host plan bounded. Every text match
+reserves eight bytes per offset including the end offset, the payload,
+the validity bytes and the literal or compiled program. Each of the last
+three buffers takes at least one byte. The shared selection buffer holds
+four bytes per row per text match and a packed bit per row per native
+predicate, rounded up to whole 32-bit words. The provider counts these
+alongside the native inputs, descriptors and validity reduction buffers.
+A single row that exceeds the budget fails before submission.
+
+The validity kernel reads the flags directly in groups of 32 and returns
+partial counts. A counted field may cross a chunk boundary inside any
+window. Only fields used in text comparisons need their offsets and
+payload uploaded.
+
+## Text-filtered summaries
+
+To calculate sales for product codes ending in digits, use a filter and
+request the summaries together.
+
+```mojo
+var sales = col("sales")
+var query = frame.lazy().filter(
+    col("product").str().contains("[0-9]+$")
+).select_exprs([
+    sales.sum().alias("total"),
+    sales.count().alias("present"),
+    sales.mean().alias("average"),
+])
+var result = query.profile(accelerator=MetalRuntime())
+```
+
+For a single supported UTF-8 or binary predicate and direct Int32, Int64
+or Float32 measures, Metal reuses the flags from one predicate launch per
+text window. A combined predicate can also include numeric comparisons
+and null checks, including null tests on wide or nested columns. For
+example, the following query includes unlabeled sales above a threshold.
+
+```mojo
+var product = col("product")
+var keep = product.str().starts_with("EU-") | product.is_null()
+var query = frame.lazy().filter(keep).filter(col("sales") > 100).select_exprs([
+    col("sales").sum().alias("total"),
+    col("sales").mean().alias("average"),
+])
+```
+
+The [same filter limits](#combining-text-matches-and-missing-values)
+apply across chained filters. One additional kernel per window combines
+the predicate results with the relevant validity bits. It writes one
+32-bit flag per row for all measures to share. A filter on nullness
+alone reads just the relevant bitmaps. Pure native predicates keep their
+existing routes.
+
+Each distinct measure needs one reduction launch per window. Sum,
+mean, count, length, null count, minimum and maximum share those results.
+Repeated storage, arbitrary expressions and grouped summaries have separate
+eligibility rules. This route requires at most 2,147,483,647 input rows.
+
+Only partials return to the host. Each block writes 64 bytes per measure,
+plus 96 bytes for a Float32 sum or mean. For example, if the column is Int64
+and the window has 1,024 rows, the three outputs above need one 64-byte
+partial even if all rows match. The host combines the partials and checks
+integer overflow and whether Float32 accumulation order can change the
+answer. An unsafe result requires CPU replay.
+
+All text windows must fit before the first submission. The device budget
+accounts for all predicate inputs, filter flags and the combined selection.
+It also covers one numeric measure at a time and the descriptor and result
+buffers including staging. Check the final
+profile row for a used Metal result, completed launches and download bytes.
+The [regression tests](../../tests/execution_modes/test_metal_text_summary.mojo)
+include independently chunked inputs and an oversized final row.
+
+## Filtered covariance and correlation
+
+A public query can request several covariance and Pearson correlation
+outputs for the same ordered pair of direct Int32 columns. For example,
+to compare predicted and measured values on one subset, use
+
+```mojo
+var predicted = col("predicted")
+var measured = col("measured")
+var keep = col("region").str().starts_with("EU-") | col("priority").is_null()
+var query = frame.lazy().filter(keep).select_exprs([
+    corr(predicted, measured).alias("pearson"),
+    cov(predicted, measured, ddof=0).alias("population_covariance"),
+])
+```
+
+With a [combined filter](#combining-text-matches-and-missing-values)
+or a finite memory budget, the provider uses bounded windows. It copies
+each distinct measure once per window and excludes rows missing either
+measure. A self-pair needs one measure buffer. Simple, unrestricted
+Int32 inputs keep the existing mapping option. Each window returns
+nine signed 64-bit words per block for the entire result, independent
+of the number of aliases and degrees of freedom.
+
+The host adds the count, sums, and split square and product sums in
+Int128. Centering happens once across the full selection before Float64
+division. This avoids averaging per-window statistics and can differ in
+the last bits from CPU floating-point accumulation. Fewer than 2^31
+input rows are supported. With no complete pairs, correlation is NaN
+and covariance is null. A nonempty sample with no remaining degrees
+of freedom returns zero covariance.
+
+The budget includes predicate storage, the combined mask if needed,
+up to six bytes per row per distinct Int32 measure including validity,
+five placeholder bytes and 144 bytes per partial block for device and
+host combined. All windows must fit before submission. A limit applies
+to a full scan as well as a filtered query. The
+[public pair tests](../../tests/execution_modes/test_metal_public_pairs.mojo)
+check window boundaries, sliced inputs and memory refusal.
+
+## Device-limited ordering
+
+With a finite `MetalRuntime(memory_limit_bytes=...)`, the general sorter
+budgets for key slices, their validity bits, comparison codes, two row-index
+buffers and the readback. It uploads slices to avoid mapping whole pages.
+The keys can be any mix of eligible numeric, temporal and packed Boolean
+columns, even when their chunk boundaries differ. If one row exceeds the
+budget, the sorter declines before submitting a kernel.
+
+Metal sorts each run. The host merges original row positions, comparing keys
+in order and keeping the earlier row on ties. For a prefix of K rows, it
+keeps at most K positions from each run and each intermediate merge. When
+a single run fits, quantiles can read just the requested ranks. With several
+runs, the host selects those ranks after merging the prefixes. The same
+sorter supports ordinal rank, ordered payloads, value counts, grouped
+quantiles and grouped head and tail.
+
+The input and final frame remain on the host. A full order can still need
+memory proportional to the input row count for intermediate and final row
+positions. There is no disk spill. The separate filtered Top-K path has
+its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
+and [ordering tests](../../tests/execution_modes/test_metal_general_sort.mojo).
+
+## Semi and anti joins
+
+The sorted [membership path](../../dataframe_metal/semijoin.mojo)
+encodes each key as validity and value planes. It sorts build tickets
+once and searches for the first equality encountered by each probe.
+Duplicate keys do not create a list of matching pairs. The GPU compacts
+the flags into tickets for a host gather. The result retains the input
+order of the preserved side on this path.
+
+For native keys, the probe uses windows of at most 262,144 rows.
+A device limit reduces that width and disables page mappings. The bound
+allows 26 bytes per field per row for two UInt64 planes, the native value
+and its validity, plus eight bytes per build row for two sort buffers
+and twelve per probe row for flags, scan counts and output tickets.
+The build must fit along with one probe row and control storage.
+An explicit Metal request raises a budget error if this cannot fit.
+Host tickets and gathered columns still scale with the kept row count.
+
+Dictionary-backed keys require a joint label domain and both encoded
+inputs must fit. This route charges the translation table separately.
+A single Int32 or Int64 key keeps the existing hash path, including
+its capacity checks. No membership path spills to disk.
+
+## Regex class storage
+
+The [class matcher](metal-api.md#unicode-character-classes) charges
+the compiled pattern in every text window. A plain ASCII class or
+greedy ASCII run uses 19 bytes plus the prefix and suffix. Extended
+classes add six bytes for repetition bounds and interval count,
+then six bytes per interval containing non-ASCII values. A property
+such as `\w` can require considerably more space than its pattern
+text. The complete table and one input row must fit the budget.
+Text summaries retain the flags on Metal and download partials.
+
+## Regex program storage
+
+The [compiled route](metal-api.md#compiled-regex-programs) reserves
+four header bytes, six per instruction and twelve per alphabet interval.
+The largest encoded table is 98,692 bytes. Each interval contains a
+scalar cut, assertion context and a 64-bit mask of the instructions
+that can consume it. Text windows include the table in their reservation
+before any submission. The kernel uses two fixed arrays of 64 UInt32
+states per lane in thread-private storage. They require no query buffer.
+The budget covers the explicit device and staging allocations. Host
+compiler storage and compiler-managed private memory are outside it.
+
+For [first-match captures](metal-api.md#regex-captures), each lane
+keeps two 64-entry arrays of UInt64 endpoint pairs in private storage.
+A row with three requested fields needs six UInt32 output words on
+the device and another six in staging. It downloads 24 bytes. The
+planner checks all chunks before submission and shortens windows to
+fit the compiled table, native bytes, offsets, validity and every
+requested field. The host allocates the final strings and validity.
+
+For [match lists and splits](metal-api.md#match-lists-and-splits), a
+window of B bytes over R rows needs B + R UInt32 words on the device
+and the same number in staging. The extra word per row keeps the final
+boundary separate from the next row, even for consecutive empty strings.
+A zero word means no match starts at that byte. Other words give a
+one-based end offset relative to the row. Each window is consumed before
+reading the next one. The final host list and child bytes are separate
+from this device budget.
+
+For [regex replacement](metal-api.md#regex-replacement), G distinct
+referenced capture groups require (1 + 2G) × (B + R) UInt32 words on
+each side. A repeated reference reuses the same span, and group zero
+already has a start and end in the match table. Each group adds one byte
+to the uploaded program. The host expands templates into the final string
+column. A replacement can increase that column beyond the input size.
+
+## Rolling extrema
+
+The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)
+handles up to 262,144 output rows in a tile. It includes the surrounding
+input rows needed for complete windows. For duration windows the planner
+measures the largest backward and forward reach, including duplicate
+timestamps. Both sides can contain values at the current timestamp.
+
+Each input row needs one to three eight-byte comparison words, space for
+two eight-byte tree nodes, the native value and its validity. Duration
+windows add the clock and two bounds. Each output needs a four-byte
+ticket on the device and another in the readback buffer. The reported
+download is four bytes per output row. With a device budget the provider
+uses copied slices, shortens the output tile, and checks that at least one
+output plus its surrounding rows fits before submission. The conservative
+bound can include the longest reaches from two different clock windows.
+Host positions and gathered output still scale with the result.
+
+## Rolling order statistics
+
+For spans up to 32 rows, [local selection](../../dataframe_metal/accelerator/gpu/short_window.mojo)
+handles native orders that would otherwise build a full index. It uses
+the same tile boundaries and surrounding input rows as the extrema path.
+The kernel keeps at most 32 positions per lane. It needs one to three
+eight-byte comparison words per input row and three four-byte words per
+output row, plus the matching readback buffer. Duration windows also need
+the clock and bounds. The provider reserves space for native values and
+validity and copies slices under a budget. The host finishes each tile
+in order, so seeded ranks keep one generator and interpolation converts
+only the tile and its surrounding rows.
+
+[Indexed rolling windows](metal-api.md#rolling-medians-quantiles-and-ranks)
+keep one wavelet matrix for the query. Its 33 levels each use two UInt32
+words per 32 indexed rows and one total. Two UInt32 partition buffers
+and block counts support construction. Dense ranks index three times
+the source row count for the values and the two occurrence planes.
+Time windows reserve two more UInt32 words per source row for bounds.
+
+For non-Int32 inputs, the query reserves another eight bytes per row for
+the sorted permutation and the position assigned to each row. A temporary
+sort buffer adds four bytes per row, plus eight bytes per comparison
+plane per row and the mapped or uploaded inputs. The sort releases its
+temporary buffers before the index partitions the keys. The permutation
+stays on Metal. The provider downloads three UInt32 words per output row
+and accounts for both the device result and its staging buffer. The host
+can also rechunk or convert the original column for interpolation. That
+host work and the final result need memory outside the device budget.
+There is no spill path.
+
+## As-of joins
+
+For example, find the last quote for each trade on the same venue.
+
+```mojo
+var matched = trades.lazy().join_asof(
+    quotes.lazy(), on="time", by=["symbol", "venue"], strategy="backward"
+)
+```
+
+Ordered, non-null right keys without groups use the direct Metal search.
+For groups, unsorted keys or missing right timestamps, the host prepares
+a [stable index](../../dataframe_metal/asof_search_plan.mojo) with the
+CPU library's bucket builder. Group columns can mix matching numeric,
+Boolean, temporal and string dtypes. Categorical and string labels are
+unified before grouping. Any null group component prevents a match.
+For nearest searches, missing right timestamps can interrupt a run of
+duplicates or prevent an exact match. Metal reads the same per-row
+limits that the CPU library uses for those cases.
+
+The device searches for each left row and returns one ticket per row.
+The host maps tickets to original right positions and gathers payloads.
+Indexed searches upload one Int32 ID per left row, two Int32 bounds
+per group and, for nearest with missing right keys, one extra Int32
+per retained right key. The budget includes staging for these arrays.
+The host index, key permutation and result also need memory proportional
+to input or output size. This path has no disk spill or automatic timing
+estimate. A nonempty right input with no valid timestamps stays on CPU.
+Each input must have fewer than 2³¹ − 1 rows. Grouped inputs must also
+fit that limit together.
+
+## Duplicate-key joins
+
+A sorted equijoin can have a small input and a large result. For example,
+128 rows on each side with the same key produce 16,384 matches. Their two
+UInt32 row-index arrays occupy 131,072 bytes before gathering any columns.
+
+With a finite device budget, the sorted path can divide these arrays into
+batches when the remaining reservation cannot fit both at once. Each pair
+needs eight bytes. A batch can start partway through one key's matches.
+It writes to the corresponding positions in the host arrays, preserving
+the same probe order, duplicate order and unmatched rows as a single launch.
+
+The input keys, sort buffers, prefix data and at least one output pair must
+fit on the device. Both host index arrays must fit in the available process
+headroom at allocation time. The final columns and any unmatched rows of a
+full join still need host memory. There is no disk spill. See the
+[batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
+and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
+
+## Diagnosing a rejected readback
+
+A live input mapping and a private copy can coexist with the original CPU
+column. At zero `budget_headroom`, a host readback that needs temporary
+storage can still fail even when the process has free memory. The caller can
+keep using the original frame on CPU. A device operator can also synchronize,
+recycle its private scratch and release the reservation before retrying a
+readback. The released bytes become available to the query even when the
+service keeps the allocation idle for a later query.
+
+The [combined pressure test](../../tests/execution_modes/test_mojo_gpu_scratch_pool.mojo)
+checks both limits, a rejected readback and a successful retry with the same
+input owners. It also checks reuse on the next query. Physical footprint
+can fluctuate independently of the query, so the test checks the headroom
+calculation without requiring a particular change in OS-reported bytes.
+
+### Measuring public counts
+
+The [public count benchmark](../../benchmarks/metal/bench_public_counts.mojo)
+filters nullable region labels by prefix, then keeps scores above 50 and
+counts total, valid and missing UInt64 readings. The text column has two
+unequal chunks. Every second or every 32nd row gets the prefix before
+nulls are applied. The benchmark checks each answer against a CPU result
+and independently derived counts. Inputs start in host memory.
+
+```sh
+pixi run --locked python scripts/build_package.py --output build/placement-package --provider metal
+pixi run --locked mojo build -O3 -j 1 --target-accelerator=metal:1 -I build/placement-package benchmarks/metal/bench_public_counts.mojo -o build/bench-public-counts
+unset DATAFRAME_ACCEL_MEMORY_LIMIT
+for pass in 1 2; do
+    for rows in 16384 262144 1048576; do
+        for stride in 2 32; do
+            DATAFRAME_HANDOFF_CALIBRATION='' DATAFRAME_THREADS=4 build/bench-public-counts "$rows" "$stride" 10
+        done
+    done
+done
+```
+
+The M1 Mac mini ran macOS 26.5.2, Mojo 1.3.0 (421b1046) and four CPU
+workers. Both passes used the same package at `bf62c97`. Each process
+rotated the first route per round. The table shows median elapsed
+milliseconds for 20 serial measurements per cell, excluding round zero
+in each process. The first forced Metal call in each process took 39.4 to 60.6
+ms. This includes initial GPU setup after the CPU reference run.
+The timer covers collection through the final host answer. Input
+construction, validation and profiling run outside it.
+
+| Rows | Stride | Selected | CPU | Auto | Metal | Metal 1 MiB | Split |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16,384 | 2 | 3,155 | 0.159 | 0.146 | 1.851 | 1.853 | 2.142 |
+| 16,384 | 32 | 197 | 0.151 | 0.145 | 1.845 | 1.827 | 1.996 |
+| 262,144 | 2 | 50,552 | 0.707 | 0.696 | 3.102 | 7.639 | 5.197 |
+| 262,144 | 32 | 3,160 | 0.639 | 0.635 | 3.104 | 7.685 | 3.116 |
+| 1,048,576 | 2 | 202,245 | 1.969 | 1.988 | 7.239 | 26.352 | 14.764 |
+| 1,048,576 | 32 | 12,639 | 1.839 | 1.768 | 7.213 | 26.261 | 6.288 |
+
+**Split** collects the score and reading columns after the Metal text
+filter and runs the remaining filter and counts on CPU. The other
+routes request the entire query in one call. Automatic placement
+reported `missing_calibration` with zero launches. CPU execution was
+faster than either forced Metal path for every input here. These
+measurements do not set a placement threshold.
+
+The largest input produced the following device counters. For split,
+only the first collection uses Metal. The peak is the maximum logical
+reservation within a scope, separate from process footprint.
+
+| Route | Completed launches | Waits | Upload bytes | Download bytes | Peak bytes |
+|---|---:|---:|---:|---:|---:|
+| Metal, either stride | 6 | 4 | 20,316,492 | 1,032 | 15,467,952 |
+| Metal 1 MiB, either stride | 90 | 60 | 20,321,184 | 1,184 | 1,048,570 |
+| Split, stride 2 | 6 | 4 | 15,876,123 | 1,813,948 | 10,934,061 |
+| Split, stride 32 | 6 | 4 | 15,876,123 | 128,736 | 10,091,453 |
+
+For the large input, combining the filters cut readback at both
+selectivities. It took less time than split with frequent matches and
+more time with sparse matches. The combined query uploads score data
+across the whole input. The split query only gathers scores for rows
+that passed the prefix test. The 1 MiB cap traded lower reservations
+for more windows and waits.

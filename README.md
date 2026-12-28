@@ -116,7 +116,7 @@ of returning a wrong value. [SQL guide](docs/dev/sql.md)
 | Analyze tables | Use expressions to derive columns, combine tables with joins, and aggregate by one or more keys. Calculate ranks within partitions, roll up totals, or match a timestamp to a preceding observation. [Expressions](docs/dev/expressions.md) · [Grouped aggregations](docs/dev/group-expressions.md) · [Window functions](docs/dev/window-functions.md) · [As-of joins](docs/dev/join-asof.md) |
 | Query a local dataset | Scan CSV or Parquet across a glob, select the fields you need, and filter on Hive partition values. The optimizer can skip whole files and prune Parquet row groups. [Multiple files and partitions](docs/dev/datasets.md) · [Lazy queries](docs/dev/lazy.md) · [SQL queries](docs/dev/sql.md) |
 | Keep domain types intact | Represent money with decimals, timestamps with time zones, and nested records with list and struct columns. Nulls have their own validity bits, so a missing float stays distinct from NaN. [Types and semantics](docs/dev/semantics.md) · [Time windows](docs/dev/time-windows.md) |
-| Exchange data with other tools | Share compatible column buffers through the Arrow C Data Interface. For files, read and write Parquet, Arrow IPC/Feather, and newline-delimited JSON. [Arrow interchange](docs/dev/arrow.md) · [Parquet](docs/dev/parquet.md) · [IPC](docs/dev/ipc.md) · [JSON](docs/dev/json.md) |
+| Exchange data with other tools | Share compatible column buffers through the Arrow C Data Interface. For files, read and write Parquet, Arrow IPC/Feather, and newline-delimited JSON. [Feature matrices](docs/dev/feature-matrix.md) · [Arrow interchange](docs/dev/arrow.md) · [Parquet](docs/dev/parquet.md) · [IPC](docs/dev/ipc.md) · [JSON](docs/dev/json.md) |
 | Work with geographic data | Read features from GeoJSON or a shapefile, filter on their attributes, and write GeoParquet with coordinate reference system metadata. [Geospatial guide](docs/dev/geospatial.md) · [Shapefiles](docs/dev/shapefile.md) |
 
 **Execution and memory.** The CPU executor can push filters, projections, and
@@ -126,7 +126,7 @@ On Apple silicon, the Metal provider can run eligible reductions, including
 some filtered and grouped aggregations. Automatic GPU selection requires
 matching calibration data. Run the [Apple silicon example](examples/apple_metal.mojo)
 and check [which operations can use Metal](docs/dev/metal-quickstart.md).
-[Lazy execution](docs/dev/lazy.md) · [Apple Metal](docs/dev/apple-metal.md)
+[Lazy execution](docs/dev/lazy.md) · [Apple Metal](docs/dev/apple-metal.md) · [CPU and Metal API audit](docs/dev/metal-api.md)
 
 **File dependencies.** The development package includes `libdfparquet`, a C wrapper
 around conda-forge Arrow, for Parquet, IPC and compressed CSV. The v0.5.0 tag predates this change. In a source
@@ -164,6 +164,7 @@ The public API is experimental and may change between minor releases.
 - **Using Python?** Try the [PyArrow and SQL notebook](examples/notebook/arrow_sql.ipynb) with the [bridge setup instructions](docs/dev/arrow.md).
 - **Coming from pandas or Polars?** Start with equivalent operations, dtype rules, and ordering guarantees in the [migration guide](docs/dev/migration.md).
 - **Looking for working code?** Run `pixi run example` for the [sales report](examples/sales.mojo), [expression examples](examples/expressions.mojo), [CSV reader](examples/read_csv.mojo), and [SQL query](examples/sql.mojo).
+- **Exploring a new dataset?** The [exploratory analysis walkthrough](docs/dev/eda.md) checks, cleans, joins and summarizes a small orders table, first step by step and then as one lazy query.
 - **Evaluating a workload?** Use the repository’s benchmark suites and result checks to measure the operations you care about. [Benchmark guide](docs/dev/design/benchmarks.md)
 - **Contributing?** The testing guide covers native dependencies, the CPU suite, and interchange checks. [Testing guide](docs/dev/testing.md) · [Architecture](docs/dev/architecture.md)
 

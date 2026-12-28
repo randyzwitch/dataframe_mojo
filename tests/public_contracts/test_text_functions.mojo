@@ -832,6 +832,43 @@ def test_to_integer_all_radices_preserve_bounds_grammar_nulls_and_layouts() rais
         )
 
 
+def test_concat_str_two_column_slice_and_null_modes() raises:
+    var frame = DataFrame(
+        [
+            Series(
+                "a",
+                StringColumn(
+                    ["prefix", "A", "", "C", "suffix"],
+                    [True, True, False, True, True],
+                ),
+            ),
+            Series(
+                "b",
+                StringColumn(
+                    ["prefix", "é", "", "", "suffix"],
+                    [True, True, False, False, True],
+                ),
+            ),
+        ]
+    ).slice(1, 3)
+    for ignore in [False, True]:
+        var expression = concat_str(
+            [col("a"), col("b")], separator="·", ignore_nulls=ignore
+        ).alias("joined")
+        var expected = DataFrame(
+            [
+                Series(
+                    "joined",
+                    StringColumn(["A·é", "", "C"], [True, ignore, ignore]),
+                )
+            ]
+        )
+        assert_frame(frame.select_exprs([expression.copy()]), expected)
+        assert_frame(
+            frame.lazy().select_exprs([expression.copy()]).collect(), expected
+        )
+
+
 def test_concat_str_ignore_nulls_and_str_join() raises:
     var frame = DataFrame(
         [

@@ -9,7 +9,7 @@ from dataframe import (
     StringColumn,
 )
 from dataframe.storage.boolean import BoolColumn
-from dataframe.join_type import JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
+from dataframe.join_type import JOIN_FULL, JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
 from dataframe.planning.model import JOIN, SCAN_FRAME
 from .group_key_format import KEY_TYPES
 from .row_selection_layout import gather_supported, row_scan_frame
@@ -84,7 +84,7 @@ def plan_equijoin(region: LazyFrame) raises -> Optional[EquiJoinPlan]:
         or nodes[1].kind != SCAN_FRAME
         or nodes[0].source_failure
         or nodes[1].source_failure
-        or node.how not in [JOIN_INNER, JOIN_LEFT, JOIN_RIGHT]
+        or node.how not in [JOIN_INNER, JOIN_LEFT, JOIN_RIGHT, JOIN_FULL]
         or node.join_validate < 0
         or not node.names
         or len(node.names) != len(node.right_keys)

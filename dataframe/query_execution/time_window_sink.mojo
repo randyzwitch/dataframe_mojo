@@ -49,7 +49,7 @@ from std.sys import size_of
 from dataframe.checked import OVERFLOW
 from dataframe.aggregation.expressions import _bind_all
 from dataframe.aggregation.keys import _expand_struct_keys
-from dataframe.binding import AGGREGATE, ROWS, BoundExpr
+from dataframe.binding import AGGREGATE, ROWS, SCALAR, BoundExpr
 from dataframe.dtype import DataType, BELOW_UINT128, NUMERIC_DTYPES
 from dataframe.expr import (
     BITWISE_AND,
@@ -412,7 +412,9 @@ def time_window_bound(
         positive_period(node.window_every())
     var bound = _bind_all(node.exprs, input._columns)
     for expression in bound:
-        if expression.shape() != AGGREGATE:
+        # A value without rows (a literal, or arithmetic over literals) is
+        # every window's value.
+        if expression.shape() != AGGREGATE and expression.shape() != SCALAR:
             raise Error("Time grouping requires scalar aggregate expressions")
         if expression.expr._name in names:
             raise Error(
@@ -1240,18 +1242,25 @@ struct TimeWindowSink(Movable, Rounds):
                 gathered.append(column.take(rows))
             for e in range(len(self.bound)):
                 if self.counts[e][0] == _GATHER:
-                    batches[e].append(
-                        evaluate(
-                            self.bound[e],
-                            gathered,
-                            len(rows),
-                            batch_size=self.node.window_batch_size(),
-                            grouped=True,
-                            groups=ids,
-                            group_count=end - w,
-                            workers=1,
-                        )
+                    var value = evaluate(
+                        self.bound[e],
+                        gathered,
+                        len(rows),
+                        batch_size=self.node.window_batch_size(),
+                        grouped=True,
+                        groups=ids,
+                        group_count=end - w,
+                        workers=1,
                     )
+                    if self.bound[e].shape() == SCALAR and len(value) != (
+                        end - w
+                    ):
+                        # One value that reads no rows: the same for
+                        # every window.
+                        value = value._broadcast(
+                            end - w
+                        ) if end > w else value.slice(0, 0)
+                    batches[e].append(value^)
             if end == len(lows):
                 break
             w = end

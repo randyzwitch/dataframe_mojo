@@ -3,6 +3,8 @@
 from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, DataType, Series, StringColumn
 from .accelerator.faults import data_fault
+from .accelerator.gpu.equijoin import encode_join_field
+from .accelerator.gpu.target import MetalContext
 from .accelerator.gpu.erased_input import NumericView, numeric_views
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.typed_storage import NativeColumnAny
@@ -155,3 +157,40 @@ struct JoinInputs(Movable):
                     lookup,
                 )
                 base += len(part)
+
+
+def _encode_join_windows(
+    ctx: MetalContext,
+    scope: Scope,
+    windows: List[JoinWindow],
+    lut: DeviceBuffer[DType.uint64],
+    probe_codes: DeviceBuffer[DType.uint64],
+    build_codes: DeviceBuffer[DType.uint64],
+    fault: DeviceBuffer[DType.uint32],
+    probes: Int,
+    builds: Int,
+    *,
+    build_only: Bool = False,
+) raises:
+    for window in windows:
+        if build_only and not window.build:
+            continue
+        ref v = window.view
+        var output = build_codes.copy() if window.build else probe_codes.copy()
+        ctx.enqueue_function[encode_join_field](
+            v.values,
+            v.bits,
+            lut,
+            window.descriptor,
+            window.domain,
+            window.lookup,
+            UInt32(v.rows),
+            UInt32(window.base),
+            UInt32(builds if window.build else probes),
+            UInt32(window.field),
+            output,
+            fault,
+            grid_dim=(v.rows + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches(1)

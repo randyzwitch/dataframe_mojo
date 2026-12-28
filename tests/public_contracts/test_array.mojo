@@ -760,6 +760,192 @@ def test_array_vector_functions_match_duckdb() raises:
         _close(Float64(small.item(1, "dist").numeric[DType.float32]()), 0.0)
 
 
+def test_vector_functions_take_a_one_row_query() raises:
+    # duckdb 2.0.0: array_inner_product(a, [4,5,6]::DOUBLE[3]),
+    # array_cosine_similarity and array_distance over these rows give
+    # (32, 0.9746318461970762, 5.196152422706632), (0, nan,
+    # 8.774964387392123), nulls, (32, 0.7293476893416829,
+    # 6.164414002968976), (-4, -0.4558423058385518, 9.273618495495704).
+    var a = _float_arrays(
+        "a",
+        [1, 2, 3, 0, 0, 0, 9, 9, 9, 3, 4, 0, -1, 0, 0],
+        [True, True, False, True, True],
+        DataType.FLOAT64,
+    )
+    var q = _float_arrays(
+        "q",
+        [4, 5, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7],
+        [True, True, True, True, True],
+        DataType.FLOAT64,
+    )
+    var frame = DataFrame([a^, q^])
+    var dots: List[Float64] = [32.0, 0.0, 0.0, 32.0, -4.0]
+    var coss: List[Float64] = [
+        0.9746318461970762,
+        0,
+        0,
+        0.7293476893416829,
+        -0.4558423058385518,
+    ]
+    var dists: List[Float64] = [
+        5.196152422706632,
+        8.774964387392123,
+        0,
+        6.164414002968976,
+        9.273618495495704,
+    ]
+    for lazy in [False, True]:
+        # The first row of q meets every row of a, from either side.
+        var query = col("q").first()
+        var out = _run(
+            frame,
+            [
+                array_inner_product(col("a"), query).alias("dot"),
+                array_cosine_similarity(query, col("a")).alias("cos"),
+                array_distance(col("a"), query).alias("dist"),
+                list_inner_product(query, col("a")).alias("ldot"),
+                list_cosine_similarity(col("a"), query).alias("lcos"),
+                list_distance(query, col("a")).alias("ldist"),
+            ],
+            lazy,
+        )
+        assert_equal(out.height(), 5)
+        for name in ["dot", "cos", "dist", "ldot", "lcos", "ldist"]:
+            assert_true(out.column(name).dtype() == DataType.FLOAT64, name)
+            assert_true(out.item(2, name).is_null(), name)
+        for i in [0, 1, 3, 4]:
+            _close(out.item(i, "dot").numeric[DType.float64](), dots[i])
+            _close(out.item(i, "ldot").numeric[DType.float64](), dots[i])
+            _close(out.item(i, "dist").numeric[DType.float64](), dists[i])
+            _close(out.item(i, "ldist").numeric[DType.float64](), dists[i])
+            if i != 1:
+                _close(out.item(i, "cos").numeric[DType.float64](), coss[i])
+                _close(out.item(i, "lcos").numeric[DType.float64](), coss[i])
+        assert_true(isnan(out.item(1, "cos").numeric[DType.float64]()))
+        assert_true(isnan(out.item(1, "lcos").numeric[DType.float64]()))
+        # A query of another length fails at the first row it meets.
+        with assert_raises(
+            contains="list lengths must be equal, found 3 and 2 in row 0"
+        ):
+            _ = _run(
+                frame,
+                [
+                    list_distance(
+                        col("a"),
+                        col("q").arr().to_list().list().head(2).first(),
+                    )
+                ],
+                lazy,
+            )
+
+
+def test_vector_functions_on_rows_longer_than_a_register() raises:
+    # A hundred elements a row: the sums run in lanes. The expected values
+    # add the same elements in Float64 one at a time; the elements are
+    # positive, so the sums are well conditioned and the answers agree
+    # within the float tolerance of each type (1e-5 relative for Float32,
+    # 1e-9 for Float64).
+    var width = 100
+    var rows = 4
+    var xs = List[Float64]()
+    var ys = List[Float64]()
+    var offsets = List[Int64]()
+    for i in range(rows * width):
+        xs.append(Float64((i * 37 + 11) % 101 + 1) / 8)
+        ys.append(Float64((i * 53 + 7) % 89 + 1) / 16)
+    for i in range(rows + 1):
+        offsets.append(Int64(i * width))
+    var columns = List[Series]()
+    for dtype in [DataType.FLOAT32, DataType.FLOAT64]:
+        var tag = "32" if dtype == DataType.FLOAT32 else "64"
+        columns.append(
+            Series(
+                "a" + tag,
+                ListColumn(
+                    offsets.copy(), Series("item", Column[Float64](xs.copy()))
+                ),
+            ).cast(DataType.array(dtype, width))
+        )
+        columns.append(
+            Series(
+                "b" + tag,
+                ListColumn(
+                    offsets.copy(), Series("item", Column[Float64](ys.copy()))
+                ),
+            ).cast(DataType.array(dtype, width))
+        )
+    var frame = DataFrame(columns^)
+    for lazy in [False, True]:
+        var out = _run(
+            frame,
+            [
+                array_inner_product(col("a32"), col("b32")).alias("dot32"),
+                array_cosine_similarity(col("a32"), col("b32")).alias("cos32"),
+                array_distance(col("a32"), col("b32")).alias("dist32"),
+                list_inner_product(col("a64"), col("b64")).alias("dot64"),
+                list_cosine_similarity(col("a64"), col("b64")).alias("cos64"),
+                list_distance(col("a64"), col("b64")).alias("dist64"),
+                array_cosine_similarity(col("a32"), col("b32").first()).alias(
+                    "q32"
+                ),
+            ],
+            lazy,
+        )
+        for name in ["dot32", "cos32", "dist32", "q32"]:
+            assert_true(out.column(name).dtype() == DataType.FLOAT32, name)
+        for name in ["dot64", "cos64", "dist64"]:
+            assert_true(out.column(name).dtype() == DataType.FLOAT64, name)
+        for row in range(rows):
+            var dot = Float64(0)
+            var xx = Float64(0)
+            var yy = Float64(0)
+            var gap = Float64(0)
+            var query = Float64(0)
+            var qq = Float64(0)
+            for k in range(width):
+                var x = xs[row * width + k]
+                var y = ys[row * width + k]
+                dot += x * y
+                xx += x * x
+                yy += y * y
+                gap += (x - y) * (x - y)
+                query += x * ys[k]
+                qq += ys[k] * ys[k]
+            var cos = dot / (xx * yy) ** 0.5
+            var dist = gap**0.5
+            _close(
+                Float64(out.item(row, "dot32").numeric[DType.float32]()),
+                dot,
+                1e-5 * dot,
+            )
+            _close(
+                Float64(out.item(row, "cos32").numeric[DType.float32]()),
+                cos,
+                1e-5,
+            )
+            _close(
+                Float64(out.item(row, "dist32").numeric[DType.float32]()),
+                dist,
+                1e-5 * dist,
+            )
+            _close(
+                Float64(out.item(row, "q32").numeric[DType.float32]()),
+                query / (xx * qq) ** 0.5,
+                1e-5,
+            )
+            _close(
+                out.item(row, "dot64").numeric[DType.float64](),
+                dot,
+                1e-9 * dot,
+            )
+            _close(out.item(row, "cos64").numeric[DType.float64](), cos, 1e-9)
+            _close(
+                out.item(row, "dist64").numeric[DType.float64](),
+                dist,
+                1e-9 * dist,
+            )
+
+
 def test_array_vector_function_errors() raises:
     var frame = _frame()
     var floats = frame.with_columns(

@@ -31,13 +31,35 @@ from dataframe.planning.graph import (
 )
 from dataframe.planning.model import (
     AGG,
+    GROUPING_SETS,
+    DROP,
+    ASOF,
+    RANGE_JOIN,
+    FILL_NULL_STRATEGY,
+    EXPLODE,
+    UNIQUE,
+    DROP,
     FILTER,
     HANDOFF_AUTO,
     HANDOFF_FORCED,
     HANDOFF_OFF,
     JOIN,
     SCAN_FRAME,
+    CONCAT,
+    ROW_INDEX,
     SELECT,
+    REVERSE,
+    SLICE,
+    TAIL,
+    GATHER_EVERY,
+    GATHER,
+    SHIFT,
+    UPSAMPLE,
+    UNNEST,
+    UNPIVOT,
+    GROUP_BY_DYNAMIC,
+    PIVOT,
+    ROLLING,
     SORT,
     WITH_COLUMNS,
 )
@@ -85,7 +107,131 @@ def _placement(
 
 
 def _handoff_kind(kind: Int) -> Bool:
-    return kind in [SELECT, AGG, FILTER, WITH_COLUMNS, SORT, JOIN]
+    return kind in [
+        SELECT,
+        AGG,
+        GROUPING_SETS,
+        FILTER,
+        DROP,
+        WITH_COLUMNS,
+        SORT,
+        JOIN,
+        REVERSE,
+        SLICE,
+        TAIL,
+        GATHER_EVERY,
+        GATHER,
+        SHIFT,
+        UPSAMPLE,
+        UNNEST,
+        UNPIVOT,
+        GROUP_BY_DYNAMIC,
+        PIVOT,
+        ROLLING,
+        ASOF,
+        RANGE_JOIN,
+        UNIQUE,
+        EXPLODE,
+        ROW_INDEX,
+        FILL_NULL_STRATEGY,
+    ]
+
+
+def _whole_selection(self: QueryContext) -> Bool:
+    # Offer group edges, ordered unique and cardinality as linear plans
+    # before splitting off a sort or unique producer. The provider
+    # checks the exact expressions and key types.
+    if self._handoff != HANDOFF_FORCED or len(self._nodes) not in [
+        2,
+        3,
+        4,
+        6,
+        9,
+    ]:
+        return False
+    # Collection initializes the memo before executing the root. A populated
+    # memo can represent an already evaluated stage that must not be repeated.
+    if self._prefetched and len(self._prefetched.value()[]) > 0:
+        return False
+    ref scan = self._nodes[0]
+    if (
+        scan.kind != SCAN_FRAME
+        or scan.source_failure
+        or plan_computed_slot(self, scan.source_slot())
+    ):
+        return False
+    if len(self._nodes) == 9:
+        # Only offer a two-scan bounded update as an intact selection.
+        ref right = self._nodes[2]
+        return (
+            self._nodes[8].kind == DROP
+            and right.kind == SCAN_FRAME
+            and not right.source_failure
+            and not plan_computed_slot(self, right.source_slot())
+            and _context_supports(self)
+        )
+    var chain: List[Int] = [
+        ROW_INDEX,
+        WITH_COLUMNS,
+        FILTER,
+        SORT,
+        SELECT,
+    ] if len(self._nodes) == 6 else [SELECT, UNIQUE, SELECT]
+    if len(self._nodes) == 2:
+        chain = [UNIQUE]
+    elif len(self._nodes) == 3:
+        chain = [SORT, UNIQUE]
+    elif len(self._nodes) == 6 and self._nodes[5].kind == DROP:
+        chain = [ROW_INDEX, SORT, UNIQUE, SORT, DROP]
+    for i in range(len(chain)):
+        ref stage = self._nodes[i + 1]
+        if stage.kind != chain[i] or stage.left != i or stage.right >= 0:
+            return False
+    return _context_supports(self)
+
+
+def _direct_concat_context(
+    self: QueryContext, index: Int
+) -> Optional[QueryContext]:
+    if (
+        index == 2
+        and len(self._nodes) == 3
+        and self._nodes[index].kind == CONCAT
+    ):
+        if (
+            self._nodes[0].kind != SCAN_FRAME
+            or self._nodes[1].kind != SCAN_FRAME
+        ):
+            return None
+        if self._prefetched and len(self._prefetched.value()[]) > 0:
+            return None
+        for i in range(2):
+            if self._nodes[i].source_failure or plan_computed_slot(
+                self, self._nodes[i].source_slot()
+            ):
+                return None
+        var direct = self.copy()
+        direct._handoff = HANDOFF_OFF
+        return direct^
+    if index != 3 or len(self._nodes) != 4:
+        return None
+    ref left_scan = self._nodes[0]
+    ref right_scan = self._nodes[1]
+    ref concat = self._nodes[2]
+    ref sort = self._nodes[3]
+    if (
+        left_scan.kind != SCAN_FRAME
+        or right_scan.kind != SCAN_FRAME
+        or concat.kind != CONCAT
+        or concat.left != 0
+        or concat.right != 1
+        or sort.kind != SORT
+        or sort.left != 2
+    ):
+        return None
+    var context = self.copy()
+    context._handoff = HANDOFF_OFF
+    return context^
 
 
 def plan_handoff_region(
@@ -104,6 +250,53 @@ def plan_handoff_region(
     it would have; otherwise counted once the input has run, and the CPU
     then runs the node on those columns, so nothing runs twice."""
     var kind = self._nodes[index].kind
+    if kind in [SORT, CONCAT] and self._handoff == HANDOFF_FORCED:
+        var merge_offer = _direct_concat_context(self, index)
+        if merge_offer:
+            var region = merge_offer.take()
+            if _context_supports(region):
+                ref left_scan = region._nodes[0]
+                ref right_scan = region._nodes[1]
+                var rows = (
+                    region._frames[left_scan.source_slot()].height()
+                    + region._frames[right_scan.source_slot()].height()
+                )
+                return _execute_handoff(
+                    self,
+                    index,
+                    region^,
+                    rows,
+                    "concat promotion" if kind
+                    == CONCAT else "stable sorted two-input merge",
+                    streaming,
+                    batch_size,
+                )
+    # A trailing drop can complete an ordered unique or bounded update.
+    if (
+        index == len(self._nodes) - 1
+        and kind in [SELECT, UNIQUE, DROP]
+        and _whole_selection(self)
+    ):
+        var region = self.copy()
+        region._handoff = HANDOFF_OFF
+        var source = self._execute(0, False, streaming, batch_size)
+        var algorithm = String(
+            "handoff bounded update"
+        ) if index == 8 else String("handoff ordered unique")
+        if kind == SELECT:
+            algorithm = (
+                "handoff window selection" if index
+                == 5 else "handoff row cardinality"
+            )
+        return _execute_handoff(
+            self,
+            index,
+            region^,
+            source.height(),
+            algorithm,
+            streaming,
+            batch_size,
+        )
     if not _handoff_kind(kind):
         return None
     if (
@@ -141,7 +334,7 @@ def plan_handoff_region(
         return None
     var schema = self._execute(input, True, streaming, batch_size)
     var build_schema = Optional[DataFrame]()
-    if kind == JOIN:
+    if kind in [JOIN, ASOF, RANGE_JOIN, GATHER]:
         if self._nodes[index].right < 0:
             return None
         build_schema = self._execute(
@@ -227,7 +420,7 @@ def plan_handoff_region(
             decided = True
     var columns = self._execute(input, False, streaming, batch_size)
     var build = Optional[DataFrame]()
-    if kind == JOIN:
+    if kind in [JOIN, ASOF, RANGE_JOIN, GATHER]:
         build = self._execute(
             self._nodes[index].right, False, streaming, batch_size
         )
@@ -492,7 +685,7 @@ def plan_placement_lines(self: QueryContext) raises -> String:
             continue
         var schema = self._execute(found[0], True)
         var build = Optional[DataFrame]()
-        if kind == JOIN:
+        if kind in [JOIN, ASOF, RANGE_JOIN, GATHER]:
             build = self._execute(self._nodes[index].right, True)
         var region = plan_handoff_plan(self, index, found[1], schema, build)
         if not _context_supports(region):
@@ -529,6 +722,8 @@ def plan_handoff_nodes(self: QueryContext) raises -> List[String]:
     """The nodes of the optimized plan the provider would run, as
     `explain` labels them: each projection or aggregation it accepts
     from its input's schema."""
+    if _whole_selection(self):
+        return [plan_label(self, len(self._nodes) - 1)]
     var plan = plan_optimized(self)
     var labels = List[String]()
     for index in range(len(plan._nodes)):
@@ -540,7 +735,7 @@ def plan_handoff_nodes(self: QueryContext) raises -> List[String]:
             continue
         var schema = plan._execute(found[0], True)
         var build = Optional[DataFrame]()
-        if kind == JOIN:
+        if kind in [JOIN, ASOF, RANGE_JOIN, GATHER]:
             build = plan._execute(plan._nodes[index].right, True)
         var filters = found[1].copy()
         var accepted = Bool(
