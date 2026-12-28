@@ -1139,6 +1139,14 @@ def export_arrow_series(series: Series, array_address: Int, schema_address: Int)
 def export_arrow_series(series: Series, mut array: ArrowArray, mut schema: ArrowSchema)
 ```
 
+## `export_dlpack`
+
+Transfer a read-only DLManagedTensorVersioned pointer to a C consumer.
+
+```mojo
+def export_dlpack[D: DType](matrix: FeatureMatrix[D], *, device: String = "cpu") -> Int
+```
+
 ## `Expr`
 
 A flat, topologically ordered tree; composition never evaluates data.
@@ -1681,6 +1689,30 @@ A flat, topologically ordered tree; composition never evaluates data.
   Sample kurtosis, Float64: excess (normal is 0) when fisher, Pearson's otherwise; bias=False corrects for sample size (null below four values).
 - `def count(self) -> Self`
   Number of non-null values, as Int64.
+
+## `FeatureMatrix`
+
+A dense, read-only CPU matrix with element strides and an owned lifetime.
+
+The result retains a compatible single column or packs one contiguous
+payload in frame column order. The only output types are Float32 and
+Float64. Numeric conversions must be exact. Valid NaNs are preserved.
+Nulls raise by default and may be converted to NaNs explicitly.
+
+- `def __init__(out self, frame: DataFrame, *, order: String = "C", null_as_nan: Bool = False, copy: Bool = False)`
+  Build from numeric columns in C (row) or F (column) order.
+- `def shape(self) -> Tuple[Int, Int]`
+  Return (rows, columns).
+- `def strides(self) -> Tuple[Int, Int]`
+  Return the row and column strides in elements.
+- `def shares_input(self) -> Bool`
+  Whether the input column owns the shared contiguous payload.
+- `def packed_bytes(self) -> Int`
+  Bytes in the newly allocated payload, excluding shared storage.
+- `def value(self, row: Int, column: Int) -> Scalar[dtype]`
+  Read one element with bounds checks on both dimensions.
+- `def values(self) -> Column[Scalar[dtype]]`
+  Share the immutable contiguous storage in physical order.
 
 ## `Field`
 

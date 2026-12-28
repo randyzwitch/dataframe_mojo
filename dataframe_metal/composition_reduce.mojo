@@ -256,6 +256,7 @@ def _scan[
     physical_floats: Int = float_fields,
     physical_int32s: Int = int32_fields,
     resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
+    selection: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises -> ComposedScan:
     comptime assert not moments or (mixed and not native_mixed and not fast)
     comptime assert not native_mixed or (
@@ -330,6 +331,7 @@ def _scan[
         moment_mask,
         mean_proof_mask,
         resident,
+        selection,
     )
 
 
@@ -348,6 +350,7 @@ def _scan_host(
     moment_mask: UInt32 = 0,
     mean_proof_mask: UInt32 = UInt32.max,
     resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
+    selection: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises -> ComposedScan:
     var first_bin = 0 if mode.wide else 3
     var bin_count = 9 if mode.wide else 3
@@ -417,7 +420,22 @@ def _scan_host(
         batched = batched and fragmented
         var predicate_input = -1
         for name in names:
-            if resident:
+            if selection and name == bundle.predicate.filter_column:
+                # The caller owns the word mask for the entire scan. Each
+                # word is zero or one, so it is also an exact Int32 input.
+                if (
+                    name in resident
+                    or len(selection.value()) != rows
+                    or bundle.predicate.filter_dtype != DataType.INT32
+                ):
+                    raise Error("Invalid resident summary selection")
+                var flags = selection.value().create_sub_buffer[DType.uint8](
+                    0, 4 * rows
+                )
+                inputs.append(
+                    [NumericView(flags^, empty.copy(), 0, rows, 0, False)]
+                )
+            elif resident:
                 inputs.append([resident_view(resident[name], empty)])
             else:
                 inputs.append(

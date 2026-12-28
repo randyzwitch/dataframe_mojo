@@ -330,6 +330,36 @@ def _impl_plan_stream_execute(
         # A projection stream would schedule the sort as a whole input and
         # materialize keys that the fused path can drop without gathering.
         return None
+    if (
+        sink == 0
+        and self._handoff == HANDOFF_FORCED
+        and node.kind == SELECT
+        and node.left >= 0
+        and self._nodes[node.left].kind == JOIN
+        and _column_projection(node)
+    ):
+        # A coalesced right join lowers to a join followed by a plain
+        # projection restoring the public columns. Streaming both nodes
+        # as one CPU pipeline would bypass the requested join handoff.
+        ref join = self._nodes[node.left]
+        if (
+            join.left >= 0
+            and join.right >= 0
+            and self._nodes[join.left].kind == SCAN_FRAME
+            and self._nodes[join.right].kind == SCAN_FRAME
+        ):
+            var left = self._execute(join.left, True, True, batch_size)
+            var right = self._execute(join.right, True, True, batch_size)
+            var filters = List[Int]()
+            if plan_supported_handoff(
+                self,
+                node.left,
+                filters,
+                left,
+                Optional(right^),
+                allow_split_sort=False,
+            ):
+                return None
     if sink == 0 and _renames_frame(self, index):
         # Columns of an in-memory table, renamed or reordered, or a struct
         # column's fields in its place: no row is

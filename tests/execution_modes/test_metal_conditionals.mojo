@@ -880,3 +880,116 @@ def test_metal_simple_case_dispatch_proves_register_layout_without_narrowing_sup
     )
     assert_true(Bool(native))
     assert_false(simple_conditional_trees(native.value()))
+
+
+def test_metal_implicit_null_sum_requires_a_native_range_and_one_output() raises:
+    from dataframe_metal.filter_plan import plan_handoff_sum
+    from dataframe_metal.handoff import region_key
+
+    var frame = DataFrame(
+        [
+            Series("p", Column[Int32]([0, 1, 2])),
+            Series("v", Column[Int64]([7, 8, 9])),
+        ]
+    )
+    var p = col("p")
+    var v = col("v")
+    var condition = p.is_between(0, 2, "left")
+    var value = when(condition).then(v).end()
+    var q = frame.lazy().select(value.sum(min_count=3).alias("total"))
+    var matched = plan_handoff_sum(q)
+    assert_true(Bool(matched))
+    assert_true(matched.value().filtered)
+    assert_equal(matched.value().min_count, 3)
+    assert_equal(matched.value().output, "total")
+    assert_equal(matched.value().filter_column, "p")
+    assert_equal(matched.value().column, "v")
+    assert_equal(
+        region_key(q),
+        region_key(
+            frame.lazy()
+            .filter(condition)
+            .select(v.sum(min_count=3).alias("total"))
+        ),
+    )
+    for other in [
+        when(p > 0).then(v).otherwise(0).sum(),
+        when(p > 0).then(v + 1).end().sum(),
+        when(p != 0).then(v).end().sum(),
+        when(p > 0).then(v).when(p < 0).then(v).end().sum(),
+        value.mean(),
+    ]:
+        assert_false(Bool(plan_handoff_sum(frame.lazy().select(other))))
+    assert_false(
+        Bool(
+            plan_handoff_sum(
+                frame.lazy().select_exprs(
+                    [value.sum().alias("a"), v.sum().alias("b")]
+                )
+            )
+        )
+    )
+
+
+# requires: metal
+def test_metal_implicit_null_sum_uses_filtered_scan_for_nullable_chunks() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.handoff import execute_timed, region_key
+
+    var runtime = require_metal()
+    var mask = Series(
+        "p",
+        Column[Int32](
+            [9, -1, 1, 2, 3, 4, 8], [True, True, False, True, True, True, True]
+        ),
+    )
+    var payload = Series(
+        "v",
+        Column[Int64](
+            [8, 100, 200, 5, 300, -1, 4],
+            [True, True, True, True, False, True, True],
+        ),
+    )
+    var frame = DataFrame(
+        [
+            Series._from_chunks([mask.slice(1, 2), mask.slice(3, 4)]),
+            Series._from_chunks([payload.slice(1, 3), payload.slice(4, 3)]),
+        ]
+    )
+    var p = col("p")
+    var pred = p.is_between(0, 8, "left")
+    for name in ["v", "p"]:
+        for minimum in [0, 2, 3, 4]:
+            var total = (
+                when(pred)
+                .then(col(name))
+                .end()
+                .sum(min_count=minimum)
+                .alias("answer")
+            )
+            var q = frame.lazy().select(total)
+            var explicit = (
+                frame.lazy()
+                .filter(pred)
+                .select(col(name).sum(min_count=minimum).alias("answer"))
+            )
+            var cpu = q.collect(engine="cpu")
+            assert_true(cpu.equals(explicit.collect(engine="cpu")))
+            assert_equal(region_key(q), region_key(explicit))
+            assert_true(
+                region_key(q).startswith(
+                    "cross_filter_sum:" if name == "v" else "filter_sum:"
+                )
+            )
+            for mapped in [False, True]:
+                assert_true(execute_timed(q, mapped)[0].equals(cpu))
+            var actual = q.profile(accelerator=runtime)
+            assert_true(actual[0].equals(cpu))
+            var last = actual[1].height() - 1
+            assert_true(actual[1].item(last, "result_used").bool())
+            assert_equal(
+                actual[1].item(last, "result_device").string(), "metal"
+            )
+            assert_true(
+                actual[1].item(last, "gpu_completed_launches").int64() > 0
+            )

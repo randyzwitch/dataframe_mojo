@@ -2,7 +2,14 @@
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_raises, assert_true
 from std.math import nan, sqrt
-from dataframe import Column, DataType, ListColumn, Series
+from dataframe import (
+    Column,
+    DataFrame,
+    DataType,
+    FeatureMatrix,
+    ListColumn,
+    Series,
+)
 from dataframe_metal.embeddings import ResidentEmbeddings
 
 
@@ -71,6 +78,64 @@ def test_metal_resident_embedding_scores_and_mask() raises:
     )
     assert_equal(index.memory_info().live_reserved, 40)
     assert_true(index.memory_info().peak_reserved > 40)
+
+
+# requires: metal
+def test_metal_embedding_feature_matrix_shared_slice_and_copy() raises:
+    var sliced = Series("x", Column[Float32]([99, 1, 0, 0, 1])).slice(1, 4)
+    var shared = FeatureMatrix[DType.float32](DataFrame([sliced.copy()]))
+    assert_true(shared.shares_input())
+    var mapped = ResidentEmbeddings.from_matrix(shared)
+    assert_true(mapped.is_zero_copy())
+    assert_equal(mapped.transfers()[0], 0)
+    var baseline = ResidentEmbeddings(
+        _vectors([1, 0, 0, 1], 1), zero_copy=False
+    )
+    assert_true(
+        mapped.search([1], 4, metric="inner_product").equals(
+            baseline.search([1], 4, metric="inner_product")
+        )
+    )
+
+    var copied = FeatureMatrix[DType.float32](
+        DataFrame([sliced.copy()]), copy=True
+    )
+    assert_true(not copied.shares_input())
+    var uploaded = ResidentEmbeddings.from_matrix(copied, zero_copy=False)
+    assert_true(not uploaded.is_zero_copy())
+    assert_true(uploaded.search([1], 4).equals(baseline.search([1], 4)))
+
+
+# requires: metal
+def test_metal_embedding_feature_matrix_row_major_validation() raises:
+    var frame = DataFrame(
+        [
+            Series("a", Column[Float32]([1, 0, 0])),
+            Series("b", Column[Float32]([0, 1, 0])),
+        ]
+    )
+    var row_major = FeatureMatrix[DType.float32](frame)
+    var index = ResidentEmbeddings.from_matrix(row_major)
+    assert_equal(
+        index.search([1, 0], 2).column("row").int64().value(0), Int64(0)
+    )
+    var column_major = FeatureMatrix[DType.float32](frame, order="F")
+    with assert_raises(contains="row-major"):
+        _ = ResidentEmbeddings.from_matrix(column_major)
+    var missing = FeatureMatrix[DType.float32](
+        DataFrame([Series("x", Column[Float32]([nan[DType.float32](), 1]))]),
+        null_as_nan=True,
+    )
+    with assert_raises(contains="finite"):
+        _ = ResidentEmbeddings.from_matrix(missing)
+    var empty = FeatureMatrix[DType.float32](DataFrame(List[Series]()))
+    with assert_raises(contains="dimensions"):
+        _ = ResidentEmbeddings.from_matrix(empty)
+    var too_large = FeatureMatrix[DType.float32](
+        DataFrame([Series("x", Column[Float32]([1e7, 1]))])
+    )
+    with assert_raises(contains="magnitude"):
+        _ = ResidentEmbeddings.from_matrix(too_large)
 
 
 # requires: metal

@@ -36,6 +36,12 @@ def _rank(
         )
         if mapped:
             assert_equal(observation[].upload_bytes.load(), Int64(0))
+        if mapped and expected.height() <= 128:
+            var bounded = ArcPointer(DeviceObservation())
+            q._plan._device_observation = bounded
+            q._plan._device_memory_limit = 256
+            assert_true(execute_general_sort(q, True)[0].equals(expected))
+            assert_true(bounded[].peak_reserved_bytes.load() <= 256)
     return actual[0].copy()
 
 
@@ -264,6 +270,19 @@ def test_metal_general_sort_fragmented_lexicographic_full_and_bounded() raises:
     var oracle = frame.take(ordered)
     assert_true(_cpu_result(q).equals(oracle))
     _ = _rank(q, oracle)
+    for limit in [37, n]:
+        var bounded = q.copy()
+        bounded._plan._nodes[1].set_sort_limit(limit)
+        bounded._plan._device_memory_limit = 8192
+        var stats = ArcPointer(DeviceObservation())
+        bounded._plan._device_observation = stats
+        assert_true(
+            execute_general_sort(bounded, True)[0].equals(
+                oracle.slice(0, limit)
+            )
+        )
+        assert_true(stats[].peak_reserved_bytes.load() <= 8192)
+        assert_true(stats[].completed_launches.load() > 8)
     for limit in [1, 37, 129, 1025, 1537, n - 1, n + 31, 0]:
         var region = q.copy()
         region._plan._nodes[1].set_sort_limit(limit)

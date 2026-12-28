@@ -1,7 +1,12 @@
 """Collision-checked native tuple hashing with immutable original-row tickets."""
 from std.atomic import Atomic
 from std.memory import Pointer, bitcast
-from ...group_key_format import EXTENDED_KEY, float_key_word
+from ...group_key_format import (
+    EXTENDED_KEY,
+    INT8_TAG,
+    INT16_TAG,
+    float_key_word,
+)
 from .multi_reduce import Bytes, read_integer
 from .filter_sum import _valid
 from .group_hash import _key_hash, NO_GROUP
@@ -60,6 +65,10 @@ def _tuple_value[
             if tag == 4:
                 var bits = values.unsafe_bitcast[UInt64]()[unsafe_offset=row]
                 return bitcast[DType.int64](float_key_word[64](bits))
+            if tag == INT8_TAG:
+                return Int64(values.unsafe_bitcast[Int8]()[unsafe_offset=row])
+            if tag == INT16_TAG:
+                return Int64(values.unsafe_bitcast[Int16]()[unsafe_offset=row])
             if tag == 5:
                 return Int64(values[unsafe_offset=row])
             if tag == 6:

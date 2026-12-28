@@ -78,6 +78,8 @@ def sample_key_word(value: AnyValue, dtype: DataType) raises -> Int64:
                     return bitcast[DType.int64](
                         float_key_word[64](bitcast[DType.uint64](x))
                     )
+                elif D == DType.int8 or D == DType.int16:
+                    return Int64(x)
                 else:
                     return bitcast[DType.int64](UInt64(x))
     raise Error("Unsupported native Metal tuple key")

@@ -59,11 +59,14 @@ def plan_topk(region: LazyFrame) raises -> Optional[TopKPlan]:
     ):
         return None
     var dtype = frame.column(key).dtype()
-    if dtype != DataType.INT32 and dtype != DataType.INT64:
+    if dtype not in [DataType.INT32, DataType.INT64, DataType.FLOAT32]:
         return None
     for chunk in frame.column(key).chunks():
         if dtype == DataType.INT32:
             if not sort_key_span_supported[DType.int32](chunk):
+                return None
+        elif dtype == DataType.FLOAT32:
+            if not sort_key_span_supported[DType.float32](chunk):
                 return None
         elif not sort_key_span_supported[DType.int64](chunk):
             return None

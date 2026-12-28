@@ -68,6 +68,12 @@ struct FrameSlots(Copyable, Movable, Sized):
             )
         )[]
 
+    def replace(mut self, slot: Int, var frame: DataFrame):
+        """Replace a plan input without modifying any other plan's sources."""
+        if self._shared.count() > 1:
+            self._shared = ArcPointer(self._shared[].copy())
+        self._shared[][slot] = frame^
+
     def append(mut self, var frame: DataFrame):
         """Add a slot, copying the list first if another plan shares it."""
         if self._shared.count() > 1:

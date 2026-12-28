@@ -85,7 +85,6 @@ def plan_equijoin(region: LazyFrame) raises -> Optional[EquiJoinPlan]:
         or nodes[0].source_failure
         or nodes[1].source_failure
         or node.how not in [JOIN_INNER, JOIN_LEFT, JOIN_RIGHT, JOIN_FULL]
-        or (node.how == JOIN_FULL and node.coalesce)
         or node.join_validate < 0
         or not node.names
         or len(node.names) != len(node.right_keys)

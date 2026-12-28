@@ -16,6 +16,9 @@ from dataframe.expr import (
     LT,
     SUM,
     UNTYPED,
+    WHEN,
+    col,
+    subtree,
 )
 from dataframe.lazy import FILTER, LazyFrame, SCAN_FRAME, SELECT
 
@@ -222,3 +225,47 @@ def plan_region(region: LazyFrame) raises -> Optional[FilterSum]:
         if not _predicate(plan, node.exprs[0], len(node.exprs[0]._nodes) - 1):
             return None
     return plan^
+
+
+def plan_handoff_sum(region: LazyFrame) raises -> Optional[FilterSum]:
+    """Lower one implicit-null conditional SUM to the native range scan.
+
+    Dropping a false or null predicate has the same effect as supplying a
+    null to SUM. This only applies to a lone aggregate. Other fields in a
+    bundle, or a join consuming a filter, may still need the rejected rows.
+    """
+    var ordinary = plan_region(region)
+    ref nodes = region._plan._nodes
+    if (
+        ordinary
+        or len(nodes) != 2
+        or nodes[0].kind != SCAN_FRAME
+        or nodes[0].source_failure
+        or nodes[1].kind != SELECT
+        or nodes[1].left != 0
+        or len(nodes[1].exprs) != 1
+    ):
+        return ordinary^
+    ref expr = nodes[1].exprs[0]
+    ref tree = expr._nodes
+    var last = len(tree) - 1
+    if last < 3 or tree[last].op != SUM or tree[last].left != last - 1:
+        return None
+    ref branch = tree[last - 1]
+    if (
+        branch.op != WHEN
+        or branch.extra != -1
+        or branch.left != last - 3
+        or branch.right != last - 2
+        or tree[branch.right].op != COL
+    ):
+        return None
+    # Delegate dtype checks, exact literal conversion, bounds and null
+    # handling to the same matcher as an explicit filter followed by SUM.
+    ref frame = region._plan._frames[nodes[0].source_slot()]
+    var offered = LazyFrame(_context=region._plan.with_input(frame))
+    var value = col(tree[branch.right].text)
+    var selected = offered.filter(subtree(expr, branch.left)).select(
+        value.sum(min_count=tree[last].min_count).alias(expr._name)
+    )
+    return plan_region(selected)

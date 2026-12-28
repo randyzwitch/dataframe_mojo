@@ -1,8 +1,8 @@
-"""Shared native scan for MIN/MAX with checked owners and queue lifetime."""
+"""Shared native scan for MIN/MAX and Float32 nan extrema."""
 from std.time import perf_counter_ns
 from std.memory import bitcast
 from dataframe import Column, DataFrame, DataType, Series, LazyFrame
-from dataframe.expr import MIN
+from dataframe.expr import MIN, NAN_MIN, NAN_MAX
 from .extrema_value import float_extrema_bits
 from .extrema_plan import ExtremaBundle, plan_extrema
 from .accelerator.faults import data_fault
@@ -259,13 +259,29 @@ def execute_extrema(
     var outputs = List[Series]()
     for output in bundle.outputs:
         var field = output.field
-        var valid = values[2][field] != 0
-        var value = values[0][field] if output.op == MIN else values[1][field]
-        var dtype = bundle.fields[field].dtype
-        outputs.append(
-            extrema_column(
-                output.name.copy(), dtype, value, valid, values[3][field]
-            )
+        var nan_extreme = output.op == NAN_MIN or output.op == NAN_MAX
+        var valid = values[2][field] != 0 or (
+            nan_extreme and (values[3][field] & 1) != 0
         )
+        var value = (
+            values[0][field] if output.op == MIN
+            or output.op == NAN_MIN else values[1][field]
+        )
+        var dtype = bundle.fields[field].dtype
+        if nan_extreme and (values[3][field] & 1) != 0:
+            outputs.append(
+                Series(
+                    output.name.copy(),
+                    Column[Float32](
+                        [bitcast[DType.float32](UInt32(0x7FC0_0000))], [True]
+                    ),
+                )
+            )
+        else:
+            outputs.append(
+                extrema_column(
+                    output.name.copy(), dtype, value, valid, values[3][field]
+                )
+            )
     scope.mark_success()
     return (DataFrame(outputs^), timings^)

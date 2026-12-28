@@ -23,8 +23,10 @@ counts and Int32, Int64 or Float32 sums, means, minima and maxima.
 These string keys also support FIRST/LAST, ARG_MIN/ARG_MAX and exact
 N_UNIQUE on native Int32, Int64, Float32, Float64 and Bool values.
 Numeric value expressions can feed the same grouped reductions.
-Numeric value programs read Int32, Int64 and Float32 inputs. Direct
-grouped means also read Float64 columns. Boolean, ordered and distinct
+Reduction value programs read Int32, Int64 and Float32 inputs. Direct
+grouped means also read Float64 columns. Separately, a
+[Float64 projection](metal-api.md#float64-projection-boundaries) can
+combine two fields with literals using integer encodings of binary64. Boolean, ordered and distinct
 reductions read packed Bool columns. Float64 value columns support native
 MIN, MAX, FIRST, LAST, ARG_MIN, ARG_MAX and N_UNIQUE globally and within
 supported groups. These operators read binary64 payloads as integer words.
@@ -50,7 +52,7 @@ Accepted expressions and predicates run within the reduction scan.
 | Conditional values | Numeric `when/then/otherwise` chains feeding reductions |
 | Filters | Literal ranges, same-dtype column comparisons, null tests, AND/OR/NOT |
 | Plain UTF-8 filters | One literal prefix, suffix or contains test, optionally negated, on standard large UTF-8 storage. A projection of source columns may follow. Forced execution accepts patterns up to 256 bytes. Regex, native string views and unmeasured automatic placement stay on CPU. |
-| Grouping | Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
+| Grouping | Up to four Bool, Int8/16/32/64, UInt8/16/32/64 or Float16/32/64 keys, at most 65,536 groups including null tuples |
 | Dictionary label filters | Categorical prefixes and suffixes, plus literal prefix, suffix and contains on UTF-8 with direct codes. The host matches at most 4,096 immutable labels and 1 MiB of dictionary data. Metal tests the row codes against that set. |
 | String grouping | One or two dictionary-backed string keys with row counts, non-null counts of keys and Int32/Int64/Float32 columns, Int32/Int64/Float32 sums, means, minima and maxima, and reductions over supported numeric value expressions. Up to four distinct numeric value columns per scan. Packed direct reductions share per-group counters and numeric states. |
 | Lag and lead | Ungrouped shifts on Int32, Int64 and Float32, for a single selected expression or a whole frame of compatible columns. Vacated positions are null. Explicit fills and skipping nulls stay on CPU. |
@@ -72,6 +74,12 @@ bit offsets. The reductions queue into separate partial-result ranges and
 share one final synchronization and readback; chunk count does not multiply
 the full reduction grid.
 
+A single `when(predicate).then(col("value")).end().sum()` can use the
+same filtered sum as an explicit range filter. A false or null predicate
+contributes nothing to the sum or its minimum count. This avoids compiling
+the general conditional program for this case. Explicit alternatives,
+computed branches and mixed output bundles retain their own planning.
+
 One projection can also combine `sum`, `count` and `mean` over up to four
 distinct Int32, Int64 or Float32 columns, with the same optional range filter.
 Aliases of the same input share their sum and non-null count. A single GPU
@@ -81,6 +89,11 @@ returns Int64 and mean returns Float64. Int32 and Int64 sums return Int64.
 Float32 sums return Float32. All sums honor `min_count`. Empty means are
 null and empty counts are zero. The integer mean can still be representable
 when the sum exceeds Int64 range.
+
+Direct ungrouped Float64 sums and means share bounded GPU partials with
+counts on the same column. The host checks a bound derived from the
+input bits before returning a result. See [Float64 sums and means](metal-api.md#float64-sums-and-means)
+for the exactness test, memory limits and CPU replay rules.
 
 Global Float32 means accumulate exact integer exponent bins on the GPU and finish
 in Float64 on the host, without GPU Float64 arithmetic. If the finite input's
@@ -124,8 +137,9 @@ integer intermediate overflow is detected even if a final sum would cancel.
 Overflow and non-finite Float32 partials use CPU adjudication. These shapes
 have separate `arithmetic_sum:` calibration keys. Deeper arithmetic uses the
 bounded tree path below. Explicit casts can reconcile native operand types;
-integer true division and Float64 results remain on CPU. The general value
-program also supports native numeric operations described below.
+integer true division and Float64 arithmetic inside this reduction stay
+on CPU. The general value program also supports native numeric operations
+described below.
 Arithmetic expressions can also appear inside SUM, COUNT and MEAN in the
 same projection as column aggregates, for example:
 
@@ -172,8 +186,8 @@ work and expressions evaluated before filters. These are schema-only
 transformations in the Metal backend; the CPU optimizer is unchanged.
 
 New fused projections have separate `fused_reductions:` calibration keys;
-without a measurement they stay on CPU in automatic mode. Float64 input
-columns continue to run on CPU.
+without a measurement they stay on CPU in automatic mode. This reduction
+path excludes Float64 input columns.
 
 A projection can also combine native `min` and `max` over up to four
 distinct Int32, Int64 or Float32 columns, with the same optional range
@@ -276,6 +290,30 @@ every node it supports. `engine="auto"` places supported pipelines by measured
 cost. Set `DATAFRAME_HANDOFF_CALIBRATION` to a profile path or install a
 profile for discovery. An empty override disables discovery. Queries without
 a matching measurement keep their fused CPU pipeline.
+
+Development builds deliberately ignore calibration files. A passing source
+suite can therefore include placement tests that return early. Run these
+contracts against freshly built packages on the Mac with
+
+```sh
+DATAFRAME_THREADS=4 pixi run --locked python scripts/check_packaged_metal.py
+```
+
+This check builds the CPU and Metal modules under `build/placement-package`.
+Before each calibration case the driver compares the running provider
+identity with `provider.json`. Each case starts in a fresh process so
+that a previous case cannot warm the next query. The tests use controlled
+cost profiles to check routing, invalidation, replay and memory limits.
+They do not install a profile or measure performance. The driver also
+checks Float64 arithmetic and comparisons on misaligned chunks, with
+constrained device memory and after falling back to CPU.
+
+The same binary then runs the [public example](../../examples/metal_api_profile.mojo)
+in a separate process with calibration discovery disabled. Its strict
+checks require CPU parity, the expected device for each case and no
+automatic launches. The [reporter](../../scripts/metal_profile_report.py)
+checks every named case in `build/placement-package/metal-api.log`.
+The local hardware suite includes this step.
 
 On Apple silicon, run the device probe, package build, repeated capture and
 holdout placement audit together:
@@ -696,8 +734,12 @@ the CPU, in the same query.
 
 - **Arithmetic.** Apple GPU kernels use native integer and Float32 operations.
   Direct grouped means can read Float64 bit patterns and use integer operations
-  for each correctly rounded addition in input order. Other Float64 arithmetic
-  runs on the CPU.
+  for each correctly rounded addition in input order. A single Float64
+  projection can combine addition, subtraction, multiplication, division
+  and selected unary operations. It uses up to two native inputs, 31
+  expression nodes and eight live values. A Float64 logarithm can include negation
+  and absolute value before or after it. Arithmetic on logarithms and
+  order-sensitive totals can still use the CPU.
 - **Kernels.** The backend uses typed column buffers, fused kernels and
   parallel reductions. Each operator first checks MAX's GPU kernel libraries (warp and block
   reductions, 32-bit atomics and `elementwise` run on Apple GPUs) before
@@ -947,7 +989,7 @@ before automatic execution selects Metal.
 
 ### Bounded grouped reductions
 
-Up to four Bool, Int32, Int64, UInt8/16/32/64 or Float16/32/64 keys can group numeric aggregate
+Up to four Bool, Int8/16/32/64, UInt8/16/32/64 or Float16/32/64 keys can group numeric aggregate
 values, including CASE, membership conditions and bounded arithmetic trees.
 Each key has independent validity. Nulls compare equal in the same tuple position.
 Floating keys group all NaN encodings together and treat both signs of zero as equal.
@@ -1190,8 +1232,8 @@ Int64 values.
 
 One scan shares up to four distinct `(column, drop_nulls)` states across the
 ordered outputs. Inputs can have nullable, sliced or chunked native storage.
-Bool values remain bit-packed. Grouping accepts up to four Bool, Int32,
-Int64, UInt8/16/32/64 or Float16/32/64 keys, or one or two dictionary-backed
+Bool values remain bit-packed. Grouping accepts up to four Bool, Int8/16/32/64,
+UInt8/16/32/64 or Float16/32/64 keys, or one or two dictionary-backed
 string keys, with at most 65,536 groups.
 
 FIRST/LAST and ARG_MIN/MAX on native columns with optional DROP_NULLS can

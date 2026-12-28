@@ -1,5 +1,5 @@
 """Inclusive 96-bit integer prefixes with a simultaneous exact valid count."""
-from std.memory import Pointer, unsafe_stack_allocation
+from std.memory import Pointer, unsafe_stack_allocation, bitcast
 from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.sync import barrier
 
@@ -163,3 +163,151 @@ def cumulative_rows(
         total -= prior
         result = State(UInt32(total), UInt32(total >> 32), high, UInt32(1))
     output.unsafe_bitcast[State]()[unsafe_offset=local] = result
+
+
+def rolling_pair_int32(
+    x: Pointer[Int32, UntrackedOrigin[mut=False]],
+    xb: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    y: Pointer[Int32, UntrackedOrigin[mut=False]],
+    yb: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    x_offset: UInt64,
+    x_bit_offset: UInt64,
+    x_nullable: UInt32,
+    y_offset: UInt64,
+    y_bit_offset: UInt64,
+    y_nullable: UInt32,
+    window: UInt32,
+    first: UInt32,
+    length: UInt32,
+    output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var local = global_idx.x
+    if local >= Int(length):
+        return
+    var row = Int(first) + local
+    var lo = max(0, row - Int(window) + 1)
+    var sx = Int64(0)
+    var sy = Int64(0)
+    # A single Int32 product fits Int64. A sum over 1024 pairs can
+    # need 73 magnitude bits. Carry a signed high word for each product sum.
+    var sxx = UInt64(0)
+    var syy = UInt64(0)
+    var sxy = UInt64(0)
+    var hx = UInt32(0)
+    var hy = UInt32(0)
+    var hxy = Int32(0)
+    var count = UInt32(0)
+    var delta = window > 1024
+    var steps = 1 + Int(row >= Int(window)) if delta else row - lo + 1
+    for step in range(steps):
+        var i = row - step * Int(window) if delta else lo + step
+        var xbit = x_bit_offset + UInt64(i)
+        var ybit = y_bit_offset + UInt64(i)
+        var xvalid = x_nullable == 0 or (
+            ((xb[unsafe_offset=Int(xbit >> 3)] >> UInt8(xbit & 7)) & 1) != 0
+        )
+        var yvalid = y_nullable == 0 or (
+            ((yb[unsafe_offset=Int(ybit >> 3)] >> UInt8(ybit & 7)) & 1) != 0
+        )
+        if xvalid and yvalid:
+            var xv = x[unsafe_offset=Int(x_offset) + i].cast[DType.int64]()
+            var yv = y[unsafe_offset=Int(y_offset) + i].cast[DType.int64]()
+            if delta and step == 1:
+                # Product extrema are 2^62 and -2^62 + 2^31, so
+                # even the largest signed difference fits Int64.
+                sx -= xv
+                sy -= yv
+                sxx -= UInt64(xv * xv)
+                syy -= UInt64(yv * yv)
+                sxy -= bitcast[DType.uint64](xv * yv)
+                count -= 1
+                continue
+            sx += xv
+            sy += yv
+            var square_x = UInt64(xv * xv)
+            var square_y = UInt64(yv * yv)
+            var product = xv * yv
+            var bits = bitcast[DType.uint64](product)
+            sxx += square_x
+            syy += square_y
+            sxy += bits
+            hx += UInt32(sxx < square_x)
+            hy += UInt32(syy < square_y)
+            hxy += Int32(sxy < bits) - Int32(product < 0)
+            count += 1
+    var at = local * 14
+    var words = output
+    var bx = bitcast[DType.uint64](sx)
+    var by = bitcast[DType.uint64](sy)
+    var bxx = sxx
+    var byy = syy
+    var bxy = sxy
+    words[unsafe_offset=at] = UInt32(bx)
+    words[unsafe_offset=at + 1] = UInt32(bx >> 32)
+    words[unsafe_offset=at + 2] = UInt32(by)
+    words[unsafe_offset=at + 3] = UInt32(by >> 32)
+    words[unsafe_offset=at + 4] = UInt32(bxx)
+    words[unsafe_offset=at + 5] = UInt32(bxx >> 32)
+    words[unsafe_offset=at + 6] = UInt32(byy)
+    words[unsafe_offset=at + 7] = UInt32(byy >> 32)
+    words[unsafe_offset=at + 8] = UInt32(bxy)
+    words[unsafe_offset=at + 9] = UInt32(bxy >> 32)
+    words[unsafe_offset=at + 10] = count
+    words[unsafe_offset=at + 11] = hx
+    words[unsafe_offset=at + 12] = hy
+    words[unsafe_offset=at + 13] = bitcast[DType.uint32](hxy)
+
+
+# A 128-row window needs at most 70 magnitude bits for Int32 squares.
+# Each row emits a 64-bit sum, a 96-bit square sum and a count.
+def rolling_moments(
+    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+    bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    value_offset: UInt64,
+    bit_offset: UInt64,
+    nullable: UInt32,
+    before: UInt32,
+    after: UInt32,
+    needed: UInt32,
+    ddof: UInt32,
+    start: UInt32,
+    length: UInt32,
+    output: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var local = global_idx.x
+    if local >= Int(length):
+        return
+    var row = Int(start) + local
+    var lo = max(0, row - Int(before))
+    var hi = min(Int(rows), row + Int(after))
+    var count = UInt32(0)
+    var total = Int64(0)
+    var squares_low = UInt64(0)
+    var squares_high = UInt32(0)
+    for i in range(lo, hi):
+        var bit = bit_offset + UInt64(i)
+        var valid = nullable == 0 or (
+            ((bits[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)) & 1) != 0
+        )
+        if valid:
+            var value = values[unsafe_offset=Int(value_offset) + i].cast[
+                DType.int64
+            ]()
+            total += value
+            var square = UInt64(value * value)
+            var before_add = squares_low
+            squares_low += square
+            if squares_low < before_add:
+                squares_high += 1
+            count += 1
+    if count < needed or count <= ddof:
+        count = 0
+    var at = local * 6
+    var total_bits = bitcast[DType.uint64](total)
+    output[unsafe_offset=at] = UInt32(total_bits)
+    output[unsafe_offset=at + 1] = UInt32(total_bits >> 32)
+    output[unsafe_offset=at + 2] = UInt32(squares_low)
+    output[unsafe_offset=at + 3] = UInt32(squares_low >> 32)
+    output[unsafe_offset=at + 4] = squares_high
+    output[unsafe_offset=at + 5] = count

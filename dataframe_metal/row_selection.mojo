@@ -132,6 +132,8 @@ def compact_row_flags[
             counts,
             output,
             UInt32(rows),
+            UInt32(0),
+            UInt32(total),
             grid_dim=blocks,
             block_dim=TICKET_BLOCK,
         )

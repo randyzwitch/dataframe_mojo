@@ -32,7 +32,14 @@ def row_flag_counts[
 
 def scatter_row_flags[
     packed: Bool = False
-](flags: ReadWords, starts: ReadWords, tickets: WriteWords, rows: UInt32):
+](
+    flags: ReadWords,
+    starts: ReadWords,
+    tickets: WriteWords,
+    rows: UInt32,
+    first: UInt32,
+    capacity: UInt32,
+):
     var row = global_idx.x
     var selected = UInt32(0)
     if row < Int(rows):
@@ -44,9 +51,9 @@ def scatter_row_flags[
         selected
     )
     if selected != 0:
-        tickets[
-            unsafe_offset=Int(starts[unsafe_offset=block_idx.x] + index)
-        ] = UInt32(row)
+        var rank = starts[unsafe_offset=block_idx.x] + index
+        if rank >= first and rank - first < capacity:
+            tickets[unsafe_offset=Int(rank - first)] = UInt32(row)
 
 
 def scan_ticket_counts(counts: WriteWords, rows: UInt32):

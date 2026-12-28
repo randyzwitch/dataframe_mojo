@@ -1,6 +1,6 @@
 """Native scalar reductions over batches produced by the CPU schedule."""
 from dataframe.dtype import DataType
-from dataframe.expr import COL, COUNT, MAX, MEAN, MIN, SUM
+from dataframe.expr import COL, COUNT, LEN, NULL_COUNT, MAX, MEAN, MIN, SUM
 from dataframe.planning.context import QueryContext
 from dataframe.planning.model import SCAN_FRAME, SELECT
 from .multi_plan import ReductionOutput
@@ -21,7 +21,9 @@ struct SelectionReduction(Copyable, Movable):
     var outputs: List[ReductionOutput]
 
 
-def plan_selection(region: QueryContext) raises -> Optional[SelectionReduction]:
+def plan_selection(
+    region: QueryContext, *, masked: Bool = False
+) raises -> Optional[SelectionReduction]:
     if (
         len(region._nodes) != 2
         or region._nodes[0].kind != SCAN_FRAME
@@ -46,6 +48,7 @@ def plan_selection(region: QueryContext) raises -> Optional[SelectionReduction]:
             and aggregate.op != MEAN
             and aggregate.op != MIN
             and aggregate.op != MAX
+            and not (masked and aggregate.op in [LEN, NULL_COUNT])
         ):
             return None
         if expression._name in names:

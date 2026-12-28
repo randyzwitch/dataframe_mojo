@@ -1,7 +1,6 @@
 """Select stable logical rows on Metal and gather only the projected payload."""
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext, DeviceBuffer
-from max.gpu.globals import WARP_SIZE
 from .accelerator.gpu.row_selection import TICKET_BLOCK
 from dataframe import DataFrame, LazyFrame, Series
 from dataframe.execution_settings import is_device_memory_budget_error
@@ -15,7 +14,7 @@ from .accelerator.gpu.query_scope import (
 )
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.row_filter import filter_row_flags
-from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.target import METAL_TARGET, METAL_SIMD32
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .row_filter_plan import RowFilterPlan, plan_row_filter
 from .row_selection import compact_row_flags, gather_row_tickets
@@ -57,7 +56,7 @@ struct FilterMask(Movable):
 
     var reservation: _NativeReservation
     var words: List[UInt64]
-    var descriptor: DeviceBuffer[DType.uint64]
+    var descriptor: Optional[DeviceBuffer[DType.uint64]]
     var flags: DeviceBuffer[DType.uint32]
 
 
@@ -70,12 +69,19 @@ def enqueue_filter_mask[
     segments: List[List[NumericView]],
     empty: DeviceBuffer[DType.uint8],
     rows: Int,
+    *,
+    reuse: Optional[DeviceBuffer[DType.uint32]] = None,
 ) raises -> FilterMask:
     var width = 2 + predicate_words(plan.predicate)
     var size = checked_mul(len(segments), width)
     var flag_words = (rows + 31) // 32 if packed else rows
+    if reuse and (len(reuse.value()) != flag_words or len(segments) != 1):
+        raise Error("Invalid resident filter slot")
     var reservation = _NativeReservation(
-        scope, checked_add(checked_mul(8, size), checked_mul(4, flag_words))
+        scope,
+        checked_add(
+            checked_mul(8, size), 0 if reuse else checked_mul(4, flag_words)
+        ),
     )
     var words = List[UInt64](capacity=size)
     var base = 0
@@ -104,7 +110,9 @@ def enqueue_filter_mask[
     if base != rows:
         raise Error("Metal filter input windows do not cover their frame")
     var descriptor = ctx.enqueue_create_buffer[DType.uint64](size)
-    var flags = ctx.enqueue_create_buffer[DType.uint32](flag_words)
+    var flags = reuse.value().copy() if reuse else ctx.enqueue_create_buffer[
+        DType.uint32
+    ](flag_words)
     try:
         ctx.enqueue_copy(descriptor, words.unsafe_ptr())
         scope.record_upload(8 * len(words))
@@ -221,7 +229,7 @@ def _filter_window(
             memory[2] >= 0
             and memory[2] - memory[0] < descriptor + 4 * blocks + 8 * rows
         )
-        if WARP_SIZE == 32 and packed.or_else(tight):
+        if METAL_SIMD32 and packed.or_else(tight):
             tickets = _filter_tickets[True](
                 ctx, scope, plan, segments, empty, rows
             )
@@ -250,7 +258,7 @@ def execute_row_filter(
     comptime if not METAL_TARGET:
         raise Error("Metal row selection requires an Apple compilation target")
     else:
-        var offered = plan_row_filter(region)
+        var offered = plan_row_filter(region, allow_page=True)
         if not offered:
             raise Error(
                 "Metal unsupported [handoff]: row filter was not accepted"
@@ -282,13 +290,24 @@ def execute_row_filter(
         var dummy = _NativeReservation(scope, 1)
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var tickets = List[UInt32]()
-        var base = 0
+        var processed = 0
+        var matched = 0
+        var backward = plan.page and plan.page.value().backward
         var size = frame.height()
+        if plan.page:
+            # Limit temporary flags, tickets and readback for a small preview.
+            # Unbounded filters retain the original one-shot fast path.
+            size = min(size, 65536)
+            if plan.page.value().stop <= 1024:
+                size = min(size, 4096)
         var mapped = zero_copy
         var predicate_frame = plan.predicate_frame(frame)
         timings.upload_ns = Int(perf_counter_ns()) - started
-        while base < frame.height():
-            size = min(size, frame.height() - base)
+        while processed < frame.height():
+            size = min(size, frame.height() - processed)
+            var base = (
+                frame.height() - processed - size if backward else processed
+            )
             # Keep the normal one-shot path, including the packed-mask choice.
             # Retry only a checked budget refusal. Forced mask modes are used
             # to measure a single allocation and must not change shape.
@@ -307,12 +326,28 @@ def execute_row_filter(
                     size = size // 2
                 continue
             var local = attempt.take()
-            if not base:
+            if plan.page:
+                ref page = plan.page.value()
+                for i in range(len(local)):
+                    if matched >= page.stop:
+                        break
+                    if (
+                        matched >= page.skip
+                        and (matched - page.skip) % page.stride == 0
+                    ):
+                        var at = len(local) - 1 - i if backward else i
+                        tickets.append(UInt32(base) + local[at])
+                    matched += 1
+                if matched >= page.stop:
+                    break
+            elif not base:
                 tickets = local^
             else:
                 for ticket in local:
                     tickets.append(UInt32(base) + ticket)
-            base += size
+            processed += size
+        if backward:
+            tickets.reverse()
         _ = (empty^, dummy^)
         started = Int(perf_counter_ns())
         var result = gather_row_tickets(projected, tickets, True)
