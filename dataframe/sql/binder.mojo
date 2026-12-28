@@ -1025,14 +1025,32 @@ struct _Binder(Movable):
         var below = required.copy()
         if table.join == "inner" and table.on >= 0:
             self.split(table.on, "and", below)
-        var left = self.from_tables(table.left, where_, below)
+        # A side the join may fill with nulls must not take WHERE parts:
+        # one moved there removes that side's rows before the join, which
+        # then null-extends the other side's rows they matched, and those
+        # rows no longer meet the part that should have removed them. Each
+        # part still holds for every row that leaves this join, so it goes
+        # down as a required condition, which only lets an outer join below
+        # become inner. That is sound there too: the rows it drops are
+        # untrue of the part, and so is every row made from them, matched
+        # or null-extended, as their columns stay null.
+        var filled = below.copy()
+        for part in where_:
+            filled.append(part)
+        var none = List[Int]()
+        var left: _From
+        if table.join == "right" or table.join == "full":
+            left = self.from_tables(table.left, none, filled)
+        else:
+            left = self.from_tables(table.left, where_, below)
         var right: _From
         if table.join == "semi" or table.join == "anti":
             # These joins show only their left side. A name in WHERE or in
             # an ON above never means a column of the right side, even one
             # spelled the same, so no condition from outside reaches it.
-            var none = List[Int]()
             right = self.from_tables(table.right, none)
+        elif table.join == "left" or table.join == "full":
+            right = self.from_tables(table.right, none, filled)
         else:
             right = self.from_tables(table.right, where_, below)
         for name in right.scope.tables:

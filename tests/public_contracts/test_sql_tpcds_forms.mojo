@@ -233,6 +233,62 @@ def test_an_outer_join_where_may_keep_unmatched_rows_stays_outer() raises:
     _joins(on + "a.j > 0", "left")
 
 
+def test_where_stays_above_the_side_an_outer_join_fills() raises:
+    """A side an outer join may fill with nulls is never filtered by WHERE
+    first, even when that side is a join that keeps its own left rows:
+    `a` 1 matches only `b` 1, which WHERE drops, so `a` 1 is gone rather
+    than null-extended (#2365)."""
+    var nest = "(t b LEFT JOIN u c ON b.i = c.k)"
+    var shown = "SELECT a.i, b.j, c.name FROM "
+    var order = " ORDER BY 1, 2, 3"
+    var kept = (
+        "i,j,name / 2,-20,two / 2,5,seven / 2,5,two / 4,, / 7,5,seven"
+        " / 7,5,two / ,30,"
+    )
+    var left = shown + "t a LEFT JOIN " + nest + " ON a.j = b.j WHERE "
+    _gives(
+        left + "b.i > 1" + order,
+        "i,j,name / 2,-20,two / 2,5,seven / 2,5,two / 7,5,seven / 7,5,two",
+    )
+    # `b.i > 1` is untrue of the rows the outer join adds, so that join is
+    # inner; the nested one stays a LEFT join, as `c` may be missing.
+    var plan = sql(left + "b.i > 1", _frames()).explain()
+    assert_true(Bool(plan.find("JOIN inner")), plan)
+    _gives(left + "b.i > 1 OR b.i IS NULL" + order, kept)
+    _gives(left + "coalesce(b.i, 2) > 1" + order, kept)
+    _gives(
+        shown
+        + nest
+        + " RIGHT JOIN t a ON a.j = b.j WHERE b.i > 1 OR b.i IS NULL"
+        + order,
+        kept,
+    )
+    _gives(
+        shown
+        + "t a FULL JOIN "
+        + nest
+        + " ON a.j = b.j WHERE b.i > 1 OR b.i IS NULL"
+        + order,
+        kept + " / ,,",
+    )
+    _gives(
+        shown
+        + nest
+        + " FULL JOIN t a ON a.j = b.j WHERE b.i > 1 OR b.i IS NULL"
+        + order,
+        kept + " / ,,",
+    )
+    # Two levels down: `c` is filled by the joins on both sides of it.
+    _gives(
+        "SELECT a.i, b.j, c.j cj, d.name FROM t a LEFT JOIN (t b LEFT JOIN"
+        " (t c LEFT JOIN u d ON c.i = d.k) ON b.i = c.i) ON a.j = b.j"
+        " WHERE c.i > 1 OR c.i IS NULL ORDER BY 1, 2, 3, 4",
+        "i,j,cj,name / 2,-20,-20,two / 2,-20,5,two / 2,5,-20,two"
+        " / 2,5,5,seven / 2,5,5,two / 4,,, / 7,5,-20,two / 7,5,5,seven"
+        " / 7,5,5,two / ,30,,",
+    )
+
+
 def test_where_does_not_reach_the_hidden_side_of_a_semi_join() raises:
     """A SEMI or ANTI join shows its left side only, so `j` in WHERE is the
     left table's `j` even when a table on the right has a `j` too."""

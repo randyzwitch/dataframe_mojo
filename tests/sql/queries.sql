@@ -228,6 +228,10 @@ select a.i, b.j, c.g from t a join t b on a.i = b.i left join t c on c.j = a.j a
 select i from t semi join t b on t.i = b.i - 1 where t.j > 0 order by i;
 select a.i, b.j, c.j cj from t a left join t b on a.i = b.j left join t c on a.j = c.j + 5 where a.i < 7 order by 1, 2, 3;
 select a.i, w.name, u.g from t a left join w on a.i = w.k left join u on u.i = a.i where a.j + a.i > 0 and (w.name is null or u.g = 'x') order by 1, 2, 3;
+select a.i, a.j, b.j, u.k from t a left join (t b left join u on b.i = u.i) on a.i = b.i where b.j > 0 order by 1, 2, 3, 4;
+select a.i, a.j, b.j, u.k from t a left join (t b left join u on b.i = u.i) on a.i = b.i where b.j > 0 or b.j is null order by 1, 2, 3, 4;
+select a.i, a.j, b.j, u.k from (t b left join u on b.i = u.i) right join t a on a.i = b.i where coalesce(b.j, 1) > 0 order by 1, 2, 3, 4;
+select a.i, a.j, b.j, u.k from t a full join (t b left join u on b.i = u.i) on a.i = b.i where b.j > 0 or b.j is null order by 1, 2, 3, 4;
 select i, k from t right join (select k as i, k, name from w) w using (i) where name <> 'two' and k + 0 > 0 order by k;
 -- grouping: ROLLUP, CUBE, GROUPING SETS and GROUPING
 select g, sum(j) from t group by rollup(g);
