@@ -489,6 +489,31 @@ def test_least_and_greatest_with_nan() raises:
     )
 
 
+def test_aggregate_greatest_with_nan() raises:
+    """The greatest value is NaN wherever a NaN is among the values: in a
+    whole table, a group, a whole partition and a frame of peers."""
+    _nan_gives(
+        "SELECT g, max(x) a, min(x) b, max(CAST(x AS FLOAT)) c,"
+        " max(DISTINCT x) d FROM n GROUP BY g ORDER BY g",
+        "g,a,b,c,d / a,NaN,1.0,NaN,NaN / b,NaN,1.0,NaN,NaN"
+        " / c,NaN,NaN,NaN,NaN / d,NaN,1.0,NaN,NaN / f,NaN,-inf,NaN,NaN",
+    )
+    _nan_gives(
+        "SELECT max(x) a, max(x) FILTER (WHERE g = 'f' AND i <> 1) b FROM n",
+        "a,b / NaN,inf",
+    )
+    _nan_gives(
+        "SELECT g, i, max(x) OVER (PARTITION BY g) a, max(x) OVER (PARTITION"
+        " BY g ORDER BY i % 2 RANGE BETWEEN CURRENT ROW AND CURRENT ROW) b"
+        " FROM n ORDER BY g, i",
+        "g,i,a,b / a,0,NaN,2.0 / a,1,NaN,NaN / a,2,NaN,2.0 / a,3,NaN,NaN"
+        " / b,0,NaN,NaN / b,1,NaN,2.0 / b,2,NaN,NaN / c,0,NaN,NaN"
+        " / c,1,NaN,NaN / c,2,NaN,NaN / d,0,NaN,NaN / d,1,NaN,NaN"
+        " / d,2,NaN,NaN / d,3,NaN,NaN / d,4,NaN,NaN / f,0,NaN,inf"
+        " / f,1,NaN,NaN / f,2,NaN,inf / f,3,NaN,NaN",
+    )
+
+
 def test_frames_without_rows() raises:
     """Offsets that leave nothing between them give every row an empty
     frame: its count is zero and everything else is null."""

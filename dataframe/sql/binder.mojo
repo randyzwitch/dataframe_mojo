@@ -4778,6 +4778,11 @@ struct _Binder(Movable):
         if name == "min":
             return value.min()
         if name == "max":
+            # NaN orders above every number, so it is the greatest value
+            # whenever one is present (and the least only when nothing else
+            # is, which is what `min` gives).
+            if self.dtype(bound, rows).is_float():
+                return value.nan_max()
             return value.max()
         if name == "median":
             return value.median()

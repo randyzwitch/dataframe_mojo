@@ -191,6 +191,7 @@ Python or Polars. The methods do not change.
 | `-7 // 2` | -3 (rounds toward zero) | -4 (rounds down) |
 | `1 // 0`, `1 % 0` on integers and decimals | error | null |
 | `ORDER BY x`, `ORDER BY x DESC` | nulls last, unless `NULLS FIRST` | nulls first, unless `nulls_last=True` |
+| `max(x)` of floats with a NaN | NaN | the largest number, unless `nan_max` |
 | `x IN (1, NULL)` when `x` is 2 | null | false |
 | `x NOT IN (subquery)` | null if nothing matches and the subquery returns a null | no equivalent |
 | `sum(x)` over no rows, or only nulls | null | 0, unless `min_count=1` |
