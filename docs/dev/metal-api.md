@@ -2,7 +2,7 @@
 
 Start with the inventory of public names, which
 `python3 scripts/metal_api.py build/api.json` writes to
-`build/metal-api-inventory.md` after `pixi run docs`. Locate a call there,
+`build/metal-api-inventory.md` after `pixi run docs-check`. Locate a call there,
 then check the whole query against the table below. For example,
 `Series.sum()` is eager, `col("price").sum()` builds an expression, and
 `frame.lazy().select(col("price").sum()).profile(accelerator=MetalRuntime())`
@@ -11,9 +11,9 @@ does not imply a supported projection, dtype, grouping key or input layout.
 
 ## How the inventory was built
 
-The original baseline was `c4a16fc` on Apple M1 with Mojo 1.3.0. This
-revision includes candidate routes from the companion pull requests linked
-below. Check their merge status before relying on them in an installed tag.
+The original baseline was `c4a16fc` on Apple M1 with Mojo 1.3.0.
+[#2373](https://github.com/randyzwitch/dataframe_mojo/pull/2373) brought
+the initial audit and the associated provider changes into `main`.
 The generator uses the [API reference](../../scripts/api_docs.py) export
 rules, including operators, constructors, overloads, selectors and dtype
 aliases. Provider-only methods appear in this guide separately. The generator
@@ -26,19 +26,28 @@ or default now requires review even when all counts stay the same.
 A new operation on an existing lazy namespace starts as **Unmatched**
 until its route is reviewed. An unknown owner or stale rule fails generation.
 The inventory is a source audit. It cannot substitute for execution tests.
-Entries in the additional-shapes section describe direct executors in the
-stacked source worktree. Public optimizer and handoff checks run separately.
+Public optimizer and handoff checks run separately.
+
+On a fresh checkout, `--check` compares the exported signatures, route
+assignments and category counts with the review recorded below. It also
+checks the full local inventory if one exists. Generate it first to browse
+the routes and export a CSV of individual signatures.
 
 ```sh
 pixi run --locked docs-check
-pixi run --locked python scripts/metal_api.py build/api.json --check --csv build/metal-api.csv
-# After reviewing a change to the public API or provider, update the rules and regenerate.
-pixi run --locked python scripts/metal_api.py build/api.json
+pixi run --locked python scripts/metal_api.py build/api.json --csv build/metal-api.csv
+pixi run --locked python scripts/metal_api.py build/api.json --check
 ```
+
+When a signature or route changes, review the CSV and the provider gates,
+then update the counts and copy the SHA-256 comment from the generated
+inventory into this guide. Keep the full generated files under `build/`.
 
 ## Reading the results
 
-The reviewed branches classify 1,952 signatures and aliases across 1,459
+<!-- Ordered signature and route inventory SHA-256 57f02c27ccf800e2fa7839307ce6a216c930ea25adf6869709c2149ab03bbea9 -->
+
+The reviewed API includes 1,952 signatures and aliases across 1,459
 qualified names. The classification is per signature. A single supported
 argument combination qualifies a signature for a conditional route.
 
