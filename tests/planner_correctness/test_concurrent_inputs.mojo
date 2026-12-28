@@ -1469,3 +1469,172 @@ def test_top_rows_filter_keeps_input_order_across_chunks() raises:
         var many = col("v").rank("ordinal").over("row") <= lit(Int64(k))
         assert_frame(cut.filter(many), cut._filter(many))
     _ = threads^
+
+
+def _jobs_in_task(paths: String, sink: String, what: String) raises:
+    """`sink`'s path was taken and no task started parallel work."""
+    assert_true(sink in paths, what + " did not take " + sink)
+    assert_true(
+        "parallel.jobs_in_task" not in paths,
+        what + ": a task started parallel work of its own",
+    )
+
+
+def test_sinks_over_chunked_inputs_start_no_work_of_their_own() raises:
+    """Sinks whose inputs arrive in chunks make the columns they read one
+    chunk as a round of tasks of the query's schedule (or read the chunks
+    where they are): no task starts parallel work that no schedule sees.
+    Every result equals the same operation over the unchunked input."""
+    var frame = source().head(ROWS // 10).with_row_index("row")
+    var columns = List[Series]()
+    for c in range(frame.width()):
+        columns.append(_cut(frame._columns[c], 5_000))
+    var pieces = DataFrame(columns^)
+    assert_true(pieces.column("v").is_chunked())
+    var keep = col("row") >= lit(Int64(0))
+    var times = List[Int64]()
+    var groups = List[Int64]()
+    for row in range(frame.height()):
+        times.append(Int64(row // 3) * 1_000_000)
+        groups.append(Int64(row % 3))
+    var events = DataFrame(
+        [
+            Series("t", Column[Int64](times^)).with_dtype(
+                DataType.datetime("us")
+            ),
+            Series("g", Column[Int64](groups^)),
+            frame.column("v"),
+        ]
+    )
+    var event_columns = List[Series]()
+    for c in range(events.width()):
+        event_columns.append(_cut(events._columns[c], 5_000))
+    var chunked_events = DataFrame(event_columns^)
+    var right_keys = List[Int64]()
+    var payload = List[Int64]()
+    var lows = List[Int64]()
+    var highs = List[Int64]()
+    for row in range(500):
+        right_keys.append(Int64(row * 2 - 500))
+        payload.append(Int64(row))
+    # Enough intervals that sorting beats comparing every pair.
+    for row in range(100):
+        lows.append(Int64(row * 10 - 500))
+        highs.append(Int64(row * 10 - 495))
+    var right = DataFrame(
+        [
+            Series("v", Column[Int64](right_keys^)),
+            Series("p", Column[Int64](payload^)),
+        ]
+    )
+    var bounds = DataFrame(
+        [
+            Series("lo", Column[Int64](lows^)),
+            Series("hi", Column[Int64](highs^)),
+        ]
+    )
+    var windows: List[Expr] = [
+        col("row"),
+        col("v").sum().over("k").alias("total"),
+        col("v").cum_sum().over("k").alias("running"),
+    ]
+    var ranks: List[Expr] = [
+        col("row"),
+        col("v").rank("dense").alias("dense"),
+        as_struct([col("k"), col("v")]).rank("min").alias("pair"),
+    ]
+    var ordered: List[Expr] = [
+        col("row"),
+        col("v").cum_sum().over(order_by=["k"]).alias("running"),
+    ]
+    var top = col("v").rank("ordinal").over("k") <= lit(Int64(3))
+    var sorted_left = pieces.sort("v").drop_nulls(["v"])
+    var sorted_contiguous = frame.sort("v").drop_nulls(["v"])
+    var threads = ScopedEnvironment("DATAFRAME_THREADS", "4")
+    for q in range(8):
+        var setting = ScopedEnvironment("DATAFRAME_TRACE_PATHS", "1")
+        var trace = StrategyTrace()
+        var actual: DataFrame
+        var expected: DataFrame
+        var sink: String
+        if q == 0:
+            sink = "window.partitioned_sink"
+            actual = (
+                pieces.lazy()
+                .select_exprs(windows)
+                .filter(keep)
+                .collect(optimize=False)
+                .sort("row")
+            )
+            expected = frame.select_exprs(windows)
+        elif q == 1:
+            sink = "window.rank_rounds"
+            actual = (
+                pieces.lazy()
+                .select_exprs(ranks)
+                .filter(keep)
+                .collect(optimize=False)
+                .sort("row")
+            )
+            expected = frame.select_exprs(ranks)
+        elif q == 2:
+            sink = "window.ordered_rounds"
+            actual = (
+                pieces.lazy()
+                .select_exprs(ordered)
+                .filter(keep)
+                .collect(optimize=False)
+                .sort("row")
+            )
+            expected = frame.select_exprs(ordered)
+        elif q == 3:
+            sink = "filter.top_rows_rounds"
+            actual = pieces.lazy().filter(top).collect().sort("row")
+            expected = frame._filter(top)
+        elif q == 4:
+            sink = "asof.rounds"
+            actual = sorted_left.join_asof(right, on="v").sort("row")
+            expected = sorted_contiguous.join_asof(right, on="v").sort("row")
+        elif q == 5:
+            sink = "range_join.rounds"
+            var within: List[Expr] = [
+                col("v") >= col("lo"),
+                col("v") < col("hi"),
+            ]
+            actual = (
+                pieces.lazy()
+                .join_where(bounds.lazy(), within)
+                .collect()
+                .sort("row")
+            )
+            expected = (
+                frame.lazy()
+                .join_where(bounds.lazy(), within)
+                .collect()
+                .sort("row")
+            )
+        elif q == 6:
+            sink = "unpivot.rounds"
+            actual = (
+                pieces.lazy()
+                .unpivot(["k", "v"], ["row"])
+                .collect()
+                .sort(["variable", "row"])
+            )
+            expected = frame.unpivot(["k", "v"], ["row"]).sort(
+                ["variable", "row"]
+            )
+        else:
+            sink = "time_window.rounds"
+            actual = chunked_events.rolling("t", "20s", group_by=["g"]).agg(
+                [col("v").sum().alias("s")]
+            )
+            expected = events.rolling("t", "20s", group_by=["g"]).agg(
+                [col("v").sum().alias("s")]
+            )
+        var paths = trace.text()
+        _ = trace^
+        _ = setting^
+        _jobs_in_task(paths, sink, "query " + String(q))
+        assert_frame(actual, expected)
+    _ = threads^
