@@ -3,12 +3,16 @@
 from dataframe.kernels.tdigest import TDigest, _BUFFER
 from .accelerator.gpu.digest import sort_digest_buffers
 from .accelerator.gpu.typed_storage import _NativeReservation
-from std.math import floor, ceil, fma, isfinite
+from std.math import floor, isfinite
 from std.time import perf_counter_ns
 from dataframe import DataFrame, DataType, Column, Series, LazyFrame, Expr
 from dataframe.expr import COL, MEDIAN, QUANTILE, APPROX_QUANTILE, CAST
 from dataframe.lazy import SCAN_FRAME, SELECT
-from dataframe.aggregation.reducer import quantile_of, quantile_output
+from dataframe.aggregation.reducer import (
+    quantile_of,
+    quantile_output,
+    quantile_position,
+)
 from .general_sort_plan import (
     GeneralSort,
     SortField,
@@ -178,15 +182,14 @@ def execute_quantile(
 
 
 def _ranks(plan: QuantilePlan, n: Int) -> Tuple[Int, Int, Float64]:
-    var position = plan.q * Float64(n - 1)
-    var lo = Int(floor(position))
-    var hi = min(Int(ceil(position)), n - 1)
-    # The Apple CPU reducer contracts q * (n - 1) - lower. Splitting
-    # selection from interpolation otherwise rounds the product first.
-    # If the rounded position is integral, only that one rank is read.
-    var fraction = fma(
-        plan.q, Float64(n - 1), -Float64(lo)
-    ) if lo != hi else Float64(0)
+    # The CPU reducer's own ranks and fraction, so interpolating between
+    # the one or two values read back rounds exactly as it does. If the
+    # position is integral, only that one rank is read.
+    var ranks = quantile_position(plan.q, n)
+    var position = ranks[0]
+    var lo = ranks[1]
+    var hi = ranks[2]
+    var fraction = ranks[3] if lo != hi else Float64(0)
     if plan.method == "nearest":
         lo = min(Int(floor(position + 0.5)), n - 1)
         hi = lo

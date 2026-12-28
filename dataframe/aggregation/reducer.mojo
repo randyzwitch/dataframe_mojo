@@ -1010,6 +1010,25 @@ def quantile_output(var result: Series, input: DataType) raises -> Series:
     return result^
 
 
+@no_inline
+def quantile_position(q: Float64, n: Int) -> Tuple[Float64, Int, Int, Float64]:
+    """Where quantile `q` falls among `n` ordered values: the position
+    `q * (n - 1)`, the whole ranks just below and above it, and the
+    fraction of the way from the lower rank to the upper one.
+
+    Every exact quantile takes its ranks from here, so an answer computed
+    in two parts (ranks first, then interpolation between the two values
+    found) rounds exactly as one computed in one pass. The function stays
+    out of line because the multiply and subtract may be fused into one
+    rounding in one compiled copy and not in another, which moves the
+    last bit of an interpolated result.
+    """
+    var position = q * Float64(n - 1)
+    var lower = Int(floor(position))
+    var upper = min(Int(ceil(position)), n - 1)
+    return (position, lower, upper, position - Float64(lower))
+
+
 def quantile_of(
     var values: List[Float64], q: Float64, method: String
 ) -> Optional[Float64]:
@@ -1035,10 +1054,11 @@ def quantile_in(
         if not isnan(value):
             ordered.append(value)
     var numbers = len(ordered)
-    var position = q * Float64(n - 1)
-    var lower = Int(floor(position))
-    var upper = min(Int(ceil(position)), n - 1)
-    var fraction = position - Float64(lower)
+    var ranks = quantile_position(q, n)
+    var position = ranks[0]
+    var lower = ranks[1]
+    var upper = ranks[2]
+    var fraction = ranks[3]
     var wanted = lower
     if method == "higher":
         wanted = upper

@@ -1025,14 +1025,32 @@ struct _Binder(Movable):
         var below = required.copy()
         if table.join == "inner" and table.on >= 0:
             self.split(table.on, "and", below)
-        var left = self.from_tables(table.left, where_, below)
+        # A side the join may fill with nulls must not take WHERE parts:
+        # one moved there removes that side's rows before the join, which
+        # then null-extends the other side's rows they matched, and those
+        # rows no longer meet the part that should have removed them. Each
+        # part still holds for every row that leaves this join, so it goes
+        # down as a required condition, which only lets an outer join below
+        # become inner. That is sound there too: the rows it drops are
+        # untrue of the part, and so is every row made from them, matched
+        # or null-extended, as their columns stay null.
+        var filled = below.copy()
+        for part in where_:
+            filled.append(part)
+        var none = List[Int]()
+        var left: _From
+        if table.join == "right" or table.join == "full":
+            left = self.from_tables(table.left, none, filled)
+        else:
+            left = self.from_tables(table.left, where_, below)
         var right: _From
         if table.join == "semi" or table.join == "anti":
             # These joins show only their left side. A name in WHERE or in
             # an ON above never means a column of the right side, even one
             # spelled the same, so no condition from outside reaches it.
-            var none = List[Int]()
             right = self.from_tables(table.right, none)
+        elif table.join == "left" or table.join == "full":
+            right = self.from_tables(table.right, none, filled)
         else:
             right = self.from_tables(table.right, where_, below)
         for name in right.scope.tables:
@@ -4449,6 +4467,16 @@ struct _Binder(Movable):
         self.check(bound.expr, node.args[0], scope)
         var dtype = self.dtype(bound, scope)
         var value = bound.expr.copy()
+        if reads_no_rows(value)[len(value._nodes) - 1]:
+            # A constant has a value at every row of the frame, so SUM(1)
+            # counts the frame's rows. The running steps read a value per
+            # row, so the constant is given one at each row.
+            if dtype == DataType.NULL:
+                # A bare NULL is taken as an integer, the type a bare whole
+                # number has; any type of null gives the same answer.
+                value = value.cast(DataType.INT32)
+                dtype = DataType.INT32
+            value = self.at_every_row(value, node, scope)
         if keep:
             value = when(keep.value()).then(value).end()
         if name == "first":
@@ -4778,6 +4806,11 @@ struct _Binder(Movable):
         if name == "min":
             return value.min()
         if name == "max":
+            # NaN orders above every number, so it is the greatest value
+            # whenever one is present (and the least only when nothing else
+            # is, which is what `min` gives).
+            if self.dtype(bound, rows).is_float():
+                return value.nan_max()
             return value.max()
         if name == "median":
             return value.median()
@@ -4812,7 +4845,9 @@ struct _Binder(Movable):
         if name == "var_pop":
             return value.var(0)
         if name == "product":
-            return value.product()
+            # A product of no values is 1, the number that leaves a product
+            # unchanged; an aggregate of no values is null.
+            return when(value.count() > 0).then(value.product()).end()
         if name == "first":
             return value.first()
         if name == "last":

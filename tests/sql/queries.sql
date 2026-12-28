@@ -228,6 +228,10 @@ select a.i, b.j, c.g from t a join t b on a.i = b.i left join t c on c.j = a.j a
 select i from t semi join t b on t.i = b.i - 1 where t.j > 0 order by i;
 select a.i, b.j, c.j cj from t a left join t b on a.i = b.j left join t c on a.j = c.j + 5 where a.i < 7 order by 1, 2, 3;
 select a.i, w.name, u.g from t a left join w on a.i = w.k left join u on u.i = a.i where a.j + a.i > 0 and (w.name is null or u.g = 'x') order by 1, 2, 3;
+select a.i, a.j, b.j, u.k from t a left join (t b left join u on b.i = u.i) on a.i = b.i where b.j > 0 order by 1, 2, 3, 4;
+select a.i, a.j, b.j, u.k from t a left join (t b left join u on b.i = u.i) on a.i = b.i where b.j > 0 or b.j is null order by 1, 2, 3, 4;
+select a.i, a.j, b.j, u.k from (t b left join u on b.i = u.i) right join t a on a.i = b.i where coalesce(b.j, 1) > 0 order by 1, 2, 3, 4;
+select a.i, a.j, b.j, u.k from t a full join (t b left join u on b.i = u.i) on a.i = b.i where b.j > 0 or b.j is null order by 1, 2, 3, 4;
 select i, k from t right join (select k as i, k, name from w) w using (i) where name <> 'two' and k + 0 > 0 order by k;
 -- grouping: ROLLUP, CUBE, GROUPING SETS and GROUPING
 select g, sum(j) from t group by rollup(g);
@@ -414,6 +418,10 @@ select arg_max(1, i), max_by(7, 2), arg_min(7, 1), arg_max(j, 1) is not null fro
 select sum(1) + max(i), sum(i) + sum(1), sum(-1), sum(0), avg(-2), min(1 - 3), sum(2 * 3), sum(2147483647) from t;
 select max(date '2024-01-02'), min(timestamp '2024-01-02 03:04:05'), count(date '2024-01-02') from t;
 select g, i, sum(1) over (partition by g) w, count(1 + 1) over () c, max(3) over (partition by g) p, avg(2) over (partition by g, i) a from t order by g, i;
+select i, sum(1) over (order by f rows between 1 preceding and current row) r, count(1 + 1) over (order by f rows between 1 preceding and 1 following) c, avg(2) over (order by f rows between 2 preceding and 1 preceding) a from t order by f;
+select g, i, max(3) over (partition by g order by i, j) p, min(1 + 1) over (partition by g order by i, j rows between 1 following and unbounded following) n, sum(1) over (partition by g order by i, j) s from t order by g, i, j;
+select i, sum(1) over (order by j range between current row and unbounded following) s, max(2) over (order by j range between current row and unbounded following) m from t order by i, j;
+select i, sum(1) filter (where j > 5) over (order by i, j) s, sum(null) over (order by i, j rows 1 preceding) n, first(7) over (order by i, j rows 1 preceding) fi, bool_or(true) over (order by i, j rows 1 preceding) b from t order by i, j;
 select sum(1), max(2 + 3), count(1 + 1), avg(4);
 select g from t group by g having sum(1) > 1 order by g;
 select i, (select sum(1) from u where u.g = t.g) c from t order by i, j;

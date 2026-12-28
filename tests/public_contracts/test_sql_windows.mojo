@@ -10,6 +10,7 @@ from std.testing import assert_equal, assert_true
 from dataframe import (
     Column,
     DataFrame,
+    DataType,
     LazyFrame,
     Series,
     col,
@@ -194,6 +195,46 @@ def test_frames() raises:
         " CURRENT ROW AND CURRENT ROW) AS n FROM t ORDER BY id",
         "id,s,n / 1,50,1 / 2,40,2 / 3,40,2 / 4,,1 / 5,62,1 / 6,57,1",
     )
+
+
+def test_aggregates_of_constants_over_frames() raises:
+    """A constant has a value at every row of the frame (#2274)."""
+    _gives(
+        "SELECT id, sum(1) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW) AS s, count(1 + 1) OVER (ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND 1 FOLLOWING) AS c, avg(2) OVER (ORDER BY id ROWS"
+        " BETWEEN 2 PRECEDING AND 1 PRECEDING) AS a FROM t ORDER BY id",
+        "id,s,c,a / 1,1,2, / 2,2,3,2.0 / 3,2,3,2.0 / 4,2,3,2.0 / 5,2,3,2.0"
+        " / 6,2,2,2.0",
+    )
+    _gives(
+        "SELECT id, max(3) OVER (PARTITION BY g ORDER BY id) AS m, min(1 + 1)"
+        " OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 1 FOLLOWING AND"
+        " UNBOUNDED FOLLOWING) AS n, sum(1) OVER (PARTITION BY g ORDER BY id)"
+        " AS s FROM t ORDER BY id",
+        "id,m,n,s / 1,3,2,1 / 2,3,2,2 / 3,3,,3 / 4,3,2,1 / 5,3,,2 / 6,3,,1",
+    )
+    _gives(
+        "SELECT id, sum(1) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW AND"
+        " UNBOUNDED FOLLOWING) AS s, max(2) OVER (ORDER BY v RANGE BETWEEN"
+        " CURRENT ROW AND UNBOUNDED FOLLOWING) AS m FROM t ORDER BY id",
+        "id,s,m / 1,4,2 / 2,3,2 / 3,3,2 / 4,1,2 / 5,6,2 / 6,5,2",
+    )
+    # A FILTER keeps some rows; a null constant is null at every row.
+    _gives(
+        "SELECT id, sum(1) FILTER (WHERE v > 5) OVER (ORDER BY id) AS s,"
+        " sum(CAST(NULL AS INTEGER)) OVER (ORDER BY id ROWS 1 PRECEDING) AS"
+        " n, count(NULL) OVER (ORDER BY id ROWS 1 PRECEDING) AS k, first(7)"
+        " OVER (ORDER BY id ROWS 1 PRECEDING) AS fi, bool_or(true) OVER"
+        " (ORDER BY id ROWS 1 PRECEDING) AS b FROM t ORDER BY id",
+        "id,s,n,k,fi,b / 1,1,,0,7,true / 2,2,,0,7,true / 3,3,,0,7,true"
+        " / 4,3,,0,7,true / 5,3,,0,7,true / 6,4,,0,7,true",
+    )
+    var schema = sql(
+        "SELECT sum(1) OVER (ORDER BY id ROWS 1 PRECEDING) AS s FROM t",
+        _frames(),
+    ).schema()
+    assert_true(schema["s"] == DataType.INT64)
 
 
 def test_named_windows() raises:
@@ -486,6 +527,31 @@ def test_least_and_greatest_with_nan() raises:
         " / d,1,NaN,1.0,,1.0 / d,2,NaN,1.0,NaN,1.0 / d,3,NaN,NaN,NaN,1.0"
         " / d,4,NaN,,1.0,NaN / f,0,inf,-inf,,-inf / f,1,NaN,-inf,inf,-inf"
         " / f,2,NaN,1.0,NaN,-inf / f,3,NaN,,NaN,1.0",
+    )
+
+
+def test_aggregate_greatest_with_nan() raises:
+    """The greatest value is NaN wherever a NaN is among the values: in a
+    whole table, a group, a whole partition and a frame of peers."""
+    _nan_gives(
+        "SELECT g, max(x) a, min(x) b, max(CAST(x AS FLOAT)) c,"
+        " max(DISTINCT x) d FROM n GROUP BY g ORDER BY g",
+        "g,a,b,c,d / a,NaN,1.0,NaN,NaN / b,NaN,1.0,NaN,NaN"
+        " / c,NaN,NaN,NaN,NaN / d,NaN,1.0,NaN,NaN / f,NaN,-inf,NaN,NaN",
+    )
+    _nan_gives(
+        "SELECT max(x) a, max(x) FILTER (WHERE g = 'f' AND i <> 1) b FROM n",
+        "a,b / NaN,inf",
+    )
+    _nan_gives(
+        "SELECT g, i, max(x) OVER (PARTITION BY g) a, max(x) OVER (PARTITION"
+        " BY g ORDER BY i % 2 RANGE BETWEEN CURRENT ROW AND CURRENT ROW) b"
+        " FROM n ORDER BY g, i",
+        "g,i,a,b / a,0,NaN,2.0 / a,1,NaN,NaN / a,2,NaN,2.0 / a,3,NaN,NaN"
+        " / b,0,NaN,NaN / b,1,NaN,2.0 / b,2,NaN,NaN / c,0,NaN,NaN"
+        " / c,1,NaN,NaN / c,2,NaN,NaN / d,0,NaN,NaN / d,1,NaN,NaN"
+        " / d,2,NaN,NaN / d,3,NaN,NaN / d,4,NaN,NaN / f,0,NaN,inf"
+        " / f,1,NaN,NaN / f,2,NaN,inf / f,3,NaN,NaN",
     )
 
 
