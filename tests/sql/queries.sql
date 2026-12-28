@@ -414,6 +414,10 @@ select arg_max(1, i), max_by(7, 2), arg_min(7, 1), arg_max(j, 1) is not null fro
 select sum(1) + max(i), sum(i) + sum(1), sum(-1), sum(0), avg(-2), min(1 - 3), sum(2 * 3), sum(2147483647) from t;
 select max(date '2024-01-02'), min(timestamp '2024-01-02 03:04:05'), count(date '2024-01-02') from t;
 select g, i, sum(1) over (partition by g) w, count(1 + 1) over () c, max(3) over (partition by g) p, avg(2) over (partition by g, i) a from t order by g, i;
+select i, sum(1) over (order by f rows between 1 preceding and current row) r, count(1 + 1) over (order by f rows between 1 preceding and 1 following) c, avg(2) over (order by f rows between 2 preceding and 1 preceding) a from t order by f;
+select g, i, max(3) over (partition by g order by i, j) p, min(1 + 1) over (partition by g order by i, j rows between 1 following and unbounded following) n, sum(1) over (partition by g order by i, j) s from t order by g, i, j;
+select i, sum(1) over (order by j range between current row and unbounded following) s, max(2) over (order by j range between 5 preceding and current row) m from t order by i, j;
+select i, sum(1) filter (where j > 5) over (order by i, j) s, sum(null) over (order by i, j rows 1 preceding) n, first(7) over (order by i, j rows 1 preceding) fi, bool_or(true) over (order by i, j rows 1 preceding) b from t order by i, j;
 select sum(1), max(2 + 3), count(1 + 1), avg(4);
 select g from t group by g having sum(1) > 1 order by g;
 select i, (select sum(1) from u where u.g = t.g) c from t order by i, j;
