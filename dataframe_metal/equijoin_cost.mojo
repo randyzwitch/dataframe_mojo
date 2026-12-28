@@ -169,10 +169,6 @@ def _dense_left_work(build: Series, probe: Series) raises -> String:
 def equijoin_layout_keys(
     region: LazyFrame, plan: EquiJoinPlan, *, require_calibration: Bool = False
 ) raises -> Tuple[String, String]:
-    # The current fanout model samples only probes. It cannot bound the
-    # unmatched build population or price the additional host pass.
-    if plan.how == JOIN_FULL:
-        return (String(), String())
     var left = row_scan_frame(region, plan.left_scan)
     var right = row_scan_frame(region, plan.right_scan)
     var full = plan.how == JOIN_FULL
