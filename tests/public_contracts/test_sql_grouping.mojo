@@ -405,6 +405,24 @@ def test_aggregates_of_constants() raises:
     assert_true("overflow" in found, found)
 
 
+def test_product_of_no_values_is_null() raises:
+    """PRODUCT over no rows, or over only nulls, is null like the other
+    aggregates, in a whole table, a group and a partition."""
+    _gives("SELECT product(i) p FROM t WHERE i > 100", "p / ")
+    _gives(
+        "SELECT g, product(k) p FROM u GROUP BY g ORDER BY g",
+        "g,p / x,20000 / y, / z,5 / ,400",
+    )
+    _gives(
+        "SELECT g, product(k) OVER (PARTITION BY g) p FROM u ORDER BY g, p",
+        "g,p / x,20000 / x,20000 / y, / z,5 / ,400",
+    )
+    _gives(
+        "SELECT product(k) FILTER (WHERE k > 1000) p, product(i) q FROM u",
+        "p,q / ,36",
+    )
+
+
 def test_errors_name_the_form() raises:
     _fails("SELECT grouping(g) FROM t", 8, "GROUPING needs a GROUP BY")
     _fails(

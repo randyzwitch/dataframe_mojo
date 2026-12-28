@@ -194,6 +194,7 @@ Python or Polars. The methods do not change.
 | `x IN (1, NULL)` when `x` is 2 | null | false |
 | `x NOT IN (subquery)` | null if nothing matches and the subquery returns a null | no equivalent |
 | `sum(x)` over no rows, or only nulls | null | 0, unless `min_count=1` |
+| `product(x)` over no rows, or only nulls | null | 1 |
 | Names | match without regard to case | match exactly |
 
 `//` takes integers only; for floats and decimals use `/` or cast first.

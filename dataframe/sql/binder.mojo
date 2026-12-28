@@ -4812,7 +4812,9 @@ struct _Binder(Movable):
         if name == "var_pop":
             return value.var(0)
         if name == "product":
-            return value.product()
+            # A product of no values is 1, the number that leaves a product
+            # unchanged; an aggregate of no values is null.
+            return when(value.count() > 0).then(value.product()).end()
         if name == "first":
             return value.first()
         if name == "last":
