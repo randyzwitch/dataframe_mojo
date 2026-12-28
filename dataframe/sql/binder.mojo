@@ -4449,6 +4449,16 @@ struct _Binder(Movable):
         self.check(bound.expr, node.args[0], scope)
         var dtype = self.dtype(bound, scope)
         var value = bound.expr.copy()
+        if reads_no_rows(value)[len(value._nodes) - 1]:
+            # A constant has a value at every row of the frame, so SUM(1)
+            # counts the frame's rows. The running steps read a value per
+            # row, so the constant is given one at each row.
+            if dtype == DataType.NULL:
+                # A bare NULL is taken as an integer, the type a bare whole
+                # number has; any type of null gives the same answer.
+                value = value.cast(DataType.INT32)
+                dtype = DataType.INT32
+            value = self.at_every_row(value, node, scope)
         if keep:
             value = when(keep.value()).then(value).end()
         if name == "first":

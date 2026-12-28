@@ -10,6 +10,7 @@ from std.testing import assert_equal, assert_true
 from dataframe import (
     Column,
     DataFrame,
+    DataType,
     LazyFrame,
     Series,
     col,
@@ -194,6 +195,46 @@ def test_frames() raises:
         " CURRENT ROW AND CURRENT ROW) AS n FROM t ORDER BY id",
         "id,s,n / 1,50,1 / 2,40,2 / 3,40,2 / 4,,1 / 5,62,1 / 6,57,1",
     )
+
+
+def test_aggregates_of_constants_over_frames() raises:
+    """A constant has a value at every row of the frame (#2274)."""
+    _gives(
+        "SELECT id, sum(1) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW) AS s, count(1 + 1) OVER (ORDER BY id ROWS BETWEEN 1"
+        " PRECEDING AND 1 FOLLOWING) AS c, avg(2) OVER (ORDER BY id ROWS"
+        " BETWEEN 2 PRECEDING AND 1 PRECEDING) AS a FROM t ORDER BY id",
+        "id,s,c,a / 1,1,2, / 2,2,3,2.0 / 3,2,3,2.0 / 4,2,3,2.0 / 5,2,3,2.0"
+        " / 6,2,2,2.0",
+    )
+    _gives(
+        "SELECT id, max(3) OVER (PARTITION BY g ORDER BY id) AS m, min(1 + 1)"
+        " OVER (PARTITION BY g ORDER BY id ROWS BETWEEN 1 FOLLOWING AND"
+        " UNBOUNDED FOLLOWING) AS n, sum(1) OVER (PARTITION BY g ORDER BY id)"
+        " AS s FROM t ORDER BY id",
+        "id,m,n,s / 1,3,2,1 / 2,3,2,2 / 3,3,,3 / 4,3,2,1 / 5,3,,2 / 6,3,,1",
+    )
+    _gives(
+        "SELECT id, sum(1) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW AND"
+        " UNBOUNDED FOLLOWING) AS s, max(2) OVER (ORDER BY v RANGE BETWEEN"
+        " CURRENT ROW AND UNBOUNDED FOLLOWING) AS m FROM t ORDER BY id",
+        "id,s,m / 1,4,2 / 2,3,2 / 3,3,2 / 4,1,2 / 5,6,2 / 6,5,2",
+    )
+    # A FILTER keeps some rows; a null constant is null at every row.
+    _gives(
+        "SELECT id, sum(1) FILTER (WHERE v > 5) OVER (ORDER BY id) AS s,"
+        " sum(CAST(NULL AS INTEGER)) OVER (ORDER BY id ROWS 1 PRECEDING) AS"
+        " n, count(NULL) OVER (ORDER BY id ROWS 1 PRECEDING) AS k, first(7)"
+        " OVER (ORDER BY id ROWS 1 PRECEDING) AS fi, bool_or(true) OVER"
+        " (ORDER BY id ROWS 1 PRECEDING) AS b FROM t ORDER BY id",
+        "id,s,n,k,fi,b / 1,1,,0,7,true / 2,2,,0,7,true / 3,3,,0,7,true"
+        " / 4,3,,0,7,true / 5,3,,0,7,true / 6,4,,0,7,true",
+    )
+    var schema = sql(
+        "SELECT sum(1) OVER (ORDER BY id ROWS 1 PRECEDING) AS s FROM t",
+        _frames(),
+    ).schema()
+    assert_true(schema["s"] == DataType.INT64)
 
 
 def test_named_windows() raises:
