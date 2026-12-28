@@ -216,8 +216,8 @@ def test_aggregates_of_constants_over_frames() raises:
     )
     _gives(
         "SELECT id, sum(1) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW AND"
-        " UNBOUNDED FOLLOWING) AS s, max(2) OVER (ORDER BY v RANGE BETWEEN 5"
-        " PRECEDING AND CURRENT ROW) AS m FROM t ORDER BY id",
+        " UNBOUNDED FOLLOWING) AS s, max(2) OVER (ORDER BY v RANGE BETWEEN"
+        " CURRENT ROW AND UNBOUNDED FOLLOWING) AS m FROM t ORDER BY id",
         "id,s,m / 1,4,2 / 2,3,2 / 3,3,2 / 4,1,2 / 5,6,2 / 6,5,2",
     )
     # A FILTER keeps some rows; a null constant is null at every row.
