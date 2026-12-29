@@ -55,9 +55,10 @@ from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
 from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
+from .topk_plan import MAX_TOPK, TOPK_TYPES, ranking_type
 from .resident_payload import read_selected
 from .resident_plan import resident_region
-from .accelerator.gpu.topk import TOPK_LANES, CLASS_BIT, NO_TICKET
+from .accelerator.gpu.topk import CLASS_BIT, NO_TICKET
 
 
 def _new_scope(limit: Int) raises -> Scope:
@@ -1053,7 +1054,7 @@ struct ResidentFrame(Movable):
         descending: Bool = True,
         nulls_last: Bool = False,
     ) raises -> List[Int]:
-        """Stable original positions for a resident numeric key, suitable for take()."""
+        """Stable original positions for a resident numeric or temporal key, suitable for take()."""
         var fields = List[Series]()
         return self._ranked(name, k, descending, nulls_last, fields)
 
@@ -1066,7 +1067,7 @@ struct ResidentFrame(Movable):
         descending: Bool = True,
         nulls_last: Bool = False,
     ) raises -> DataFrame:
-        """Gather up to 128 winning rows in stable rank order.
+        """Gather up to 1,024 winning rows in stable rank order.
 
         The sort key and predicate columns may be omitted from the result.
         An empty projection requests all snapshot columns.
@@ -1084,36 +1085,25 @@ struct ResidentFrame(Movable):
         nulls_last: Bool,
         mut fields: List[Series],
     ) raises -> List[Int]:
-        if k < 1 or k > TOPK_LANES:
-            raise Error("Resident Top-K requires k in [1, 128]")
+        if k < 1 or k > MAX_TOPK:
+            raise Error("Resident Top-K requires k in [1, 1024]")
         if name not in self._columns:
             raise Error("Unknown resident column: " + name)
         ref owner = self._columns[name]
-        if owner.logical == DataType.INT32:
-            return self._rank[DType.int32](
-                owner._storage[NativeColumn[DType.int32]],
-                k,
-                descending,
-                nulls_last,
-                fields,
-            )
-        if owner.logical == DataType.INT64:
-            return self._rank[DType.int64](
-                owner._storage[NativeColumn[DType.int64]],
-                k,
-                descending,
-                nulls_last,
-                fields,
-            )
-        if owner.logical == DataType.FLOAT32:
-            return self._rank[DType.float32](
-                owner._storage[NativeColumn[DType.float32]],
-                k,
-                descending,
-                nulls_last,
-                fields,
-            )
-        raise Error("Resident Top-K requires Int32, Int64 or Float32")
+        var encoding = ranking_type(owner.logical)
+        comptime for i in range(len(TOPK_TYPES)):
+            comptime D = TOPK_TYPES[i]
+            if encoding == DataType.of(D):
+                return self._rank[D](
+                    owner._storage[NativeColumn[D]],
+                    k,
+                    descending,
+                    nulls_last,
+                    fields,
+                )
+        raise Error(
+            "Resident Top-K requires a numeric or temporal key through 64 bits"
+        )
 
     def _rank[
         D: DType
