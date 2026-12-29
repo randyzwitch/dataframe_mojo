@@ -453,6 +453,21 @@ output plus its surrounding rows fits before submission. The conservative
 bound can include the longest reaches from two different clock windows.
 Host positions and gathered output still scale with the result.
 
+### Calendar clock storage
+
+For a calendar period on a zoned clock, a month shift on a naive
+timestamp or a mixed month and day period on Date, the provider uploads
+the sorted Int64 clock followed by one Int64 lower bound per row.
+The lower bounds also need a temporary host copy through upload. The
+total clock reservation is 24 bytes per input row, including any halo
+around a tile. Fixed elapsed periods and whole months on Date compute
+starts on the device and need only the original clock.
+
+The extrema tree and short order-statistic kernels reduce tile width
+under a finite budget. Wider indexed ranks and quantiles need the
+complete clock. The [tests](../../tests/execution_modes/test_metal_rolling_by.mojo)
+check a 4 KiB budget and rejection when even one tile cannot fit.
+
 ## Rolling order statistics
 
 For spans up to 32 rows, [local selection](../../dataframe_metal/accelerator/gpu/short_window.mojo)

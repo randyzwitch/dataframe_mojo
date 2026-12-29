@@ -994,6 +994,9 @@ def region_key(region: LazyFrame) raises -> String:
     var rolling_by = plan_rolling_by(region)
     if rolling_by:
         ref plan = rolling_by.value()
+        var clock_key = String(plan.offset)
+        if plan.calendar:
+            clock_key = String("calendar/") + plan.calendar.value().key
         if plan.tree_width:
             return (
                 String("rolling_by_tree:v1:")
@@ -1001,7 +1004,7 @@ def region_key(region: LazyFrame) raises -> String:
                 + ":op="
                 + String(plan.op)
                 + ":offset="
-                + String(plan.offset)
+                + clock_key
                 + ":min="
                 + String(plan.min_samples)
                 + ":closed="
@@ -1019,7 +1022,7 @@ def region_key(region: LazyFrame) raises -> String:
             )
             + String(plan.op)
             + ":offset="
-            + String(plan.offset)
+            + clock_key
             + ":min="
             + String(plan.min_samples)
             + ":ddof="

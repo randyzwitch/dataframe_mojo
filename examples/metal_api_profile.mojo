@@ -1578,6 +1578,30 @@ def check_partitions() raises -> Int:
             times.column("x"),
         ]
     )
+    var ny = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        1710000000000,
+                        1710001800000,
+                        1710003600000,
+                        1710007200000,
+                        1710086400000,
+                    ]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            observations.column("x"),
+        ]
+    )
+    fails += check("local_day", ny.lazy().select(x.rolling_sum_by("t", "1d")))
+    fails += check(
+        "elapsed_day", ny.lazy().select(x.rolling_sum_by("t", "24h"))
+    )
+    fails += check(
+        "local_month", ny.lazy().select(x.rolling_median_by("t", "1mo"))
+    )
     var quotes_window = DataFrame(
         [
             observations.column("t"),
