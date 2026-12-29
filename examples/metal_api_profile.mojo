@@ -1578,6 +1578,19 @@ def check_partitions() raises -> Int:
             times.column("x"),
         ]
     )
+    var quotes_window = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "x",
+                Column[Float64](
+                    [0.125, 1.5, 1.5, -2, 7], [True, True, True, False, True]
+                ),
+            ),
+            Series("y", Column[UInt64]([UInt64.max, 4, 3, 4, 2])),
+            Series("z", Column[Float32]([1.125, 1.375, -2, 6, 1.375])),
+        ]
+    )
     var ny = DataFrame(
         [
             Series(
@@ -1601,19 +1614,6 @@ def check_partitions() raises -> Int:
     )
     fails += check(
         "local_month", ny.lazy().select(x.rolling_median_by("t", "1mo"))
-    )
-    var quotes_window = DataFrame(
-        [
-            observations.column("t"),
-            Series(
-                "x",
-                Column[Float64](
-                    [0.125, 1.5, 1.5, -2, 7], [True, True, True, False, True]
-                ),
-            ),
-            Series("y", Column[UInt64]([UInt64.max, 4, 3, 4, 2])),
-            Series("z", Column[Float32]([1.125, 1.375, -2, 6, 1.375])),
-        ]
     )
     fails += check(
         "double_window_min", quotes_window.lazy().select(x.rolling_min(3, 1))
