@@ -1,5 +1,6 @@
 """Select bounded stable row tickets on Metal and gather the selected payload."""
 
+from std.sys import size_of
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from .accelerator.gpu.query_scope import (
@@ -24,7 +25,7 @@ from .accelerator.gpu.numeric_view import NumericView, intersect_numeric_views
 from .accelerator.gpu.typed_storage import NativeColumnAny
 from .row_filter_reduce import FilterMask, enqueue_filter_mask
 from .row_selection import gather_row_tickets
-from .topk_plan import TopKPlan, plan_topk, topk_frame
+from .topk_plan import TOPK_TYPES, ranking_type, TopKPlan, plan_topk, topk_frame
 
 
 def _tile_width(k: Int) -> Int:
@@ -143,7 +144,9 @@ def _tickets[
                 comptime for w in [1, TOPK_LANES, 1024]:
                     if width == w:
                         ctx.enqueue_function[select_topk_runs[D, w]](
-                            key.values(),
+                            key.values().create_sub_buffer[DType.uint8](
+                                0, len(key.values()) * size_of[Scalar[D]]()
+                            ),
                             bits,
                             mask.value().flags if mask else next_rows,
                             UInt64(key.value_offset),
@@ -258,15 +261,12 @@ def execute_topk(
     var started = Int(perf_counter_ns())
     _ = scope.context()
     timings.context_ns = Int(perf_counter_ns()) - started
-    var tickets: List[UInt32]
-    if plan.dtype == DataType.INT32:
-        tickets = _tickets[DType.int32](frame, plan, scope, zero_copy, timings)
-    elif plan.dtype == DataType.FLOAT32:
-        tickets = _tickets[DType.float32](
-            frame, plan, scope, zero_copy, timings
-        )
-    else:
-        tickets = _tickets[DType.int64](frame, plan, scope, zero_copy, timings)
+    var tickets = List[UInt32]()
+    var encoding = ranking_type(plan.dtype)
+    comptime for i in range(len(TOPK_TYPES)):
+        comptime D = TOPK_TYPES[i]
+        if encoding == DataType.of(D):
+            tickets = _tickets[D](frame, plan, scope, zero_copy, timings)
     started = Int(perf_counter_ns())
     var result = gather_row_tickets(frame, tickets, ordered=False)
     timings.finish_ns = Int(perf_counter_ns()) - started

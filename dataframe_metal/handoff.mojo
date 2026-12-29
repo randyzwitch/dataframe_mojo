@@ -203,6 +203,7 @@ from .time_aggregate import plan_time_aggregate, execute_time_aggregate
 from .accelerator.gpu.short_window import SHORT_WINDOW
 from .rolling_by_plan import plan_rolling_by
 from .rolling_by import execute_rolling_by
+from .float_clock import plan_float_clock, execute_float_clock
 from .clock_ewm import plan_clock_ewm, execute_clock_ewm
 from .ewm import plan_ewm, execute_ewm
 from .interpolation import plan_interpolation, execute_interpolation
@@ -403,6 +404,7 @@ def supports(
             or Bool(plan_run_projection(region))
             or Bool(plan_time_aggregate(region))
             or Bool(plan_rolling_by(region))
+            or Bool(plan_float_clock(region))
             or Bool(plan_clock_ewm(region))
             or Bool(plan_ewm(region))
             or Bool(plan_interpolation(region))
@@ -599,6 +601,13 @@ def _operator_region_key(region: LazyFrame) raises -> String:
         return String("join_text:v1")
     var length = plan_text_length(region)
     if length:
+        if length.value().fill == "base64":
+            return (
+                String("base64:v1:")
+                + String(length.value().op)
+                + ":"
+                + String(length.value().index)
+            )
         if length.value().composes():
             return String("utf8_compose:v2")
         if length.value().expanded_case:
@@ -684,9 +693,18 @@ def _operator_region_key(region: LazyFrame) raises -> String:
         return key^
     var central = plan_central(region)
     if central:
+        var central_type = (
+            row_scan_frame(region, 0).column(central.value().source).dtype()
+        )
+        var central_key = (
+            String("int32") if central_type
+            == DataType.INT32 else central_type.name()
+        )
         if central.value().width:
             return (
-                String("central_rolling:v1:int32:")
+                String("central_rolling:v1:")
+                + central_key
+                + ":"
                 + ("skew:" if central.value().skew else "kurtosis:")
                 + String(central.value().width)
                 + ":"
@@ -694,8 +712,11 @@ def _operator_region_key(region: LazyFrame) raises -> String:
                 + ":"
                 + String(central.value().needed)
             )
-        return String("central:v1:int32:") + (
-            "skew" if central.value().skew else "kurtosis"
+        return (
+            String("central:v1:")
+            + central_key
+            + ":"
+            + ("skew" if central.value().skew else "kurtosis")
         )
     var histogram = plan_histogram(region)
     if histogram:
@@ -1066,10 +1087,36 @@ def _operator_region_key(region: LazyFrame) raises -> String:
                 != DataType.INT32 else String()
             )
         )
+    var floating_clock = plan_float_clock(region)
+    if floating_clock:
+        ref fc = floating_clock.value()
+        var key = (
+            String("rolling_float_by:v1:")
+            + fc.dtype.name()
+            + ":"
+            + fc.period
+            + ":"
+            + fc.closed
+        )
+        for expr in region._plan._nodes[1].exprs:
+            key += (
+                ":"
+                + String(expr._nodes[2].op)
+                + "/"
+                + String(Int(expr._nodes[2].floating))
+            )
+        return key^
     var clock = plan_clock_ewm(region)
     if clock:
-        return String(
-            "ewm_sum_by_f32:v1" if clock.value().summed else "ewm_mean_by_f32:v1"
+        return (
+            String(
+                "ewm_sum_by_f32:v2:" if clock.value().summed else "ewm_mean_by_f32:v2:"
+            )
+            + row_scan_frame(region, 0)
+            .column(clock.value().index)
+            .dtype()
+            .name()
+            + (":sort" if clock.value().order else ":ordered")
         )
     var weighted = plan_ewm(region)
     if weighted:
@@ -1301,7 +1348,11 @@ def _operator_region_key(region: LazyFrame) raises -> String:
     var dictionary = plan_dictionary_group(region)
     if dictionary:
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
-        if not dictionary.value().single_sum or dictionary.value().maps:
+        if (
+            dictionary.value().needs_encoding()
+            or not dictionary.value().single_sum
+            or dictionary.value().maps
+        ):
             return dictionary.value().grouped_key(region)
         var identity = String("dictionary_group_sum:v2:")
         if dictionary.value().dense_dictionary(frame.height()):
@@ -1501,6 +1552,8 @@ def _derive_layout_keys(
     ):
         return (String(), String())
     if plan_time_aggregate(region) or plan_rolling_by(region):
+        return (String(), String())
+    if plan_float_clock(region):
         return (String(), String())
     if plan_ewm(region) or plan_clock_ewm(region):
         return (String(), String())
@@ -2253,6 +2306,9 @@ def _impl_execute_timed(
             return execute_time_aggregate(region, zero_copy)
         if plan_rolling_by(region):
             return execute_rolling_by(region, zero_copy)
+        var floating_clock = plan_float_clock(region)
+        if floating_clock:
+            return execute_float_clock(region, floating_clock.value())
         var clock = plan_clock_ewm(region)
         if clock:
             return execute_clock_ewm(region, clock.value())

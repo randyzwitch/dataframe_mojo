@@ -512,3 +512,132 @@ def test_metal_double_summary_filtered_positions_and_partial_widths() raises:
     with assert_raises(contains="budget"):
         _ = execute_double_chain(q, plan.value())
     assert_equal(observation[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_resident_double_reductions_packed_windows() raises:
+    from dataframe_metal.resident import ResidentFrame
+    from std.testing import assert_raises
+
+    _ = require_metal()
+    var data = List[Float64]()
+    var valid = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(1031):
+        data.append(Float64(i % 53 - 26) * 0.125)
+        valid.append(i % 13 != 0)
+        ids.append(Int32(i % 11))
+    var source = Series("x", Column[Float64](data^, valid))
+    var frame = DataFrame(
+        [
+            source.slice(3, 1025),
+            Series._from_chunks(
+                [source.slice(2, 113), source.slice(115, 912)]
+            ).rename("y"),
+            Series("id", Column[Int32](ids^)).slice(1, 1025),
+        ]
+    )
+    var x = col("x")
+    var y = col("y")
+    var outputs = _summary_extrema(x)
+    outputs.append(y.mean().alias("y_mean"))
+    outputs.append(x.sum().alias("total"))
+    outputs.append(y.sum(min_count=1025).alias("too_few"))
+    var whole = frame.lazy().select_exprs(outputs).collect(engine="cpu")
+    var select_rows = (col("id") > 6) | y.is_null()
+    var subset = (
+        frame.lazy()
+        .filter(select_rows)
+        .select_exprs(outputs)
+        .collect(engine="cpu")
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        var before = snapshot.transfers()
+        _check_extrema(snapshot.select(outputs), whole)
+        var after = snapshot.transfers()
+        assert_equal(after[0], before[0])
+        # Two fields, 9 partials each. Five words for x and two for y.
+        assert_equal(after[1] - before[1], 9 * 7 * 8)
+        assert_equal(after[2] - before[2], 2)
+        _check_extrema(snapshot.filter(select_rows).select(outputs), subset)
+        _check_extrema(
+            snapshot.select(outputs, predicate=select_rows.copy()), subset
+        )
+        var none = snapshot.filter(col("id") > 20).select(outputs)
+        assert_true(
+            none.equals(
+                frame.clear().lazy().select_exprs(outputs).collect(engine="cpu")
+            )
+        )
+        assert_equal(snapshot.memory_info().live_reserved, live)
+    var empty = ResidentFrame(frame.clear(), memory_limit_bytes=0)
+    assert_true(
+        empty.select(outputs).equals(
+            frame.clear().lazy().select_exprs(outputs).collect(engine="cpu")
+        )
+    )
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    var limited = ResidentFrame(frame, memory_limit_bytes=live + 85)
+    var before = limited.transfers()
+    var filtered = limited.filter(y.is_not_null()).select(outputs)
+    _check_extrema(
+        filtered,
+        frame.lazy()
+        .filter(y.is_not_null())
+        .select_exprs(outputs)
+        .collect(engine="cpu"),
+    )
+    assert_true(limited.transfers()[2] - before[2] > 32)
+    assert_equal(limited.memory_info().live_reserved, live)
+    var refused = ResidentFrame(frame, memory_limit_bytes=live + 84)
+    var launches = refused.transfers()[2]
+    with assert_raises(contains="budget"):
+        _ = refused.filter(y.is_not_null()).select(outputs)
+    assert_equal(refused.transfers()[2], launches)
+    assert_equal(refused.memory_info().live_reserved, live)
+    assert_true(
+        refused.select(x.max()).equals(
+            frame.lazy().select(x.max()).collect(engine="cpu")
+        )
+    )
+
+
+# requires: metal
+def test_metal_resident_double_reductions_sensitive_totals() raises:
+    from dataframe_metal.resident import ResidentFrame
+    from std.testing import assert_raises
+
+    _ = require_metal()
+    var x = col("x")
+    for values in [
+        List[Float64]([1e25, 1, -1e25]),
+        List[Float64]([Float64("inf"), -1, 3]),
+        List[Float64]([Float64("nan"), -0.0, 0.0]),
+    ]:
+        var frame = DataFrame(
+            [
+                Series("x", Column[Float64](values.copy())),
+                Series("id", Column[Int32]([0, 1, 2])),
+            ]
+        )
+        var snapshot = ResidentFrame(frame)
+        var live = snapshot.memory_info().live_reserved
+        with assert_raises(contains="CPU accumulation order"):
+            _ = snapshot.select(x.sum())
+        with assert_raises(contains="CPU accumulation order"):
+            _ = snapshot.select(x.mean())
+        var fields = _summary_extrema(x)
+        _check_extrema(
+            snapshot.select(fields),
+            frame.lazy().select_exprs(fields).collect(engine="cpu"),
+        )
+        var keep = col("id") > 0
+        var got = snapshot.filter(keep).select(x.sum())
+        assert_true(
+            got.equals(
+                frame.lazy().filter(keep).select(x.sum()).collect(engine="cpu")
+            )
+        )
+        assert_equal(snapshot.memory_info().live_reserved, live)

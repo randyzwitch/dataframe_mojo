@@ -37,8 +37,12 @@ def _key_supported(source: Series) -> Bool:
             if not part._data.isa[StringColumn]():
                 return False
             ref col = part._data[StringColumn]
-            if not col._codes or col._bits.repeats():
+            if col._bits.repeats():
                 return False
+            if not col._codes:
+                if col._offsets.repeats() or col._bytes.repeats():
+                    return False
+                continue
             ref codes = col._codes.value()[]
             if (
                 codes.rows
@@ -70,6 +74,14 @@ def _key_supported(source: Series) -> Bool:
             if not accepted:
                 return False
     return True
+
+
+def needs_join_labels(source: Series) -> Bool:
+    """For a supported String key, any plain chunk requires joint encoding."""
+    for part in source.chunks():
+        if len(part) and not part._data[StringColumn]._codes:
+            return True
+    return False
 
 
 def plan_equijoin(region: LazyFrame) raises -> Optional[EquiJoinPlan]:
