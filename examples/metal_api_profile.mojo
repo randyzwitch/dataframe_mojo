@@ -1578,6 +1578,20 @@ def check_partitions() raises -> Int:
             times.column("x"),
         ]
     )
+    var trailing_features: List[Expr] = [
+        x.shift(1).alias("x"),
+        x.alias("original"),
+        x.rolling_mean(3, 1).alias("mean"),
+        x.rolling_sum_by("t", "2d", "both").alias("total"),
+        x.rolling_max(2, 1).alias("high"),
+    ]
+    fails += check(
+        "trailing_features", observations.lazy().select_exprs(trailing_features)
+    )
+    fails += check(
+        "append_trailing_features",
+        observations.lazy().with_columns(trailing_features),
+    )
     var quotes_window = DataFrame(
         [
             observations.column("t"),
