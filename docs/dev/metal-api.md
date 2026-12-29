@@ -45,7 +45,7 @@ inventory into this guide. Keep the full generated files under `build/`.
 
 ## Reading the results
 
-<!-- Ordered signature and route inventory SHA-256 4d4d9051945b29e902669adce7191d61139b94cdd4e0c6d84fcd138cfaea4015 -->
+<!-- Ordered signature and route inventory SHA-256 92c51c367ed5c6a4410d84d754df2af1dd6dd6f514f89dd02b0b6b013ec35096 -->
 
 The reviewed API includes 1,970 signatures and aliases across 1,460
 qualified names. The classification is per signature. A single supported
@@ -53,9 +53,9 @@ argument combination qualifies a signature for a conditional route.
 
 | Classification | Count | What to expect |
 |---|---:|---|
-| Conditional | 703 | At least one shape can reach Metal. Check the dtype, input layout, row and memory limits, and surrounding plan. |
+| Conditional | 706 | At least one shape can reach Metal. Check the dtype, input layout, row and memory limits, and surrounding plan. |
 | Eager | 747 | No public device request on this call. This includes LazyFrame.describe, which collects internally. |
-| Host | 380 | Includes I/O, storage, opaque callbacks, and operations that change metadata or layout. |
+| Host | 377 | Includes I/O, storage, opaque callbacks, and operations that change metadata or layout. |
 | Planning | 134 | Builds or inspects expressions, types or plans. |
 | Dispatch | 6 | Requests an engine or profiles execution. |
 
@@ -78,7 +78,12 @@ has no cost estimate. Row-dependent regexes, computed patterns and the two
 replacement overloads with per-row values remain on CPU.
 
 The three new overloads of `list` in [#2406](https://github.com/randyzwitch/dataframe_mojo/pull/2406)
-keep a list operand as a single nested element. They currently run on CPU.
+can construct a list from two direct Int32 columns on Metal. Pass two names,
+two expressions, or a list of expressions. For example, `list("x", "y")`
+always produces two elements per row, including a null element for a
+missing value. The existing gather kernel requires unchunked inputs of
+at most 1,048,576 rows. List operands remain on CPU because they each
+produce one nested element, while `concat_list` splices their contents.
 The changes to 17 existing signatures for `iter_rows`, `pivot` and
 `value_counts` leave their execution categories unchanged.
 

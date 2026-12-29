@@ -41,23 +41,30 @@ def plan_list_concat(region: LazyFrame) raises -> Bool:
     # list(a, b) first wraps a as a single element. A subsequent
     # LIST_CONCAT appends b whole. Only scalars have the same layout as
     # concat_list(a, b). A list operand must produce nested children.
-    var whole = len(tree)==4
-    if not whole and len(tree)!=3:
+    var whole = len(tree) == 4
+    if not whole and len(tree) != 3:
         return False
-    var second=2 if whole else 1
+    var second = 2 if whole else 1
     if whole and (
-        tree[1].op!=LIST_CONCAT or tree[1].left!=0 or tree[1].right>=0
-        or tree[1].integer!=1
+        tree[1].op != LIST_CONCAT
+        or tree[1].left != 0
+        or tree[1].right >= 0
+        or tree[1].integer != 1
     ):
         return False
-    ref pair=tree[second+1]
-    if pair.op!=LIST_CONCAT or pair.left!=second-1 or pair.right!=second or pair.integer!=Int64(whole):
+    ref pair = tree[second + 1]
+    if (
+        pair.op != LIST_CONCAT
+        or pair.left != second - 1
+        or pair.right != second
+        or pair.integer != Int64(whole)
+    ):
         return False
     var frame = row_scan_frame(region, 0)
     if frame.height() > 1_048_576:
         return False
     var total = 0
-    for i in [0,second]:
+    for i in [0, second]:
         if tree[i].op != COL or tree[i].text not in frame.columns():
             return False
         var child = frame.column(tree[i].text)
@@ -65,7 +72,8 @@ def plan_list_concat(region: LazyFrame) raises -> Bool:
             return False
         if child.dtype().is_list():
             if (
-                whole or child.dtype().inner() != DataType.INT32
+                whole
+                or child.dtype().inner() != DataType.INT32
                 or not child._data.isa[ListColumn]()
             ):
                 return False
@@ -228,7 +236,9 @@ def execute_list_concat(
             frame.column(expr._nodes[0].text), DataType.INT32, rows
         )
         var right = _as_lists(
-            frame.column(expr._nodes[len(expr._nodes)-2].text), DataType.INT32, rows
+            frame.column(expr._nodes[len(expr._nodes) - 2].text),
+            DataType.INT32,
+            rows,
         )
         var offsets = List[Int64]()
         var indices = List[Int64]()

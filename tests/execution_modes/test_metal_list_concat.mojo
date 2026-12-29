@@ -42,24 +42,27 @@ def test_metal_list_concat_slices_and_nulls() raises:
     )
     # A null list is one null child. It must not null the parent or
     # splice the other operand into a flat result.
-    for expr in [list("x","y"),list("x"),list("a","b","a")]:
-        var unsupported=frame.lazy().select(expr.alias("packed"))
+    for expr in [list("x", "y"), list("x"), list("a", "b", "a")]:
+        var unsupported = frame.lazy().select(expr.alias("packed"))
         assert_false(plan_list_concat(unsupported))
-        var fallback,report=unsupported.profile(accelerator=runtime)
+        var fallback, report = unsupported.profile(accelerator=runtime)
         assert_true(fallback.equals(unsupported.collect(engine="cpu")))
-        assert_true(report.item(report.height()-1,"gpu_completed_launches").int64()==0)
-    var pairs=frame.lazy().select(list("a","b"))
-    var result=execute_list_concat(pairs, False)[0].copy()
+        assert_true(
+            report.item(report.height() - 1, "gpu_completed_launches").int64()
+            == 0
+        )
+    var pairs = frame.lazy().select(list("a", "b"))
+    var result = execute_list_concat(pairs, False)[0].copy()
     assert_true(result.equals(pairs.collect(engine="cpu")))
-    assert_true(result.column("a").null_count()==0)
-    assert_true(result.column("a")._data[ListColumn].child().null_count()==1)
+    assert_true(result.column("a").null_count() == 0)
+    assert_true(result.column("a")._data[ListColumn].child().null_count() == 1)
     for expr in [
         col("x").list().concat(col("y")),
         concat_list([col("a"), col("b")]),
-        list([col("a"),col("b")]),
-        list(col("a"),col("b")),
-        list("b","a"),
-        list("a","a"),
+        list([col("a"), col("b")]),
+        list(col("a"), col("b")),
+        list("b", "a"),
+        list("a", "a"),
         concat_list([col("x"), col("a")]),
     ]:
         var query = frame.lazy().select(expr.alias("joined"))
@@ -90,9 +93,11 @@ def test_metal_list_concat_empty_and_declines() raises:
         ]
     )
     var query = frame.lazy().select(concat_list([col("a"), col("b")]))
-    var packed=frame.lazy().select(list("a","b"))
-    assert_true(execute_list_concat(packed)[0].equals(packed.collect(engine="cpu")))
-    assert_false(plan_list_concat(frame.lazy().select(list("a","wide"))))
+    var packed = frame.lazy().select(list("a", "b"))
+    assert_true(
+        execute_list_concat(packed)[0].equals(packed.collect(engine="cpu"))
+    )
+    assert_false(plan_list_concat(frame.lazy().select(list("a", "wide"))))
     var blank = execute_list_concat(query)[0].copy()
     assert_true(blank.height() == 0)
     assert_true(blank.equals(query.collect(engine="cpu")))
