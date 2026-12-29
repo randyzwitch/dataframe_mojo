@@ -224,7 +224,7 @@ RULES = {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
             "concat scan_csv scan_parquet scan_ipc scan_ndjson new_series from_dict "
-            "from_dicts date_range datetime_range generate_temporary_column_name "
+            "list from_dicts date_range datetime_range generate_temporary_column_name "
             "is_ordered_categorical memory_limit memory_usage set_memory_limit "
             "export_dlpack export_arrow export_arrow_series from_arrow import_arrow import_arrow_series "
             "read_csv to_csv_string write_csv parquet_backend_version parquet_library_candidates "
