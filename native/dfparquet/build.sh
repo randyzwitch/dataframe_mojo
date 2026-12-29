@@ -4,11 +4,16 @@
 # (including its matching FlatBuffers headers) from its official release.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-PREFIX=${PREFIX:-${CONDA_PREFIX:?Install Arrow in a Conda environment first}}
-OUT=${1:-$PREFIX/lib}
+if [[ ${1:-} == --fetch-only ]]; then
+  OUT=${2:?Provide an output directory for the verified Arrow archive}
+  SRC=
+else
+  PREFIX=${PREFIX:-${CONDA_PREFIX:?Install Arrow in a Conda environment first}}
+  OUT=${1:-$PREFIX/lib}
+  SRC=${2:-}
+fi
 ARROW_VERSION=26.0.1
 ARROW_SHA256=1dd1b6701d9de58a4ed82b107539682f46ef6b9e22747e18e03204125c05a987
-SRC=${2:-}
 mkdir -p "$OUT"
 if [[ -z "$SRC" ]]; then
   WORK=$OUT/headers
@@ -16,10 +21,17 @@ if [[ -z "$SRC" ]]; then
   ARCHIVE=$WORK/apache-arrow-$ARROW_VERSION.tar.gz
   mkdir -p "$WORK"
   if [[ ! -f "$ARCHIVE" ]]; then
-    curl -fsSL "https://archive.apache.org/dist/arrow/arrow-$ARROW_VERSION/apache-arrow-$ARROW_VERSION.tar.gz" -o "$ARCHIVE.tmp"
+    # A reset during TLS setup is not covered by curl's default retries.
+    curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors \
+      "https://archive.apache.org/dist/arrow/arrow-$ARROW_VERSION/apache-arrow-$ARROW_VERSION.tar.gz" -o "$ARCHIVE.tmp"
+    printf '%s  %s\n' "$ARROW_SHA256" "$ARCHIVE.tmp" | shasum -a 256 -c
     mv "$ARCHIVE.tmp" "$ARCHIVE"
+  else
+    printf '%s  %s\n' "$ARROW_SHA256" "$ARCHIVE" | shasum -a 256 -c
   fi
-  printf '%s  %s\n' "$ARROW_SHA256" "$ARCHIVE" | shasum -a 256 -c
+  if [[ ${1:-} == --fetch-only ]]; then
+    exit 0
+  fi
   if [[ ! -f "$SRC/src/generated/File_generated.h" ]]; then
     tar xzf "$ARCHIVE" -C "$WORK" \
       "apache-arrow-$ARROW_VERSION/cpp/src/generated" \
