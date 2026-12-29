@@ -733,7 +733,7 @@ comptime PEAK_MIN = 405
 # A function over frames bounded by values of the sorted key `right`
 # (window_range.mojo): text the function, text2 the two edges joined by
 # ";", integer a position (nth), min_count bit 0 a descending key.
-comptime RANGE_FRAME = 413
+comptime RANGE_FRAME = 415
 
 
 def is_value_reduction(op: Int) -> Bool:
