@@ -13,6 +13,8 @@ comptime ROWS_PER_PARTIAL = 128
 comptime NONFINITE = 4095
 comptime TOTAL = UInt32(1)
 comptime EXTREMA = UInt32(2)
+# The resident filter supplies one bit per row instead of a byte.
+comptime PACKED_SELECTION = UInt32(8)
 
 
 @always_inline
@@ -105,6 +107,8 @@ def _partials(
         var at = row
         row += step
         if predicate & 4 and not keep[unsafe_offset=at]:
+            continue
+        if predicate & PACKED_SELECTION and not _valid(keep, 0, at):
             continue
         var missing = UInt32(0)
         if (predicate | measure) & 1 and not _valid(left, left_offset, at):

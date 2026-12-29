@@ -259,7 +259,7 @@ def test_metal_membership_plan_declines_other_join_contracts() raises:
     )
     var text = DataFrame([Series("a", StringColumn(["x"]))])
     assert_true(
-        not plan_semijoin(text.lazy().join(text.lazy(), on=["a"], how="semi"))
+        Bool(plan_semijoin(text.lazy().join(text.lazy(), on=["a"], how="semi")))
     )
     assert_true(
         not plan_semijoin(lhs.lazy().join(lhs.lazy(), on=["a"], how="inner"))
@@ -583,3 +583,75 @@ def test_metal_membership_labels_nan_signed_zero_and_null_components() raises:
             )
             var wanted = single.collect(engine="cpu").sort(["id"])
             assert_true(execute_semijoin(single)[0].equals(wanted))
+
+
+# requires: metal
+def test_metal_plain_text_membership_windows() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+    from .test_metal_dictionary_group import _coded_key
+
+    _ = require_metal()
+    var labels = List[String]()
+    var valid = List[Bool]()
+    var ids = List[Int32]()
+    var hit = List[Int]()
+    var miss = List[Int]()
+    for i in range(779):
+        var found = i % 5 < 2
+        if not found:
+            labels.append(String(i))
+        elif i % 5 == 0:
+            labels.append("雪")
+        else:
+            labels.append("")
+        valid.append(i % 11 != 0)
+        ids.append(Int32(i))
+        if found and i % 11 != 0:
+            hit.append(i)
+        else:
+            miss.append(i)
+    var text = Series("key", StringColumn(labels^, valid))
+    var probe = DataFrame(
+        [
+            Series._from_chunks([text.slice(0, 231), text.slice(231, 548)]),
+            Series("id", Column[Int32](ids^)),
+        ]
+    )
+    var build = DataFrame(
+        [
+            _coded_key(
+                "code",
+                ["", "雪", "skip"],
+                [1, 0, 1, 2],
+                [True, True, True, False],
+            )
+        ]
+    )
+    for how in ["semi", "anti"]:
+        var q = probe.lazy().join(
+            build.lazy(), left_on=["key"], right_on=["code"], how=how
+        )
+        var expected = probe.take(hit if how == "semi" else miss)
+        assert_true(q.collect(engine="cpu").sort(["id"]).equals(expected))
+        for mapped in [False, True]:
+            var direct = execute_semijoin(q, mapped)
+            assert_true(
+                direct[0].equals(expected),
+                String(how) + " mapped=" + String(mapped),
+            )
+        var result = q.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=4096)
+        )
+        assert_true(result[0].equals(expected))
+        var end = result[1].height() - 1
+        assert_equal(result[1].item(end, "result_device").string(), "metal")
+        assert_true(result[1].item(end, "peak_reserved_bytes").int64() <= 4096)
+        assert_true(result[1].item(end, "gpu_completed_launches").int64() > 30)
+        var limited = q.copy()
+        var observed = ArcPointer(DeviceObservation())
+        limited._plan._device_observation = observed
+        limited._plan._device_memory_limit = 32
+        with assert_raises(contains="budget"):
+            _ = execute_semijoin(limited)
+        assert_equal(observed[].launches.load(), Int64(0))

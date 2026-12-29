@@ -1,4 +1,4 @@
-"""Fixed-row rolling results from one shared integer prefix per input."""
+"""Fixed-row rolling results from integer prefixes or floating windows."""
 from max.gpu.host import DeviceBuffer
 from std.memory import bitcast
 from std.time import perf_counter_ns
@@ -27,6 +27,7 @@ from .accelerator.gpu.cumulative_extrema import (
     scan_extreme_tiles,
     apply_extreme_carries,
 )
+from .accelerator.gpu.rolling_float import rolling_float
 from .accelerator.gpu.row_rolling import (
     COUNT_MASK,
     HIGH_INPUT,
@@ -42,6 +43,8 @@ from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_rolling_plan import (
     ROW_INTEGER_TYPES,
+    ROW_FLOAT_TYPES,
+    RowWindow,
     RowRolling,
     plan_row_rolling,
     row_rolling_frame,
@@ -490,6 +493,95 @@ def _execute_row_moment(
     return (result^, times^)
 
 
+def _float_tile_rows(scope: Scope, rows: Int, size: Int) raises -> Int:
+    # Two 64-bit words per row on both host and device. Reserve for all
+    # neighboring input rows even when a particular edge tile clips them.
+    var limit = scope.info()[2]
+    if limit < 0:
+        return _RESULT_TILE_ROWS
+    var halo = min(rows, size) - 1
+    _ = scope.check(32 * (halo + 2))
+    return min(_RESULT_TILE_ROWS, (limit // 32 - halo) // 2)
+
+
+def _float_windows[
+    D: DType
+](
+    source: Series,
+    spec: RowWindow,
+    scope: Scope,
+    mut times: HandoffTimings,
+) raises -> Series:
+    var rows = len(source)
+    var width = _float_tile_rows(scope, rows, spec.size)
+    var after = (spec.size - 1) // 2 if spec.center else 0
+    var before = spec.size - 1 - after
+    var ctx = scope.context()
+    var values = List[Float64](capacity=rows)
+    var valid = List[Bool](capacity=rows)
+    for first in range(0, rows, width):
+        var started = Int(perf_counter_ns())
+        var n = min(width, rows - first)
+        var base = max(0, first - before)
+        var count = min(rows, first + n + after) - base
+        var reservation = _NativeReservation(scope, 32 * (count + n))
+        var samples = List[UInt64](capacity=2 * count)
+        var batch = source.slice(base, count)
+        for part in batch.chunks():
+            if not len(part):
+                continue
+            ref data = part._data[Column[Scalar[D]]]
+            for i in range(len(data)):
+                var present = data._valid(i)
+                var x = Float64(data._get(i)) if present else Float64(0)
+                samples.append(bitcast[DType.uint64](x))
+                samples.append(UInt64(present))
+        var host = List[UInt64](unsafe_uninit_length=2 * n)
+        var src = ctx.enqueue_create_buffer[DType.uint64](2 * count)
+        var out = ctx.enqueue_create_buffer[DType.uint64](2 * n)
+        try:
+            scope.enqueue_upload(ctx, src, samples.unsafe_ptr())
+            times.upload_ns += Int(perf_counter_ns()) - started
+            started = Int(perf_counter_ns())
+            ctx.enqueue_function[rolling_float](
+                src,
+                out,
+                UInt32(base),
+                UInt32(first),
+                UInt32(rows),
+                UInt32(n),
+                UInt32(before),
+                UInt32(after),
+                grid_dim=(n + 127) // 128,
+                block_dim=128,
+            )
+            scope.record_launches(1)
+            scope.enqueue_download(ctx, out, host.unsafe_ptr())
+            scope.synchronize()
+        except err:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (reservation^, samples^, host^, src^, out^)
+            raise err^
+        _ = (reservation^, samples^, src^, out^)
+        times.kernel_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        for j in range(n):
+            var k = Int(host[2 * j + 1])
+            var total = bitcast[DType.float64](host[2 * j])
+            valid.append(k > 0 and k >= spec.needed)
+            values.append(total / Float64(k) if spec.mean and k > 0 else total)
+        times.finish_ns += Int(perf_counter_ns()) - started
+    var result = Series(spec.name.copy(), Column[Float64](values^, valid))
+    if not spec.mean:
+        return _narrow_sum(result, source.dtype().sum_type()).rename(
+            spec.name.copy()
+        )
+    return result^
+
+
 def execute_row_rolling(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -543,9 +635,22 @@ def execute_row_rolling(
                     if output.extreme:
                         dtype = plan.types[output.field]
                     results[i] = Series.full_null(output.name.copy(), dtype, 0)
+        if src.height() and not plan.fill:
+            for spec in plan.outputs:
+                if spec.field >= 0 and plan.types[spec.field].is_float():
+                    _ = _float_tile_rows(scope, src.height(), spec.size)
         for field in range(
             len(plan.fields) if src.height() and not plan.fill else 0
         ):
+            comptime for j in range(len(ROW_FLOAT_TYPES)):
+                comptime D = ROW_FLOAT_TYPES[j]
+                if plan.types[field] == DataType.of(D):
+                    for i in range(len(plan.outputs)):
+                        ref spec = plan.outputs[i]
+                        if spec.field == field:
+                            results[i] = _float_windows[D](
+                                src.column(spec.source), spec, scope, times
+                            )
             comptime for k in range(len(ROW_INTEGER_TYPES)):
                 comptime D = ROW_INTEGER_TYPES[k]
                 if plan.types[field] == DataType.of(D):

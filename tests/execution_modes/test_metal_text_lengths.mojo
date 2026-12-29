@@ -523,7 +523,9 @@ def test_metal_hex_string_and_binary_projections() raises:
             execute_text_length(valid)[0].equals(valid.collect(engine="cpu"))
         )
         var other = (
-            x.bin().decode("base64") if binary else x.str().decode("base64")
+            x.bin()
+            .decode("base64url") if binary else x.str()
+            .decode("base64url")
         )
         assert_true(not plan_text_length(frame.lazy().select(other)))
 
@@ -980,3 +982,147 @@ def test_metal_nfc_latin_combining_sequences() raises:
     var last = result[1].height() - 1
     assert_equal(result[1].item(last, "result_device").string(), "metal")
     assert_true(result[1].item(last, "gpu_completed_launches").int64() > 2)
+
+
+# requires: metal
+def test_metal_base64_decode_rows() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.handoff import region_key
+
+    var runtime = require_metal()
+    var source = Series(
+        "s",
+        StringColumn(
+            [
+                "outside",
+                "",
+                "Zm9v",
+                "Y Q = =",
+                "AB==",
+                "/w==",
+                "Z m 8=\n",
+                "AAEC",
+                "ignored!",
+                "🙂",
+                "A==",
+                "YQ==YQ==",
+                "AA=",
+                "AA===",
+                "/w",
+                "_w==",
+                "AAA=",
+                "AAAA!!!!",
+                "AA== \t\n",
+                "AAAAA",
+                "AA==A",
+                " \t",
+                "AAAA\nAA==",
+                "end",
+            ],
+            [
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                False,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+            ],
+        ),
+    )
+    for binary in [False, True]:
+        var input = source.with_dtype(
+            DataType.BINARY
+        ) if binary else source.copy()
+        var frame = DataFrame(
+            [Series._from_chunks([input.slice(1, 8), input.slice(9, 14)])]
+        )
+        var x = col("s")
+        var expr = (
+            x.bin()
+            .decode("base64", strict=False) if binary else x.str()
+            .decode("base64", strict=False)
+        )
+        var strict = (
+            x.bin().decode("base64") if binary else x.str().decode("base64")
+        )
+        var query = frame.lazy().select(expr.alias("decoded"))
+        assert_true(Bool(plan_text_length(query)))
+        assert_true(
+            region_key(query)
+            != region_key(frame.lazy().select(strict.alias("decoded")))
+        )
+        var cpu = query.collect(engine="cpu")
+        var routed = query.profile(accelerator=runtime)
+        assert_true(routed[0].equals(cpu))
+        ref report = routed[1]
+        var last = report.height() - 1
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+        var obs = ArcPointer(DeviceObservation())
+        query._plan._device_observation = obs
+        query._plan._device_memory_limit = 96
+        assert_true(execute_text_length(query)[0].equals(cpu))
+        assert_true(obs[].completed_launches.load() > 2)
+        assert_true(obs[].peak_reserved_bytes.load() <= 96)
+        var valid = frame.slice(0, 8).lazy().select(strict)
+        assert_true(
+            execute_text_length(valid)[0].equals(valid.collect(engine="cpu"))
+        )
+        var empty = frame.clear().lazy().select(strict)
+        assert_true(
+            execute_text_length(empty)[0].equals(empty.collect(engine="cpu"))
+        )
+        for row in [8, 9, 10, 11, 12, 13, 14, 16, 18, 19]:
+            var bad = frame.slice(row, 1).lazy().select(strict)
+            with assert_raises(contains="invalid `base64` encoding"):
+                _ = execute_text_length(bad)
+        var refused = ArcPointer(DeviceObservation())
+        query._plan._device_observation = refused
+        # One quartet fits, but a later eight-byte row needs 52 bytes.
+        query._plan._device_memory_limit = 50
+        with assert_raises(contains="budget"):
+            _ = execute_text_length(query)
+        assert_equal(refused[].completed_launches.load(), 0)
+
+
+# requires: metal
+def test_metal_base64_decode_binary_alphabet() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var rows = List[List[UInt8]]()
+    var valid = List[Bool]()
+    for i in range(256):
+        # All possible bytes as a symbol, as skipped whitespace, and
+        # after padding. Binary rows can contain invalid UTF-8.
+        rows.append([UInt8(i), 65, 65, 65])
+        rows.append([89, UInt8(i), 81, 61, 61])
+        rows.append([89, 81, 61, 61, UInt8(i)])
+        for _ in range(3):
+            valid.append(True)
+    var raw = StringColumn.from_bytes(rows, valid)
+    var frame = DataFrame([Series("value", raw^).with_dtype(DataType.BINARY)])
+    var query = frame.lazy().select(
+        col("value").bin().decode("base64", strict=False)
+    )
+    var expected = query.collect(engine="cpu")
+    query._plan._device_memory_limit = 4096
+    assert_true(execute_text_length(query)[0].equals(expected))

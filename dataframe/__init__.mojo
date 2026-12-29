@@ -69,6 +69,7 @@ from .expr import (
     rolling_corr,
     rolling_cov,
     concat_list,
+    list,
     array_inner_product,
     array_cosine_similarity,
     array_distance,
