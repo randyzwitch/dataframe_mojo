@@ -1,7 +1,7 @@
-"""Bind tuple fields independently, resolving dictionary labels without decoding rows."""
+"""Bind tuple fields independently, sharing label IDs across both sides."""
 
 from max.gpu.host import DeviceBuffer
-from dataframe import DataFrame, DataType, Series, StringColumn
+from dataframe import Column, DataFrame, DataType, Series, StringColumn
 from .accelerator.faults import data_fault
 from .accelerator.gpu.equijoin import encode_join_field
 from .accelerator.gpu.target import MetalContext
@@ -11,7 +11,54 @@ from .accelerator.gpu.typed_storage import NativeColumnAny
 from .dictionary_domain import group_dictionary_domain
 from .dictionary_group import _signed_group_codes
 from .dictionary_numeric_metadata import DICTIONARY_MAP_STORAGE_BYTES
+from .equijoin_plan import needs_join_labels
 from .group_keys import tuple_descriptor
+
+
+struct _JoinLabels(Movable):
+    """One exact UTF-8 domain per key pair, discarded after both binds."""
+
+    var ids: Dict[String, Int32]
+    var remaining: Int
+
+    def __init__(out self, budget: Int = DICTIONARY_MAP_STORAGE_BYTES):
+        self.ids = Dict[String, Int32]()
+        self.remaining = budget
+
+    def encode(
+        mut self, source: Series, *, probe_only: Bool = False
+    ) raises -> Series:
+        var codes = List[Int32](capacity=len(source))
+        var valid = List[Bool](capacity=len(source))
+        for part in source.chunks():
+            if not len(part):
+                continue
+            ref column = part._data[StringColumn]
+            for row in range(len(column)):
+                var present = column.is_valid(row)
+                valid.append(present)
+                if not present:
+                    codes.append(0)
+                    continue
+                var size = column._byte_length(row)
+                if size > DICTIONARY_MAP_STORAGE_BYTES:
+                    raise data_fault("UTF-8 join label exceeds lookup budget")
+                var label = String(column._get(row))
+                var code = self.ids.get(label, Int32(-1))
+                # Membership probes never match each other. An unseen
+                # label can keep -1, which cannot occur in the build.
+                if code < 0 and not probe_only:
+                    # Bound cardinality as well as label bytes. This charge
+                    # also keeps every assigned ID representable in Int32.
+                    if size + 32 > self.remaining:
+                        raise data_fault(
+                            "UTF-8 join domain exceeds lookup budget"
+                        )
+                    self.remaining -= size + 32
+                    code = Int32(len(self.ids))
+                    self.ids[label^] = code
+                codes.append(code)
+        return Series(source.name(), Column[Int32](codes^, valid))
 
 
 @fieldwise_init
@@ -27,11 +74,13 @@ struct JoinWindow(Copyable, Movable):
 
 struct JoinInputs(Movable):
     var windows: List[JoinWindow]
+    var mapped_sources: List[Series]
     var owners: List[NativeColumnAny]
     var lut: List[UInt64]
 
     def __init__(out self):
         self.windows = List[JoinWindow]()
+        self.mapped_sources = List[Series]()
         self.owners = List[NativeColumnAny]()
         self.lut = List[UInt64]()
 
@@ -47,6 +96,11 @@ struct JoinInputs(Movable):
         domain: UInt32 = UInt32.max,
         lookup: UInt32 = 0,
     ) raises:
+        # A device mapping borrows the host allocations. Newly interned
+        # IDs and bitmaps have no input frame keeping them alive. Retain
+        # their Series handles until the owning batch has synchronized.
+        if zero_copy:
+            self.mapped_sources.append(source.copy())
         var frame = DataFrame([source.copy()])
         var spans = numeric_views(
             frame,
@@ -94,6 +148,15 @@ struct JoinInputs(Movable):
         if probe.dtype() != DataType.STRING:
             self._bind(probe, field, False, 0, scope, zero_copy, empty)
             self._bind(build, field, True, 0, scope, zero_copy, empty)
+            return
+        if needs_join_labels(probe) or needs_join_labels(build):
+            # Either side can mix plain strings and local dictionaries.
+            # Intern full labels on both sides, never the physical codes.
+            var labels = _JoinLabels()
+            var p = labels.encode(probe)
+            var b = labels.encode(build)
+            self._bind(p, field, False, 0, scope, zero_copy, empty)
+            self._bind(b, field, True, 0, scope, zero_copy, empty)
             return
         # A single label union across both sides, independent of their chunk
         # boundaries or local code numbering. Only dictionary entries are read.
