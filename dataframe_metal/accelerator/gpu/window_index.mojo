@@ -4,6 +4,7 @@ from max.gpu.primitives import block, warp
 from std.bit import pop_count
 from std.memory import Pointer, bitcast
 from .asof_search import _bound
+from .rolling_by import window_start
 from .lexicographic_sort import compare_codes
 from .row_selection import ReadWords, WriteWords, TICKET_BLOCK
 
@@ -26,7 +27,12 @@ def clock_bounds(
         return
     var tick = ticks[unsafe_offset=Int(offset) + row]
     var lo = _bound[DType.int64](
-        ticks, Int(offset), 0, Int(length), tick + shift, closed_left == 0
+        ticks,
+        Int(offset),
+        0,
+        Int(length),
+        window_start(tick, shift),
+        closed_left == 0,
     )
     var hi = _bound[DType.int64](
         ticks, Int(offset), lo, Int(length), tick, closed_right != 0

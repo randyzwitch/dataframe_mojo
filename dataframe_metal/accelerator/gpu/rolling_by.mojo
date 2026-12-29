@@ -1,8 +1,28 @@
 """Integer rolling reductions over ordered timestamps."""
-from dataframe.time.calendar import civil_from_days, days_in_month
+from dataframe.time.calendar import (
+    civil_from_days,
+    days_from_civil,
+    days_in_month,
+)
 from max.gpu import global_idx
 from std.memory import Pointer, bitcast
 from .asof_search import _bound
+
+
+def window_start(tick: Int64, shift: Int64) -> Int64:
+    """Negative shifts are fixed ticks. Positive shifts count calendar months."""
+    if shift < 0:
+        return tick + shift
+    var date = civil_from_days(tick)
+    var index = date[0] * 12 + date[1] - 1 - shift
+    var year = index // 12
+    var month = index % 12 + 1
+    var day = min(date[2], days_in_month(year, month))
+    # Near Int64.max the intermediate day before the epoch correction
+    # can overflow. Move back five Gregorian cycles and restore them last.
+    if year > 1970:
+        return days_from_civil(year - 2000, month, day) + 5 * 146097
+    return days_from_civil(year, month, day)
 
 
 def rolling_int32_by(
@@ -34,18 +54,13 @@ def rolling_int32_by(
     var square_high = UInt64(0)
     # Search both endpoints independently so duplicates share the same window.
     var tick = ticks[unsafe_offset=Int(tick_offset) + row]
-    var lower = tick + shift
-    if shift == 0:
-        # Subtract one month, clamping the day to the preceding month.
-        # The planner has checked that the resulting Date fits Int64.
-        var date = civil_from_days(tick)
-        var january = date[1] == 1
-        var year = date[0] - Int64(january)
-        var month = Int64(12) if january else date[1] - 1
-        var length = days_in_month(year, month)
-        lower = tick - (length + max(Int64(0), date[2] - length))
     var begin = _bound[DType.int64](
-        ticks, Int(tick_offset), 0, Int(rows), lower, closed_left == 0
+        ticks,
+        Int(tick_offset),
+        0,
+        Int(rows),
+        window_start(tick, shift),
+        closed_left == 0,
     )
     var end = _bound[DType.int64](
         ticks, Int(tick_offset), begin, Int(rows), tick, closed_right != 0
@@ -115,7 +130,12 @@ def rolling_int32_quantile_by(
     var count = 0
     var tick = ticks[unsafe_offset=Int(tick_offset) + row]
     var begin = _bound[DType.int64](
-        ticks, Int(tick_offset), 0, Int(rows), tick + shift, closed_left == 0
+        ticks,
+        Int(tick_offset),
+        0,
+        Int(rows),
+        window_start(tick, shift),
+        closed_left == 0,
     )
     var end = _bound[DType.int64](
         ticks, Int(tick_offset), begin, Int(rows), tick, closed_right != 0
@@ -175,7 +195,12 @@ def rolling_int32_rank_by(
     var count = 0
     var tick = ticks[unsafe_offset=Int(tick_offset) + row]
     var begin = _bound[DType.int64](
-        ticks, Int(tick_offset), 0, Int(rows), tick + shift, closed_left == 0
+        ticks,
+        Int(tick_offset),
+        0,
+        Int(rows),
+        window_start(tick, shift),
+        closed_left == 0,
     )
     var end = _bound[DType.int64](
         ticks, Int(tick_offset), begin, Int(rows), tick, closed_right != 0

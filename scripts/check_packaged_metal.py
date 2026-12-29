@@ -47,6 +47,10 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_native_precision_and_rank_domains":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_calendar_window_clamping_and_statistics":
+            "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_window_index_and_extremes":
+            "tests.execution_modes.test_metal_rolling_by",
         "test_metal_window_order_sorted_clock_mixed_values":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_tree_fixed_extrema_nan_ties_and_memory":

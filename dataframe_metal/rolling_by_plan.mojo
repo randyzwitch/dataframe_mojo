@@ -129,12 +129,19 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         if clock._get(row) < clock._get(row - 1):
             return None
     var shifted = Offset(dtype, negate_period(op.text))
-    # Fixed windows always have a negative shift. Zero selects the
-    # single-month Date sum path in rolling_int32_by.
-    if shifted.months == -1 and shifted.ticks == 0:
-        if not dtype.is_date() or op.op != ROLLING_SUM_BY:
+    # A negative shift is a fixed tick delta. A positive shift counts
+    # whole months to subtract on Date. Month-end clamping preserves
+    # order for days, but not necessarily for sub-day timestamps.
+    var shift = shifted.ticks
+    if shifted.months:
+        if not dtype.is_date() or shift != 0 or shifted.months >= 0:
             return None
-    elif shifted.months != 0 or shifted.ticks >= 0:
+        # The full Int64 day domain spans fewer than 2^60 months.
+        # Bound the signed month arithmetic before calling Offset.apply.
+        if shifted.months < -(Int64(1) << 60):
+            return None
+        shift = -shifted.months
+    elif shift >= 0:
         return None
     var rows = len(times)
     var lo = 0
@@ -232,7 +239,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         by.text.copy(),
         expr._name.copy(),
         op.op,
-        shifted.ticks,
+        shift,
         min_samples,
         op.min_count,
         quantile,
