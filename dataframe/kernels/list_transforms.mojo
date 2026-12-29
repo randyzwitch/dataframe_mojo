@@ -178,6 +178,10 @@ def list_concat_inner(left: DataType, right: DataType) raises -> DataType:
         return right
     if right == DataType.NULL:
         return left
+    if left.is_list() and right.is_list():
+        # Lists of lists (from `list`) share the common type of their
+        # elements.
+        return DataType.list(list_concat_inner(left.inner(), right.inner()))
     if (
         (left.is_integer() or left.is_float())
         and (right.is_integer() or right.is_float())
@@ -1214,12 +1218,14 @@ def _diff(lists: ListColumn, n: Int) raises -> Series:
     )
 
 
-def _as_lists(value: Series, inner: DataType, rows: Int) raises -> ListColumn:
+def _as_lists(
+    value: Series, inner: DataType, rows: Int, whole: Bool = False
+) raises -> ListColumn:
     """A concat operand as a list column of `rows` rows with `inner`
-    elements: a non-list value becomes a one-element list, and a single
-    row is repeated."""
+    elements: a non-list value (any value when `whole`) becomes a
+    one-element list, and a single row is repeated."""
     var lists: ListColumn
-    if value.dtype().is_list():
+    if value.dtype().is_list() and not whole:
         lists = value.list_column()
     else:
         var count = len(value)
@@ -1313,16 +1319,21 @@ struct _ConcatJob(Job):
                     at += 1
 
 
-def list_concat(operands: List[Series], dtype: DataType) raises -> Series:
+def list_concat(
+    operands: List[Series], dtype: DataType, whole_last: Bool = False
+) raises -> Series:
     """Row-wise concatenation of list (or element) operands into `dtype`
-    lists; a null list operand makes the row null."""
+    lists; a null list operand makes the row null. With `whole_last` the
+    last operand is one element per row even when it is a list, so a null
+    there is a null element."""
     var inner = dtype.inner()
     var rows = 0
     for operand in operands:
         rows = max(rows, len(operand))
     var columns = List[ListColumn](capacity=len(operands))
-    for operand in operands:
-        columns.append(_as_lists(operand, inner, rows))
+    for k in range(len(operands)):
+        var whole = whole_last and k == len(operands) - 1
+        columns.append(_as_lists(operands[k], inner, rows, whole))
     if len(columns) == 1:
         return Series("", columns[0].copy())
     var views = List[_View](capacity=len(columns))

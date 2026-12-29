@@ -575,19 +575,29 @@ struct DataFrame(Copyable, Sized, Writable):
             result.append(values^)
         return result^
 
-    def iter_rows[named: Bool = False](self) -> RowIterator where not named:
+    def iter_rows[
+        named: Bool = False
+    ](self, *, buffer_size: Int = 512) -> RowIterator where not named:
         """Iterate owned row views, converting cells only when accessed.
 
         row[index] and row[name] return AnyValue and may raise a conversion
         error. row.to_list() materializes just that row. Views retain the
         source buffers, including after this frame or iterator is released.
         `iter_rows[named=True]()` yields name-to-value dictionaries instead.
+
+        `buffer_size` is how many rows a row-at-a-time reader of columnar
+        data would convert per batch. Views read the column buffers in
+        place, so there is no batch to size and it changes nothing.
         """
         return RowIterator(self)
 
-    def iter_rows[named: Bool](self) raises -> NamedRowIterator where named:
+    def iter_rows[
+        named: Bool
+    ](self, *, buffer_size: Int = 512) raises -> NamedRowIterator where named:
         """Iterate rows as name-to-value dictionaries, converted up front
-        (so a cell that cannot convert raises here)."""
+        (so a cell that cannot convert raises here). `buffer_size` changes
+        nothing: every row is converted before the first is returned, so
+        a conversion error cannot surface midway through the iteration."""
         return NamedRowIterator(self)
 
     def iter_columns(self) -> ColumnIterator:
@@ -3464,6 +3474,7 @@ struct DataFrame(Copyable, Sized, Writable):
         index: List[String],
         values: List[String],
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3482,6 +3493,11 @@ struct DataFrame(Copyable, Sized, Writable):
         `separator` (`v_x`). `index` defaults to every column not in `on`
         or `values`, and `values` to every column not in `on` or `index`;
         at least one must be given.
+
+        `maintain_order=False` would let the rows come in any order. The
+        aggregate table below already gives its groups in first-appearance
+        order, so that order is kept either way and the flag changes
+        nothing.
 
         `margins=True` adds totals, as pandas `pivot_table` does: a column
         named `margins_name` after each values column's block, reducing
@@ -3516,6 +3532,7 @@ struct DataFrame(Copyable, Sized, Writable):
         index: List[String],
         values: String,
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3538,6 +3555,7 @@ struct DataFrame(Copyable, Sized, Writable):
         *,
         index: List[String],
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3560,6 +3578,7 @@ struct DataFrame(Copyable, Sized, Writable):
         *,
         values: List[String],
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3582,6 +3601,7 @@ struct DataFrame(Copyable, Sized, Writable):
         *,
         values: String,
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3605,6 +3625,7 @@ struct DataFrame(Copyable, Sized, Writable):
         index: List[String],
         values: List[String],
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3628,6 +3649,7 @@ struct DataFrame(Copyable, Sized, Writable):
         index: List[String],
         values: String,
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3650,6 +3672,7 @@ struct DataFrame(Copyable, Sized, Writable):
         *,
         index: List[String],
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3672,6 +3695,7 @@ struct DataFrame(Copyable, Sized, Writable):
         *,
         values: List[String],
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,
@@ -3694,6 +3718,7 @@ struct DataFrame(Copyable, Sized, Writable):
         *,
         values: String,
         aggregate_function: String = "",
+        maintain_order: Bool = True,
         sort_columns: Bool = False,
         separator: String = "_",
         margins: Bool = False,

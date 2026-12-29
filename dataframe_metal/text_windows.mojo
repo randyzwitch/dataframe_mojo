@@ -15,6 +15,7 @@ comptime BASE64_WINDOW = 8
 comptime UNICODE_UPPER_WINDOW = 9
 comptime TEXT_SUMMARY_WINDOW = 10
 comptime REGEX_MATCHES_WINDOW = 11
+comptime BASE64_DECODE_WINDOW = 12
 
 
 def summary_blocks(rows: Int) -> Int:
@@ -22,6 +23,8 @@ def summary_blocks(rows: Int) -> Int:
 
 
 def text_output_bytes(rows: Int, bytes: Int, mode: Int) raises -> Int:
+    if mode == BASE64_DECODE_WINDOW:
+        return 3 * (bytes // 4)
     if mode == BASE64_WINDOW:
         # At most two padding input bytes per nonempty row.
         return checked_mul(
@@ -101,6 +104,13 @@ def _window_bytes(
             ),
         )
         return checked_add(owned, checked_add(output, offsets))
+    if mode == BASE64_DECODE_WINDOW:
+        var result = text_output_bytes(rows, bytes, mode)
+        # Offsets and input bytes on device. A length per row and the
+        # decoded byte span each have a device and a host buffer.
+        var device = checked_add(offsets, max(1, bytes))
+        device = checked_add(device, max(1, result))
+        return checked_add(checked_add(device, result), checked_mul(rows, 16))
     if mode == BASE64_WINDOW:
         var result = text_output_bytes(rows, bytes, mode)
         # Input and output offsets on device, output offsets on host.
@@ -157,7 +167,7 @@ def text_windows(
     var result = List[TextWindow]()
     if rows == 0:
         return result^
-    if mode < UTF8_FILTER_WINDOW or mode > REGEX_MATCHES_WINDOW:
+    if mode < UTF8_FILTER_WINDOW or mode > BASE64_DECODE_WINDOW:
         raise Error("Invalid bounded text window mode")
     var offsets = column.unsafe_offsets()
     var base_row = column.validity_offset()

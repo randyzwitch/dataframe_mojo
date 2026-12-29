@@ -111,6 +111,7 @@ from dataframe.vector.column_data_collection import (
     LimitBound,
     MaterializeFinish,
     MaterializeSink,
+    RawValues,
     append_raw,
     materialize_finish,
     raw_series,
@@ -999,7 +1000,7 @@ struct _Collector(Movable):
     var starts: List[Int]
     var rows: List[List[UInt32]]
     var parts: List[Series]
-    var raw: List[List[UInt8]]
+    var raw: List[RawValues]
     var raw_bits: List[List[UInt8]]
     var raw_physical: List[Int]
     # Per column, the column whose rows it shares (-1: its own).
@@ -1021,7 +1022,7 @@ struct _Collector(Movable):
         self.parts = List[Series](capacity=width)
         for c in range(width):
             self.parts.append(schema._columns[c].copy())
-        self.raw = List[List[UInt8]](length=width, fill=List[UInt8]())
+        self.raw = List[RawValues](length=width, fill=RawValues())
         self.raw_bits = List[List[UInt8]](length=width, fill=List[UInt8]())
         self.raw_physical = List[Int](length=width, fill=0)
         self.leaders = List[Int](length=width, fill=-1)
@@ -1175,14 +1176,12 @@ struct _Collector(Movable):
             size,
         )
 
-    def _raw_series(self, c: Int) raises -> Series:
-        """Column `c`'s raw values as a column of its schema type."""
-        return raw_series(
-            self.raw[c],
-            self.raw_bits[c],
-            self.raw_physical[c],
-            self.schema._columns[c],
-        )
+    def _raw_series(mut self, c: Int) raises -> Series:
+        """Column `c`'s raw values as a column of its schema type, which
+        takes their storage: the collector holds none of them after."""
+        var bits = List[UInt8]()
+        swap(bits, self.raw_bits[c])
+        return raw_series(self.raw[c].take(), bits^, self.schema._columns[c])
 
     def _so_far(self, c: Int, arena: ColumnArena) raises -> Series:
         """Column `c`'s rows collected so far, as values."""
@@ -1729,7 +1728,7 @@ struct _ChunkRunner(Movable):
                     )
                 )
             self.hand_batch()
-            self.materialize[0].begin(morsel)
+            self.materialize[0].begin(morsel, length)
 
     def _sinks_frames(self) -> Bool:
         """Whether the sink is a materialize sink, which takes a morsel's
@@ -2672,7 +2671,7 @@ def _steps_over_frame(
         ArcPointer(steps.copy()), schemas, joins, indexes, False
     )
     runner.materializes = True
-    runner.begin_sink(0)
+    runner.begin_sink(0, 0, frame.height())
     runner.begin_morsel()
     var source = _Columns.of_frame(runner.arena, frame)
     _ = runner.run(source^, 0)

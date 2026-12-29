@@ -18,6 +18,10 @@ from .row_filter_plan import plan_row_filter
 from .row_filter_reduce import enqueue_filter_mask, FilterMask
 
 
+# One device partial, its host copy and two placeholders.
+comptime PAIR_MIN_BYTES = 5 + 16 * PAIR_WORDS
+
+
 def _partials_on_device(
     scope: Scope,
     columns: Dict[String, NativeColumnAny],
@@ -25,6 +29,7 @@ def _partials_on_device(
     x: NativeColumn[DType.int32],
     y: NativeColumn[DType.int32],
     selection: Optional[DeviceBuffer[DType.uint32]],
+    packed: Bool,
 ) raises -> List[Int64]:
     comptime if not METAL_TARGET:
         raise Error("Resident paired statistics require Metal")
@@ -32,13 +37,23 @@ def _partials_on_device(
         var rows = x.length
         var filtered = len(region._plan._nodes) > 1
         var filter_plan = plan_row_filter(region)
-        if selection and (filtered or len(selection.value()) != rows):
+        var length = (rows + 31) // 32 if packed else rows
+        if (packed and not selection) or (
+            selection and (filtered or len(selection.value()) != length)
+        ):
             raise Error("Invalid resident pair selection")
         if filtered and not filter_plan:
             raise Error("Unsupported resident pair filter")
         if not rows:
             return List[Int64]()
         var groups = _partials(rows)
+        var live, _, budget = scope.info()
+        if budget >= 0:
+            # The kernel strides by the actual grid size. Retain at least
+            # one group so the reservation reports an insufficient budget.
+            groups = min(
+                groups, max(1, (budget - live - 5) // (16 * PAIR_WORDS))
+            )
         var words = groups * PAIR_WORDS
         var bytes = words * 8
         var scratch = _NativeReservation(
@@ -74,7 +89,8 @@ def _partials_on_device(
                 UInt32(groups * BLOCK_SIZE),
                 UInt32(Bool(xb))
                 | (UInt32(Bool(yb)) << 1)
-                | (UInt32(filtered or Bool(selection)) << 2),
+                | (UInt32(filtered or Bool(selection)) << 2)
+                | (UInt32(packed) << 3),
                 UInt32(x.validity_bit_offset),
                 UInt32(y.validity_bit_offset),
                 grid_dim=groups,
@@ -122,13 +138,40 @@ def paired_columns(exprs: List[Expr]) -> List[String]:
     return [exprs[0]._nodes[0].text.copy(), exprs[0]._nodes[1].text.copy()]
 
 
-def resident_pairs(
-    scope: Scope,
-    columns: Dict[String, NativeColumnAny],
-    region: LazyFrame,
-    exprs: List[Expr],
-    selection: Optional[DeviceBuffer[DType.uint32]] = None,
-) raises -> DataFrame:
+def group_pairs(
+    expressions: List[Expr],
+) raises -> Tuple[List[List[Expr]], List[Expr]]:
+    """Group matching ordered pairs while preserving all other outputs."""
+    var groups = List[List[Expr]]()
+    var ordinary = List[Expr]()
+    var names = Dict[String, Bool]()
+    for expression in expressions:
+        if not expression._nodes:
+            raise Error("Empty resident expression")
+        if expression._name in names:
+            raise Error("Duplicate resident output name")
+        names[expression._name] = True
+        ref nodes = expression._nodes
+        if nodes[len(nodes) - 1].op not in [CORR, COV]:
+            ordinary.append(expression.copy())
+            continue
+        if len(nodes) != 3 or nodes[0].op != COL or nodes[1].op != COL:
+            raise Error("Expected paired reductions on two columns")
+        var group = 0
+        while group < len(groups):
+            ref pair = groups[group][0]._nodes
+            if pair[0].text == nodes[0].text and pair[1].text == nodes[1].text:
+                break
+            group += 1
+        if group == len(groups):
+            groups.append(List[Expr]())
+        groups[group].append(expression.copy())
+    return (groups^, ordinary^)
+
+
+def checked_pair(
+    columns: Dict[String, NativeColumnAny], exprs: List[Expr]
+) raises -> List[String]:
     var pair = paired_columns(exprs)
     if not pair:
         raise Error(
@@ -137,6 +180,17 @@ def resident_pairs(
     for name in pair:
         if name not in columns or columns[name].logical != DataType.INT32:
             raise Error("Expected one pair of resident Int32 columns")
+    return pair^
+
+
+def resident_pairs(
+    scope: Scope,
+    columns: Dict[String, NativeColumnAny],
+    region: LazyFrame,
+    exprs: List[Expr],
+    selection: Optional[DeviceBuffer[DType.uint32]] = None,
+) raises -> DataFrame:
+    var pair = checked_pair(columns, exprs)
     var totals = List[Int128](length=PAIR_WORDS, fill=0)
     accumulate_pair(scope, columns, region, pair, selection, totals)
     return finish_pair(totals, exprs)
@@ -149,15 +203,21 @@ def accumulate_pair(
     pair: List[String],
     selection: Optional[DeviceBuffer[DType.uint32]],
     mut totals: List[Int128],
+    *,
+    start: Int = 0,
+    length: Int = -1,
+    packed: Bool = False,
 ) raises:
     """Accumulate uncentered sums so a window boundary cannot affect results."""
+    var rows = columns[pair[0]].length if length < 0 else length
     var parts = _partials_on_device(
         scope,
         columns,
         region,
-        columns[pair[0]]._storage[NativeColumn[DType.int32]],
-        columns[pair[1]]._storage[NativeColumn[DType.int32]],
+        columns[pair[0]]._storage[NativeColumn[DType.int32]].view(start, rows),
+        columns[pair[1]]._storage[NativeColumn[DType.int32]].view(start, rows),
         selection,
+        packed,
     )
     for at in range(0, len(parts), PAIR_WORDS):
         for i in range(PAIR_WORDS):

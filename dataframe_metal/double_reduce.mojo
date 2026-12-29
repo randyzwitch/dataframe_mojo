@@ -73,6 +73,8 @@ struct DoubleReductions(Copyable, Movable):
 
 def plan_double_reductions(
     region: LazyFrame,
+    *,
+    resident: Bool = False,
 ) raises -> Optional[DoubleReductions]:
     ref nodes = region._plan._nodes
     if (
@@ -137,7 +139,11 @@ def plan_double_reductions(
         extreme |= tree[1].op in [MIN, MAX, ARG_MIN, ARG_MAX]
     # Leave plain positional extrema and standalone counts on their
     # existing specialized paths. Mixed summaries share one field scan.
-    if not needs_summary and not (count and extreme):
+    if (
+        not needs_summary
+        and not (count and extreme)
+        and not (resident and extreme)
+    ):
         return None
     return DoubleReductions(columns^, outputs^)
 

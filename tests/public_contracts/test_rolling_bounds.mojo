@@ -146,3 +146,93 @@ def test_rolling_windows_over_row_ranges_match_a_sweep() raises:
                 ):
                     hi += 1
                 assert_equal(counts.value(row).value(), Int64(hi - lo), closed)
+
+
+def test_rolling_calendar_starts_can_move_backwards() raises:
+    from dataframe.vector.types import STANDARD_VECTOR_SIZE
+
+    for zoned in [True, False]:
+        # The last two rows are New York 01:59 EDT and 01:00 EST. A day
+        # earlier the same wall times are both EDT. For the naive clock
+        # March 30 at 22:00 and March 31 at 01:00 both clamp to Feb 29.
+        var times: List[Int64] = [
+            1730524500000,
+            1730526300000,
+            1730613540000,
+            1730613600000,
+        ]
+        if not zoned:
+            times = [1709200800000, 1709204400000, 1711836000000, 1711846800000]
+        var dtype = DataType.datetime("ms", "America/New_York" if zoned else "")
+        var period = String("1d" if zoned else "1mo")
+        var frame = DataFrame(
+            [
+                Series("t", Column[Int64](times.copy())).with_dtype(dtype),
+                Series("x", Column[Int32]([1, 2, 4, 8])),
+            ]
+        )
+        for closed in ["right", "both", "left", "none"]:
+            var expr = (
+                col("x").rolling_sum_by("t", period, closed, 0).alias("total")
+            )
+            var right = closed == "both" or closed == "right"
+            for shuffled in [False, True]:
+                var data = frame.take(
+                    [3, 0, 2, 1]
+                ) if shuffled else frame.copy()
+                var sums = data.lazy().select(expr).collect(engine="cpu")
+                assert_equal(
+                    sums.item(2, "total").int64(), Int64(4 if right else 0)
+                )
+                assert_equal(
+                    sums.item(0 if shuffled else 3, "total").int64(),
+                    Int64(15 if right else 7),
+                )
+        var stats = frame.select_exprs(
+            [
+                col("x").rolling_median_by("t", period).alias("median"),
+                col("x").rolling_var_by("t", period, ddof=0).alias("variance"),
+            ]
+        )
+        assert_equal(stats.item(3, "median").float64(), Float64(3))
+        assert_true(
+            abs(stats.item(3, "variance").float64() - Float64(7.1875)) < 1e-12
+        )
+        # The lower key of the next vector must also restart its sweep.
+        var ticks = List[Int64](length=STANDARD_VECTOR_SIZE + 1, fill=times[2])
+        ticks[0] = times[0]
+        ticks[1] = times[1]
+        ticks[STANDARD_VECTOR_SIZE] = times[3]
+        var wide = DataFrame(
+            [
+                Series("t", Column[Int64](ticks^)).with_dtype(dtype),
+                Series(
+                    "x",
+                    Column[Int32](
+                        List[Int32](length=STANDARD_VECTOR_SIZE + 1, fill=1)
+                    ),
+                ),
+            ]
+        )
+        var totals = wide.select(
+            col("x").rolling_sum_by("t", period).alias("total")
+        )
+        assert_equal(
+            totals.item(STANDARD_VECTOR_SIZE, "total").int64(),
+            Int64(STANDARD_VECTOR_SIZE + 1),
+        )
+
+    # A forward window can have its upper bound move back. January 30
+    # at 22:00 and January 31 at 01:00 both advance to February 29.
+    from dataframe.time.windows import rolling_bounds
+
+    var forward = Series(
+        "t",
+        Column[Int64](
+            [1706652000000, 1706662800000, 1709200800000, 1709204400000]
+        ),
+    ).with_dtype(DataType.datetime("ms"))
+    var groups: List[List[Int]] = [[0, 1, 2, 3]]
+    var bounds = rolling_bounds(forward, groups, "1mo", "0d", "right")
+    assert_equal(bounds[1][0], 4)
+    assert_equal(bounds[1][1], 2)

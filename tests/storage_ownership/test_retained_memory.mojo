@@ -11,6 +11,7 @@ from dataframe import (
     Series,
     StringColumn,
     StructColumn,
+    col,
 )
 from dataframe.storage.buffer import _Buffer
 from dataframe.storage.retained import RetainedBuffers
@@ -141,3 +142,56 @@ def test_retained_device_accounting_never_materializes_host_data() raises:
     usage.buffer(shared)
     assert_equal(usage.bytes, 8000)
     assert_equal(device[].copies.load(), Int64(1))
+
+
+def test_retained_pipeline_results_keep_about_their_rows() raises:
+    """A pipeline's computed or filtered numeric column keeps about its own
+    rows' storage, however many rows the morsels it came from held: room
+    sized for a morsel that a filter then mostly emptied is not kept with
+    the result, values or validity."""
+    var n = 300000
+    var keys = List[Int64](unsafe_uninit_length=n)
+    var values = List[Int64](unsafe_uninit_length=n)
+    var valid = List[Bool](length=n, fill=True)
+    for i in range(n):
+        keys[i] = Int64(i)
+        values[i] = Int64(3 * i)
+        if i % 7 == 0:
+            valid[i] = False
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int64](keys^)),
+            Series("x", Column[Int64](values^, valid)),
+        ]
+    )
+    var kept = (col("k") % 100) == 0
+    var doubled = (col("x") * 2).alias("y")
+    var filtered = frame.filter(kept).select("x")
+    var projected = (
+        frame.lazy()
+        .filter(kept.copy())
+        .select_exprs([doubled.copy()])
+        .collect()
+    )
+    var whole = frame.select_exprs([doubled.copy()])
+    for result in [filtered.copy(), projected.copy(), whole.copy()]:
+        var h = result.height()
+        # Every row's value and bit, with room to spare up to twice that.
+        assert_true(_frame_bytes(result) <= 2 * (8 * h + (h + 7) // 8) + 64)
+    assert_equal(filtered.height(), 3000)
+    assert_equal(projected.height(), 3000)
+    assert_equal(whole.height(), n)
+    var f = filtered.column("x").rechunk().int64()
+    var p = projected.column("y").rechunk().int64()
+    var w = whole.column("y").rechunk().int64()
+    for r in range(3000):
+        var i = 100 * r
+        assert_equal(f.is_valid(r), i % 7 != 0)
+        assert_equal(p.is_valid(r), i % 7 != 0)
+        if i % 7 != 0:
+            assert_equal(f._get(r), Int64(3 * i))
+            assert_equal(p._get(r), Int64(6 * i))
+    for i in range(0, n, 997):
+        assert_equal(w.is_valid(i), i % 7 != 0)
+        if i % 7 != 0:
+            assert_equal(w._get(i), Int64(6 * i))
