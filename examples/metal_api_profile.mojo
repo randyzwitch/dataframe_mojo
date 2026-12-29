@@ -2618,6 +2618,23 @@ def check_partitions() raises -> Int:
     fails += check(
         "dated_sum", dated_vec.lazy().select(x.ewm_sum_by(col("t"), "2d"))
     )
+    var event_clock = DataFrame(
+        [
+            vec.column("x"),
+            Series(
+                "t",
+                Column[Int64](
+                    [1730615400000, 1730611800000, 1730611800000, 1730617200000]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+        ]
+    )
+    fails += check(
+        "event_mean", event_clock.lazy().select(x.ewm_mean_by("t", "1h"))
+    )
+    fails += check(
+        "event_sum", event_clock.lazy().select(x.ewm_sum_by(col("t"), "1h"))
+    )
     fails += check(
         "replace_day",
         grid.lazy().select(col("day").dt().replace(day=lit(Int64(7)))),

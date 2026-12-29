@@ -279,7 +279,7 @@ key buffers remain on the CPU.
 | Partitioned windows | [Plan isolation](https://github.com/randyzwitch/dataframe_mojo/pull/2216) and [time groups](https://github.com/randyzwitch/dataframe_mojo/pull/2218) | The host partitions up to 65,536 rows by eight distinct non-null Int32 keys. Each partition runs through the supported rolling or tumbling reductions. Derived plans replace inputs without changing the source frames. |
 | Structured projections | [#2227](https://github.com/randyzwitch/dataframe_mojo/pull/2227), [#2228](https://github.com/randyzwitch/dataframe_mojo/pull/2228), [#2229](https://github.com/randyzwitch/dataframe_mojo/pull/2229) | Unnest one struct with Int32 fields. Pack two Float32 expressions with optional renaming, or replace one Int32 field by adding a literal. The host assembles the result. |
 | JSON and decimal values | [#2224](https://github.com/randyzwitch/dataframe_mojo/pull/2224), [#2225](https://github.com/randyzwitch/dataframe_mojo/pull/2225), [#2233](https://github.com/randyzwitch/dataframe_mojo/pull/2233), [#2236](https://github.com/randyzwitch/dataframe_mojo/pull/2236) | Encode one or two Int32 fields, parse integer tokens and simple decimal strings, or select one member from a flat unescaped JSON object. Parsing has host syntax checks. |
-| Calendar and decay | [#2222](https://github.com/randyzwitch/dataframe_mojo/pull/2222), [#2223](https://github.com/randyzwitch/dataframe_mojo/pull/2223), [#2235](https://github.com/randyzwitch/dataframe_mojo/pull/2235), [#2239](https://github.com/randyzwitch/dataframe_mojo/pull/2239), [#2244](https://github.com/randyzwitch/dataframe_mojo/pull/2244) | Float32 decay by sorted Date, replacement of one Date component, naive timestamps localized to a fixed offset, calendar-month truncation and Date-based monthly rolling sums. |
+| Calendar and decay | [#2222](https://github.com/randyzwitch/dataframe_mojo/pull/2222), [#2223](https://github.com/randyzwitch/dataframe_mojo/pull/2223), [#2235](https://github.com/randyzwitch/dataframe_mojo/pull/2235), [#2239](https://github.com/randyzwitch/dataframe_mojo/pull/2239), [#2244](https://github.com/randyzwitch/dataframe_mojo/pull/2244) | Float32 decay by Date or Datetime, replacement of one Date component, naive timestamps localized to a fixed offset, calendar-month truncation and Date-based monthly rolling sums. |
 | Updates and layout | [#2226](https://github.com/randyzwitch/dataframe_mojo/pull/2226), [#2231](https://github.com/randyzwitch/dataframe_mojo/pull/2231), [#2232](https://github.com/randyzwitch/dataframe_mojo/pull/2232) | One unique Int32 right key and one common Int32 payload for a left update. Widen an Int32 column before concatenation with Int64. Gather Int32 lists into fixed widths when valid lengths agree. |
 | Quantiles and logs | [#2230](https://github.com/randyzwitch/dataframe_mojo/pull/2230), [#2238](https://github.com/randyzwitch/dataframe_mojo/pull/2238), [#2242](https://github.com/randyzwitch/dataframe_mojo/pull/2242), [#2245](https://github.com/randyzwitch/dataframe_mojo/pull/2245) | Metal sorts 800-value buffers for Int32 t-digests up to 65,536 rows. Float32 binary logarithms, Int32 rolling order, trailing covariance and correlation, and raw entropy have separate paths. |
 | String operations | [#2234](https://github.com/randyzwitch/dataframe_mojo/pull/2234), [#2237](https://github.com/randyzwitch/dataframe_mojo/pull/2237), [#2240](https://github.com/randyzwitch/dataframe_mojo/pull/2240), [#2241](https://github.com/randyzwitch/dataframe_mojo/pull/2241) | One literal capture, Latin-1 and unified ideograph NFD, bounded Base64 encoding, and stable first-row selection on one UTF-8 key. Host dictionary assignment resolves collisions by comparing complete strings. |
@@ -305,6 +305,21 @@ key buffers remain on the CPU.
 | Device-limited sort | [Sort runs](https://github.com/randyzwitch/dataframe_mojo/pull/2171) | Eligible numeric, temporal and packed Boolean keys can mix types and chunk boundaries. Metal sorts each run within the device budget. A stable host merge retains up to the requested prefix per level and can still require memory proportional to the full row count. |
 | Trailing time windows | [Frame aggregation](https://github.com/randyzwitch/dataframe_mojo/pull/2173) and [expression projection](https://github.com/randyzwitch/dataframe_mojo/pull/2175) | Sum, mean, min or max of a direct Int32 column on sorted Date or naive Datetime, without grouping. Each aggregation submits separately. Up to 65,536 rows and 4,096 observations per window. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
+
+### Exponential weighting by time
+
+Use `col("price").ewm_mean_by("time", "1h")` or
+`col("price").ewm_sum_by("time", "1h")` with Float32 observations and a
+Date or Datetime clock. For a zoned Datetime the half-life measures elapsed
+time. The two occurrences of 01:30 when New York leaves daylight saving
+time are one hour apart. A one-hour half-life halves the earlier weight.
+
+Metal sorts out-of-order clocks stably, preserving ties. The host calculates
+decay factors, Metal applies the recurrence, and the host restores input
+order. Null values and null times leave the state unchanged and produce
+nulls. Separate chunks for the clock and values are supported. This route
+accepts a single unpartitioned expression, at most 16,384 rows and a time
+span that fits in signed 64-bit ticks. Months are invalid as a half-life.
 
 ### Named time zones
 

@@ -272,7 +272,7 @@ DEFAULTS = {
 ROUTES = {
     "WidenConcat": "Single-column Int32 with Int64, in either order. Device widening for at most 1,048,576 rows, host concatenation. Same-type append stays on the host.",
     "FrameUnpack": "One struct column with physical Int32 fields. Metal intersects the parent and child masks. The host preserves surrounding columns.",
-    "TimeDecay": "Float32 values ordered by a sorted Date index with a fixed half-life. Host decay factors and a device recurrence.",
+    "TimeDecay": "Float32 with Date or Datetime clocks up to 16,384 rows. Stable Metal ordering when needed, fixed elapsed decay factors on the host, and device recurrence.",
     "Digest": "Int32 input up to 65,536 rows. Metal sorts batches of 800 valid values. Host t-digest compression, interpolation and rounding return Int32. Parallel CPU sketches may differ within the published rank bound.",
     "ListWidth": "Int32 lists with lengths matching the requested array width on valid rows. At most 1,048,576 output slots.",
     "ReplaceDate": "Replace one year, month or day on Date with an integer literal. Invalid dates and computed replacements decline.",

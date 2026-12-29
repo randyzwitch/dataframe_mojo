@@ -10,6 +10,8 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.clock_ewm import clock_rows
+from .general_sort_plan import GeneralSort, plan_general_sort
+from .general_sort_reduce import _sorted_rows
 from .row_rolling_plan import _native_input
 from .row_selection_layout import row_scan_frame
 
@@ -21,6 +23,7 @@ struct ClockPlan(Copyable, Movable):
     var index: String
     var span: Float32
     var summed: Bool
+    var order: Optional[GeneralSort]
 
 
 def plan_clock_ewm(region: LazyFrame) raises -> Optional[ClockPlan]:
@@ -60,19 +63,41 @@ def plan_clock_ewm(region: LazyFrame) raises -> Optional[ClockPlan]:
     if (
         source.dtype() != DataType.FLOAT32
         or not _native_input[DType.float32](source)
-        or dates.dtype() != DataType.DATE
-        or dates.is_chunked()
-        or not dates._data.isa[Column[Int64]]()
+        or not (dates.dtype().is_date() or dates.dtype().is_datetime())
+        or not _native_input[DType.int64](dates)
     ):
         return None
-    ref stamps = dates._data[Column[Int64]]
-    var last = Int64(-2147483648)
-    for i in range(len(stamps)):
-        if stamps._valid(i):
+    # Use physical ticks for elapsed time, including for zoned instants.
+    # Missing values can skip any number of rows. Bound even the largest
+    # possible gap before subtracting two signed Int64 ticks.
+    var first = Int64.max
+    var last = Int64.min
+    var previous = Int64.min
+    var ordered = True
+    for chunk in dates.chunks():
+        if not len(chunk):
+            continue
+        ref stamps = chunk._data[Column[Int64]]
+        for i in range(len(stamps)):
+            if not stamps._valid(i):
+                continue
             var stamp = stamps._get(i)
-            if stamp < last or stamp > 2147483647:
-                return None
-            last = stamp
+            if stamp < previous:
+                ordered = False
+            previous = stamp
+            first = min(first, stamp)
+            last = max(last, stamp)
+    if Int128(last) - Int128(first) > Int128(Int64.max):
+        return None
+    var order = Optional[GeneralSort]()
+    if not ordered:
+        order = plan_general_sort(
+            frame.lazy().sort(
+                [index.copy()], nulls_last=True, maintain_order=True
+            )
+        )
+        if not order:
+            return None
     try:
         var span = ewm_half_life(tree[2].text, dates.dtype())
         return ClockPlan(
@@ -81,6 +106,7 @@ def plan_clock_ewm(region: LazyFrame) raises -> Optional[ClockPlan]:
             index.copy(),
             Float32(span),
             tree[2].text2 == "sum",
+            order^,
         )
     except:
         return None
@@ -90,6 +116,7 @@ def _weighted(
     scope: Scope,
     source: Series,
     dates: Series,
+    order: List[UInt32],
     plan: ClockPlan,
     mut times: HandoffTimings,
 ) raises -> Series:
@@ -99,6 +126,9 @@ def _weighted(
     var staging = n * 23
     if source.is_chunked():
         staging += n * 4 + (n + 7) // 8
+    if dates.is_chunked():
+        staging += n * 8 + (n + 7) // 8
+    staging += 4 * len(order)
     var reservation = _NativeReservation(
         scope, staging + n * 14, owned=n * 14, staging=staging
     )
@@ -106,20 +136,24 @@ def _weighted(
     ref column = flat._data[Column[Float32]]
     var values = List[Float32](length=n, fill=0)
     var valid = List[UInt8](length=n, fill=0)
-    ref stamps = dates._data[Column[Int64]]
+    var clock = dates.rechunk()
+    ref stamps = clock._data[Column[Int64]]
     var ratios = List[Float64](length=n, fill=1)
     var dp = ratios.unsafe_ptr()
     var last = Int64(0)
     var started_rows = False
     for i in range(n):
-        if column._valid(i) and stamps._valid(i):
-            var stamp = stamps._get(i)
+        var row = Int(order[i]) if order else i
+        if row >= n:
+            raise Error("Metal EWM sort ticket out of range")
+        if column._valid(row) and stamps._valid(row):
+            var stamp = stamps._get(row)
             dp[unsafe_offset=i] = (Float32(stamp - last) / plan.span).cast[
                 DType.float64
             ]() if started_rows else Float64(0)
             last = stamp
             started_rows = True
-            values[i] = column._get(i)
+            values[i] = column._get(row)
             valid[i] = 1
     # Match window_ewm vector and tail rounding before device execution.
     var scale = -log(Float64(2))
@@ -184,8 +218,16 @@ def _weighted(
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
     var live = List[Bool](length=n, fill=False)
-    for i in range(n):
-        live[i] = mask[i] != 0
+    if order:
+        # Reuse the upload buffer now that the queue has synchronized.
+        for i in range(n):
+            var row = Int(order[i])
+            values[row] = result[i]
+            live[row] = mask[i] != 0
+        swap(result, values)
+    else:
+        for i in range(n):
+            live[i] = mask[i] != 0
     var series = Series(plan.output, Column[Float32](result^, live))
     _ = (
         decay^,
@@ -228,8 +270,21 @@ def execute_clock_ewm(
         )
         _ = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
+        var order = List[UInt32]()
+        if plan.order:
+            ref sort = plan.order.value()
+            if sort.compact:
+                order = _sorted_rows[DType.uint32](
+                    scope, frame, sort, len(source), False, times
+                )
+            else:
+                order = _sorted_rows[DType.uint64](
+                    scope, frame, sort, len(source), False, times
+                )
+            if len(order) != len(source):
+                raise Error("Incomplete Metal EWM clock order")
         var result = _weighted(
-            scope, source, frame.column(plan.index), plan, times
+            scope, source, frame.column(plan.index), order, plan, times
         )
         scope.mark_success()
         return (DataFrame([result^]), times^)
