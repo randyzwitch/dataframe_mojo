@@ -246,3 +246,103 @@ def test_metal_regex_replace_budget() raises:
     with assert_raises(contains="budget"):
         _ = execute_utf8_filter(query, plan_utf8_filter(query).value())
     assert_equal(stats[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_literal_replacement_columns_preserve_row_alignment() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.testing import assert_false
+
+    var runtime = require_metal()
+    var body = Series(
+        "s",
+        StringColumn(
+            [
+                "skip",
+                "aaaaa",
+                "aa",
+                "éaaé",
+                "none",
+                "gone",
+                "",
+                "a.a",
+                "aaaa",
+                "aa",
+            ],
+            [True, True, True, True, True, False, True, True, True, True],
+        ),
+    ).slice(1, 9)
+    var values = Series(
+        "v",
+        StringColumn(
+            ["skip", "skip", "$1", "", "🙂", "hidden", "!", "z", "$$", "a", "é"],
+            [True, True, True, True, True, False, True, True, True, True, True],
+        ),
+    ).slice(2, 9)
+    var frame = DataFrame(
+        [
+            Series._from_chunks([body.slice(0, 3), body.slice(3, 6)]),
+            Series._from_chunks(
+                [values.slice(0, 1), values.slice(1, 5), values.slice(6, 3)]
+            ),
+        ]
+    )
+    var s = col("s").str()
+    var v = col("v")
+    for expr in [
+        s.replace("aa", v),
+        s.replace("aa", v, n=2),
+        s.replace("aa", v, n=0),
+        s.replace("aa", v, n=-2),
+        s.replace_all("aa", v),
+        s.replace_all("é", v),
+        s.replace_all(".", v, literal=True),
+        s.replace_all("missing", v),
+    ]:
+        var q = frame.lazy().select(expr.alias("result"))
+        var expected = q.collect(engine="cpu", optimize=False, streaming=False)
+        var actual, report = q.profile(accelerator=runtime)
+        assert_true(actual.equals(expected))
+        assert_true(actual.item(3, "result").is_null())
+        assert_true(actual.item(4, "result").is_null())
+        assert_equal(
+            report.item(report.height() - 1, "result_device").string(), "metal"
+        )
+        var offered = plan_text_replace(q)
+        assert_true(Bool(offered))
+        var obs = ArcPointer(DeviceObservation())
+        q._plan._device_observation = obs
+        q._plan._device_memory_limit = 61
+        assert_true(
+            execute_text_replace(q, offered.value())[0].equals(expected)
+        )
+        assert_true(obs[].completed_launches.load() >= 4)
+        assert_true(obs[].peak_reserved_bytes.load() <= 61)
+        var empty = frame.clear().lazy().select(expr.alias("result"))
+        var empty_plan = plan_text_replace(empty)
+        assert_true(Bool(empty_plan))
+        assert_true(
+            execute_text_replace(empty, empty_plan.value())[0].equals(
+                empty.collect(engine="cpu")
+            )
+        )
+    for expr in [
+        s.replace_all("", v),
+        s.replace_all("a+", v),
+        s.replace_all("a", v.str().to_lowercase()),
+    ]:
+        assert_false(Bool(plan_text_replace(frame.lazy().select(expr))))
+    for width in [256, 257]:
+        var other = DataFrame(
+            [
+                Series("s", StringColumn(["a", "aa"])),
+                Series("v", StringColumn(["b", String("x") * width])),
+            ]
+        )
+        var q = other.lazy().select(s.replace_all("a", v))
+        var offered = plan_text_replace(q)
+        assert_equal(Bool(offered), width == 256)
+        if offered:
+            var out = execute_text_replace(q, offered.value())[0].copy()
+            assert_true(out.equals(q.collect(engine="cpu")))
+            assert_equal(out.item(1, "s").string().byte_length(), 512)
