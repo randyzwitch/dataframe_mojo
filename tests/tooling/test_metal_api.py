@@ -15,7 +15,7 @@ class SignatureInventoryTests(unittest.TestCase):
             key = "StrNamespace", name
             route = "LiteralReplace" if name.startswith("replace") else "Text"
             signature = f"def {name}(self, {argument}: Expr) -> Expr"
-            expected = "Host" if name.startswith("replace") else "RowText"
+            expected = "RowReplace" if name.startswith("replace") else "RowText"
             self.assertEqual(signature_route(key, route, signature), expected)
             fixed = signature.replace(": Expr", ": String")
             self.assertEqual(signature_route(key, route, fixed), route)

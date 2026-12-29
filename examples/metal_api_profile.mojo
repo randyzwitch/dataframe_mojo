@@ -2949,15 +2949,18 @@ def check_partitions() raises -> Int:
         False,
     )
     fails += check(
-        "row_replace_cpu",
+        "row_replace",
         row_text.lazy().select(body_text.replace("b", part_text, literal=True)),
-        False,
     )
     fails += check(
-        "row_replace_all_cpu",
+        "row_replace_all",
         row_text.lazy().select(
             body_text.replace_all("b", part_text, literal=True)
         ),
+    )
+    fails += check(
+        "row_regex_replace_cpu",
+        row_text.lazy().select(body_text.replace_all("a+", part_text)),
         False,
     )
     fails += check(
