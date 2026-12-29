@@ -219,6 +219,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_replace",
         "test_metal_literal_replacement_limits_unicode_aliases_and_nulls":
             "tests.execution_modes.test_metal_text_replace",
+        "test_metal_row_regex_patterns":
+            "tests.execution_modes.test_metal_row_text",
+        "test_metal_row_regex_preflight":
+            "tests.execution_modes.test_metal_row_text",
         "test_metal_row_text_independent_slices_and_nulls":
             "tests.execution_modes.test_metal_row_text",
         "test_metal_row_text_preflights_late_pairs":
