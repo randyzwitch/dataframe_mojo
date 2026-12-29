@@ -171,8 +171,9 @@ joins. Two tables are paired row by row only when no equality connects them.
   it raises an error.
 - A subquery may read the query around it. It is planned as a join: `EXISTS`
   and `IN` as a semi or anti join, and a value as a group-by on the columns
-  it compares, joined back. Some shapes have no such plan yet and
-  [raise an error](#subqueries-that-read-the-outer-query).
+  it compares, joined back. After `GROUP BY` it may read the grouping keys,
+  and is planned the same way against the groups. Some shapes have no such
+  plan yet and [raise an error](#subqueries-that-read-the-outer-query).
 
 ### Set operations, ORDER BY and LIMIT
 
@@ -317,20 +318,23 @@ or another window, is an error in SQL itself; filter by a window with
 
 Tracked in [#1902](https://github.com/randyzwitch/dataframe_mojo/issues/1902).
 
-- From a query that is itself grouped, as in a correlated subquery in
-  `HAVING` or in the SELECT list of a `GROUP BY` query.
-- `EXISTS`, `IN` or `ANY`/`ALL` whose subquery has `LIMIT`, `GROUP BY`,
-  `HAVING` or an aggregate in its SELECT list.
-- A subquery with window functions, `QUALIFY`, `DISTINCT ON` or no `FROM`.
+- A subquery that reads a query more than one level out, as a subquery
+  inside a subquery that reads the outermost table.
+- After `GROUP BY`, a subquery with an aggregate of the outer query's
+  columns, as `(SELECT count(*) FROM u WHERE u.i < max(t.i))`. Reading the
+  grouping keys works.
+- `EXISTS` whose subquery has `OFFSET`, `GROUP BY ALL` or grouping sets.
+- `IN` or `ANY`/`ALL` whose subquery has `LIMIT`, `OFFSET`, `GROUP BY` or
+  `HAVING`. One aggregate without those works.
+- A subquery with window functions, `QUALIFY` or `DISTINCT ON`, and one
+  without `FROM` that has `GROUP BY`, `HAVING`, `LIMIT` or an aggregate.
 - A value subquery with `GROUP BY ALL` or grouping sets, with a `LIMIT`
-  other than 1, or whose `GROUP BY`, `HAVING` or `ORDER BY` reads the outer
-  query.
+  other than 1, or whose `GROUP BY` or `ORDER BY` reads the outer query, or
+  whose `HAVING` does with `GROUP BY`.
 - A value subquery that compares the outer query other than by `=`, or
   selects its columns, and also has `GROUP BY`, `HAVING` or `LIMIT`.
 - A count-like value subquery (one that is not null over no rows) whose
-  SELECT expression also reads the outer row.
-- `x IN (subquery)` used as a value inside a larger expression (for example
-  under `OR` in SELECT) when the subquery reads the outer query.
+  aggregate reads the outer row, as `count(u.k + t.j)`.
 
 ## Checking a query against DuckDB
 
