@@ -96,6 +96,12 @@ def contracts():
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_nested_and_temporal":
             "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_base64_decode_rows":
+            "tests.execution_modes.test_metal_text_lengths",
+        "test_metal_base64_decode_binary_alphabet":
+            "tests.execution_modes.test_metal_text_lengths",
+        "test_metal_base64_encode_rows":
+            "tests.execution_modes.test_metal_text_lengths",
         "test_metal_text_validity_summary_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_binary_validity_windows":

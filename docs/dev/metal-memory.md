@@ -614,3 +614,19 @@ more time with sparse matches. The combined query uploads score data
 across the whole input. The split query only gathers scores for rows
 that passed the prefix test. The 1 MiB cap traded lower reservations
 for more windows and waits.
+
+### Base64 decoding
+
+The decoder processes contiguous String or Binary chunks in row windows.
+For a window with N rows and B source bytes, it reserves 8 × (N + 1)
+bytes for input offsets, at least one byte for the input payload and
+8 × N bytes on both host and device for decoded lengths. The output
+buffer on each side holds at most 3 × floor(B / 4) bytes, with a
+one-byte minimum on the device. The host compacts the decoded spans
+into the final Binary column and applies validity. A malformed row
+raises in strict mode and becomes null otherwise.
+
+Each quartet consumes at least four bytes even when whitespace is
+present. Rounding the input offsets down to quartet boundaries gives
+nonoverlapping output spans without an additional sizing kernel. One
+row must fit the budget. All chunks are checked before the first launch.

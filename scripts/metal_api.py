@@ -420,7 +420,7 @@ ROUTES = {
     "Runs": "Consecutive Int32 or Int64 runs. Metal finds the starts in overlapping windows. The host produces labels or length and first-value structs.",
     "Dot": "Two contiguous equal-width arrays of Int32 or Float32 elements with widths up to 4096. Checked product overflow or exceptional Float32 arithmetic can require CPU evaluation.",
     "Trim": "Direct trim of one UTF-8 affix or a set of code points at either or both ends. Literals up to 256 bytes, device bounds and host string assembly.",
-    "Hex": "Encode or decode hexadecimal text or bytes in bounded windows, including nullable or strict malformed-input behavior. Standard Base64 encoding is also supported. Base64 decoding stays on CPU.",
+    "Hex": "Encode or decode hexadecimal text or bytes in bounded windows, including nullable or strict malformed-input behavior. Standard padded Base64 uses bounded windows for encoding and decoding. Invalid input raises in strict mode or yields null.",
     "Preview": "One head, limit, slice, tail or gather_every after supported row filters. Device selection is windowed. Host ranks select the requested positions before payload gathering.",
     "Reverse": "Direct frame or column reversal with chunked native integers through 64 bits or Float16 and Float32. The device reverses values and validity in bounded windows.",
     "Replace": "For UTF-8 literals see TextMapping. An Int32 replace with at most 32 literal mappings. Strict replacement also needs a scalar literal default and explicit Int32 output.",
