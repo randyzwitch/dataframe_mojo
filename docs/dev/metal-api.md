@@ -76,6 +76,14 @@ row. The host applies validity, gathers filtered rows in input order and
 reserves four ticket bytes per input row for a filter. Automatic placement
 has no cost estimate.
 
+With `contains(col("part"))`, each row chooses a regular expression.
+The host compiles a table of up to 128 distinct live patterns per plan,
+with up to 4 MiB of bytecode in total. The existing 64-instruction
+limit applies to each program. Metal selects the program for each row
+and returns one byte per result. Invalid syntax gives a null when
+`strict=False`. Strict errors, valid programs outside the supported
+subset and tables over either limit go to the CPU before any launch.
+
 The two expression overloads for replacement can read a different value
 from each row. For example, `col("body").str().replace_all("x", col("name"))`
 uses a fixed nonempty literal. The pattern and each replacement may use
@@ -83,7 +91,7 @@ up to 256 bytes. Metal finds non-overlapping matches. The host inserts
 the corresponding UTF-8 bytes, propagating nulls even on rows without a
 match. Source and replacement chunks can have different boundaries.
 The existing 1 MiB expansion bound per window uses the widest replacement
-in the input. Per-row regexes, computed arguments and regex capture
+in the input. Computed arguments and regex capture
 expansion with a column of replacement values stay on CPU.
 
 The three new overloads of `list` in [#2406](https://github.com/randyzwitch/dataframe_mojo/pull/2406)

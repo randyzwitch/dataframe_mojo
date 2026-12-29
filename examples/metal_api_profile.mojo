@@ -3043,9 +3043,14 @@ def check_partitions() raises -> Int:
         row_text.lazy().filter(body_text.contains(part_text, literal=True)),
     )
     fails += check(
-        "row_regex_cpu",
+        "row_regex",
         row_text.lazy().select(body_text.contains(part_text)),
-        False,
+    )
+    fails += check(
+        "row_regex_filter",
+        row_text.lazy().filter(
+            body_text.contains(part_text, strict=False).not_()
+        ),
     )
     fails += check(
         "row_replace",
