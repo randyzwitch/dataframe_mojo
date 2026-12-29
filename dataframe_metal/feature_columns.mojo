@@ -11,6 +11,17 @@ from .materialize_projection import plan_projection, execute_projection
 from .text_lengths import plan_text_length, execute_text_length
 from .utf8_literal_predicate import plan_utf8_filter, execute_utf8_filter
 from .list_positions import plan_list_position, execute_list_position
+from .row_shift_plan import plan_row_shift
+from .row_shift_reduce import execute_row_shift
+from .row_rolling_plan import plan_row_rolling
+from .row_rolling_reduce import execute_row_rolling
+from .rolling_by_plan import plan_rolling_by
+from .rolling_by import execute_rolling_by
+from .rolling_extrema_plan import plan_rolling_extrema
+from .rolling_extrema_reduce import execute_rolling_extrema
+from .clock_ewm import plan_clock_ewm, execute_clock_ewm
+from .ewm import plan_ewm, execute_ewm
+from .interpolation import plan_interpolation, execute_interpolation
 
 
 def _single_feature(region: LazyFrame, expression: Expr) -> LazyFrame:
@@ -21,6 +32,18 @@ def _single_feature(region: LazyFrame, expression: Expr) -> LazyFrame:
     root.kind = SELECT
     root.exprs = [expression.copy()]
     return one^
+
+
+def window_feature(one: LazyFrame) raises -> Bool:
+    return (
+        Bool(plan_row_shift(one))
+        or Bool(plan_row_rolling(one))
+        or Bool(plan_rolling_extrema(one))
+        or Bool(plan_rolling_by(one))
+        or Bool(plan_clock_ewm(one))
+        or Bool(plan_ewm(one))
+        or Bool(plan_interpolation(one))
+    )
 
 
 def supports_features(region: LazyFrame) raises -> Bool:
@@ -43,6 +66,7 @@ def supports_features(region: LazyFrame) raises -> Bool:
     var columns = row_scan_frame(region, 0).columns()
     var names = List[String]()
     var device = False
+    var windows = False
     for expression in root.exprs:
         if expression._name in names or not expression._nodes:
             return False
@@ -62,8 +86,14 @@ def supports_features(region: LazyFrame) raises -> Bool:
             or plan_double_projection(one)
             or plan_projection(one)
         ):
-            return False
+            if not window_feature(one):
+                return False
+            windows = True
         device = True
+    # Keep native multi-output plans together when they already cover
+    # the complete query, including their existing calibration keys.
+    if windows and (plan_row_rolling(region) or plan_row_shift(region)):
+        return False
     return device
 
 
@@ -87,6 +117,23 @@ def _evaluate_feature(
     var projection = plan_projection(one)
     if projection:
         return execute_projection(one, projection.value(), zero_copy)
+    if plan_row_shift(one):
+        return execute_row_shift(one, zero_copy)
+    if plan_row_rolling(one):
+        return execute_row_rolling(one, zero_copy)
+    if plan_rolling_extrema(one):
+        return execute_rolling_extrema(one, zero_copy)
+    if plan_rolling_by(one):
+        return execute_rolling_by(one, zero_copy)
+    var clock = plan_clock_ewm(one)
+    if clock:
+        return execute_clock_ewm(one, clock.value())
+    var weighted = plan_ewm(one)
+    if weighted:
+        return execute_ewm(one, weighted.value())
+    var interpolated = plan_interpolation(one)
+    if interpolated:
+        return execute_interpolation(one, interpolated.value())
     raise Error("Metal unsupported feature column")
 
 

@@ -165,3 +165,118 @@ def test_metal_float64_siblings_preserve_input_and_budget() raises:
             )
         )
     )
+
+
+# requires: metal
+def test_metal_window_features_preserve_sources_and_routing() raises:
+    from std.testing import assert_raises
+    from dataframe_metal.handoff import region_key
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var frame = DataFrame(
+        [
+            Series(
+                "x",
+                Column[Int32](
+                    [1, 2, 3, 4, 5, 6], [True, True, False, True, True, True]
+                ),
+            ),
+            Series("s", StringColumn(["abc", "猫", "d", "", "a", "ab"])),
+            Series("d", Column[Int64]([0, 1, 1, 2, 3, 5])).with_dtype(
+                DataType.DATE
+            ),
+            Series("p", Column[Float64]([8, 7, 6, 5, 4, 3])),
+            Series("w", Column[Float32]([1, 1, 1, 1, 1, 1])),
+        ]
+    )
+    var x = col("x")
+    var p = col("p")
+    var w = col("w")
+    var features: List[Expr] = [
+        x.shift(1).alias("x"),
+        x.alias("original"),
+        x.shift(-1).alias("lead"),
+        x.rolling_mean(3, 1).alias("average"),
+        x.rolling_sum_by("d", "2d", "both").alias("total"),
+        p.rolling_min(2, 1).alias("minimum"),
+        p.rolling_rank(3, "dense", min_samples=1).alias("rank"),
+        p.rolling_median_by("d", "2d").alias("median"),
+        col("s").str().len_bytes().alias("bytes"),
+        x.interpolate("nearest").alias("filled"),
+        w.ewm_mean(alpha=0.5, adjust=False).alias("decay"),
+        w.ewm_mean_by("d", "1d").alias("time_decay"),
+    ]
+    for query in [
+        frame.lazy().select_exprs(features),
+        frame.lazy().with_columns(features),
+    ]:
+        assert_true(supports_features(query))
+        var cpu = query.collect(engine="cpu")
+        var direct = execute_features(query, False)[0].copy()
+        assert_true(direct.equals(cpu))
+        assert_true(direct.item(0, "x").is_null())
+        assert_equal(direct.item(0, "original").int32(), Int32(1))
+        assert_equal(direct.item(1, "lead").is_null(), True)
+        assert_equal(direct.item(1, "total").int64(), Int64(3))
+        var profile = query.profile(accelerator=runtime)
+        assert_true(profile[0].equals(cpu))
+        var last = profile[1].height() - 1
+        assert_equal(profile[1].item(last, "result_device").string(), "metal")
+        assert_true(
+            profile[1].item(last, "gpu_completed_launches").int64() >= 11
+        )
+        # An explicit runtime enforces its budget. A failed request must
+        # not leave the limit or a partial output on the original query.
+        with assert_raises(contains="memory budget before submission"):
+            _ = query.profile(accelerator=MetalRuntime(memory_limit_bytes=1))
+        var automatic = query.profile(engine="auto")
+        assert_true(automatic[0].equals(cpu))
+        var retry = query.profile(accelerator=runtime)
+        assert_true(retry[0].equals(cpu))
+        assert_equal(
+            retry[1].item(retry[1].height() - 1, "result_device").string(),
+            "metal",
+        )
+    var lag = frame.lazy().select_exprs(
+        [x.shift(1).alias("previous"), x.rolling_mean(2, 1).alias("mean")]
+    )
+    var longer = frame.lazy().select_exprs(
+        [x.shift(1).alias("previous"), x.rolling_mean(4, 1).alias("mean")]
+    )
+    assert_true(region_key(lag) != region_key(longer))
+    assert_false(
+        supports_features(
+            frame.lazy().select_exprs(
+                [
+                    x.rolling_sum(2, 1).alias("sum"),
+                    x.rolling_mean(2, 1).alias("avg"),
+                ]
+            )
+        )
+    )
+    assert_false(
+        supports_features(
+            frame.lazy().select_exprs(
+                [x.shift(1).alias("v"), p.rolling_min(3, 1).alias("v")]
+            )
+        )
+    )
+    assert_false(
+        supports_features(
+            frame.lazy().select_exprs(
+                [
+                    x.shift(1).alias("v"),
+                    x.rolling_mean(2, weights=[1, 2]).alias("weighted"),
+                ]
+            )
+        )
+    )
+    assert_false(
+        supports_features(
+            frame.lazy().select_exprs(
+                [x.shift(1).alias("v"), x.sum().alias("sum")]
+            )
+        )
+    )

@@ -68,6 +68,8 @@ def contracts():
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_membership_labels_nan_signed_zero_and_null_components":
             "tests.execution_modes.test_metal_semijoin",
+        "test_metal_window_features_preserve_sources_and_routing":
+            "tests.execution_modes.test_metal_feature_columns",
         "test_metal_double_summary_extrema_special_values_and_ties":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":

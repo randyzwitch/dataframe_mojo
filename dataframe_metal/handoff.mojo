@@ -30,7 +30,12 @@ from dataframe.series import Series
 from .filter_plan import FilterSum, plan_region, plan_handoff_sum
 from .row_selection_layout import row_scan_frame
 from .cast_columns import promotion_side, execute_promotion
-from .feature_columns import supports_features, execute_features
+from .feature_columns import (
+    supports_features,
+    execute_features,
+    _single_feature,
+    window_feature,
+)
 from dataframe.expr import LIST_CONTAINS
 from .nested_fields import plan_nested_fields, execute_nested_fields
 from .list_positions import plan_list_position, execute_list_position
@@ -499,7 +504,24 @@ def region_key(region: LazyFrame) raises -> String:
     if promotion_side(region) >= 0:
         return String("concat_int32_int64:v1")
     if supports_features(region):
+        # Do not reuse a cheap projection's calibration for a window.
+        # Each window contributes its usual single-operator identity.
+        var key = String()
+        ref expressions = region._plan._nodes[1].exprs
+        for i in range(len(expressions)):
+            if len(expressions[i]._nodes) > 1:
+                var one = _single_feature(region, expressions[i])
+                if window_feature(one):
+                    key += ":" + String(i) + "/" + _operator_region_key(one)
+        if key.byte_length():
+            return (
+                String("window_features:v1:") + String(len(expressions)) + key
+            )
         return String("feature_columns:v1")
+    return _operator_region_key(region)
+
+
+def _operator_region_key(region: LazyFrame) raises -> String:
     var window = plan_rolling_extrema(region)
     if window:
         if window.value().uses_tree():

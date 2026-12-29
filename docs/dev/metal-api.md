@@ -183,7 +183,7 @@ key buffers remain on the CPU.
 | Nested extrema | Min, max and the first position of either extremum [#2058](https://github.com/randyzwitch/dataframe_mojo/pull/2058). | Native Int32 children in lists and arrays. One list can contain at most 65,536 items. Host code handles parent validity. |
 | Literal search | UTF-8 find reports the byte offset of the first match. Count advances past each match [#2059](https://github.com/randyzwitch/dataframe_mojo/pull/2059). | Direct literal patterns up to 256 bytes. Empty literals match every code point boundary. See the regex rows below for nonliteral search. |
 | Nested totals | Direct Int32 list or array sum and mean [#2060](https://github.com/randyzwitch/dataframe_mojo/pull/2060). | Same bounded child scans as nested extrema. The host divides the Int64 total by the count for means. Null parents stay null. Empty or all-null inputs have zero sum and null mean. |
-| Independent features | Mixed select and with_columns over supported numeric, text, date and nested fields [#2062](https://github.com/randyzwitch/dataframe_mojo/pull/2062). | Each computed output must have a length-preserving route, including eligible Float64 arithmetic, classification and comparisons. Separate dispatches can read the same input more than once. Siblings see the original frame. |
+| Independent features | Mixed select and with_columns over supported numeric, text, date and nested fields [#2062](https://github.com/randyzwitch/dataframe_mojo/pull/2062). | Each computed output must have a length-preserving route, including eligible Float64 arithmetic, classification, comparisons and [window features](#window-features-in-one-projection). Separate dispatches can read the same input more than once. Siblings see the original frame. |
 | Grouped head and tail | Select the first or last rows per group [#2063](https://github.com/randyzwitch/dataframe_mojo/pull/2063). | Direct frame lowering only. Metal sorts stable row positions. The host finds equal runs, restores group encounter order and gathers rows. |
 | Snapshot collection | Return stored columns in source order after deferred filters [#2064](https://github.com/randyzwitch/dataframe_mojo/pull/2064). | Explicit [ResidentFrame](metal-resident.md) only. Numeric keys can select String and Binary payloads for filtered pages and ranked results. Each packed variable-width field is limited to 2,147,483,647 bytes. Tight budgets can use a host gather. |
 | Literal substring sets | String contains_any in direct projections and filters [#2065](https://github.com/randyzwitch/dataframe_mojo/pull/2065). | Up to 256 encoded bytes including prefixes. Optional case folding applies to ASCII only. |
@@ -371,6 +371,30 @@ windows can use the same tree when the direct kernel cannot cover them.
 See [device limits](metal-memory.md#rolling-extrema) and the
 [clock tests](../../tests/execution_modes/test_metal_rolling_by.mojo).
 Date also supports [calendar windows](#calendar-windows-on-date). Weighted extrema use the CPU.
+
+### Window features in one projection
+
+For a sorted Date column `day` and an Int32 column `sales`, build several
+features in the same call.
+
+```mojo
+var sales = col("sales")
+var features = frame.lazy().with_columns([
+    sales.shift(1).alias("previous"),
+    sales.rolling_mean(7, 1).alias("mean_7_rows"),
+    sales.rolling_sum_by("day", "7d").alias("sum_7_days"),
+    sales.rolling_max(7, 1).alias("high_7_rows"),
+])
+```
+
+Both `select_exprs` and `with_columns` can combine supported shifts,
+rolling statistics, cumulative operations, interpolation and exponential
+averages with other length-preserving features. Every sibling reads the
+original source even if another output replaces it. Native multi-output
+plans keep their existing path. Otherwise the provider runs the individual
+kernels in order under the query budget and assembles the columns on the
+host. Unsupported siblings decline the combined route. See the
+[feature tests](../../tests/execution_modes/test_metal_feature_columns.mojo).
 
 ### Rolling medians, quantiles and ranks
 
