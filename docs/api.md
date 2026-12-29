@@ -566,10 +566,10 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Map column names to their values as lists of tagged values.
 - `def to_dicts(self) -> List[Dict[String, AnyValue]]`
   Materialize every row as a name-to-value dictionary.
-- `def iter_rows[named: Bool = False](self) -> RowIterator where not named`
+- `def iter_rows[named: Bool = False](self, *, buffer_size: Int = Int(512)) -> RowIterator where not named`
   Iterate owned row views, converting cells only when accessed.
-- `def iter_rows[named: Bool](self) -> NamedRowIterator where named`
-  Iterate rows as name-to-value dictionaries, converted up front (so a cell that cannot convert raises here).
+- `def iter_rows[named: Bool](self, *, buffer_size: Int = Int(512)) -> NamedRowIterator where named`
+  Iterate rows as name-to-value dictionaries, converted up front (so a cell that cannot convert raises here). `buffer_size` changes nothing: every row is converted before the first is returned, so a conversion error cannot surface midway through the iteration.
 - `def iter_columns(self) -> ColumnIterator`
   Yield one owned Series at a time, sharing immutable buffers.
 - `def iter_slices(self, n: Int = Int(10000)) -> SliceIterator`
@@ -756,17 +756,17 @@ Own equal-length, uniquely named columns; transformations copy storage.
   Unpivot the columns a selector (or `col`) names; it must match at least one column.
 - `def unpivot(self, on: List[String] = List(), index: List[String] = List(), *, variable_name: String = "variable", value_name: String = "value") -> Self`
   Wide to long: one row per (input row, `on` column).
-- `def pivot(self, on: List[String], *, index: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
-- `def pivot(self, on: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: List[String], *, index: List[String], aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
   Long to wide: one row per distinct index key (first-appearance order), one column per distinct `on` value (first-appearance order unless sort_columns) and `values` column.
-- `def pivot(self, on: List[String], *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
-- `def pivot(self, on: List[String], *, values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
-- `def pivot(self, on: List[String], *, values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
-- `def pivot(self, on: String, *, index: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
-- `def pivot(self, on: String, *, index: List[String], values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
-- `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
-- `def pivot(self, on: String, *, values: List[String], aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
-- `def pivot(self, on: String, *, values: String, aggregate_function: String = "", sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: List[String], *, index: List[String], values: String, aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: List[String], *, values: List[String], aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: List[String], *, values: String, aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, index: List[String], aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, index: List[String], values: List[String], aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, index: List[String], values: String, aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, values: List[String], aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
+- `def pivot(self, on: String, *, values: String, aggregate_function: String = "", maintain_order: Bool = True, sort_columns: Bool = False, separator: String = "_", margins: Bool = False, margins_name: String = "All") -> Self`
 - `def crosstab(self, index: String, columns: String, *, values: String = "", aggfunc: String = "", margins: Bool = False, margins_name: String = "All", dropna: Bool = True, normalize: String = "") -> Self`
   A table of how often each pair of `index` and `columns` values occurs, as pandas `crosstab`: one row per `index` value and one column per `columns` value (named by its text), both sorted, nulls last. The first column is `index`; a pair no row has counts 0.
 - `def unstack(self, *, step: Int, how: String = "vertical", columns: List[String] = List(), fill_values: Expr) -> Self`
@@ -1681,8 +1681,8 @@ A flat, topologically ordered tree; composition never evaluates data.
   Every most frequent value, ascending with null last (a null counts as a value). select() returns one row per mode; group_by() .agg() returns a list per group. Not available in over().
 - `def mode(self, *, keep: String) -> Self`
   `mode` with keep="all" (every mode, as `mode()`) or keep="any" (one of them, here the first: a scalar per selection or group).
-- `def value_counts(self, sort: Bool = False, name: String = "", normalize: Bool = False) -> Self`
-  Each distinct value (null included) with its count, as a struct of the value (named after this expression) and `name` ("count", or "proportion" when normalize gives Float64 shares; counts are UInt32). Ascending by value with null last, or by count descending (ties by value) when sort. select() returns one row per value; group_by() .agg() returns a list per group. Not available in over().
+- `def value_counts(self, sort: Bool = False, parallel: Bool = False, name: String = "", normalize: Bool = False) -> Self`
+  Each distinct value (null included) with its count, as a struct of the value (named after this expression) and `name` ("count", or "proportion" when normalize gives Float64 shares; counts are UInt32). Ascending by value with null last, or by count descending (ties by value) when sort. select() returns one row per value; group_by() .agg() returns a list per group. Not available in over(). `parallel` changes nothing: the engine decides how to split the counting across threads from the data, not from this flag.
 - `def skew(self, bias: Bool = True) -> Self`
   Sample skewness, Float64; bias=False applies the adjusted Fisher-Pearson correction (null below three values).
 - `def kurtosis(self, fisher: Bool = True, bias: Bool = True) -> Self`
@@ -2020,11 +2020,11 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
 - `def slice(self, offset: Int, length: Int = Int(-1)) -> Self`
 - `def head(self, n: Int = Int(5)) -> Self`
 - `def limit(self, n: Int = Int(5)) -> Self`
-- `def pivot(self, on: List[String], on_columns: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", separator: String = "_") -> Self`
+- `def pivot(self, on: List[String], on_columns: List[String], *, index: List[String], values: List[String], aggregate_function: String = "", maintain_order: Bool = False, separator: String = "_") -> Self`
   `pivot` of several `on` or `values` columns, named as DataFrame.pivot names them: with several `on` columns, `on_columns` are their labels (`{"x",1}`); with several `values`, each value's block of columns is prefixed with its name and `separator` (`v_x`, `v_y`, `w_x`, `w_y`). One plan node groups the cells once and reduces every values column in that pass.
-- `def pivot(self, on: String, on_columns: List[String], *, index: List[String], values: String, aggregate_function: String = "") -> Self`
-  Long to wide, as DataFrame.pivot, with the new columns named up front so the plan's schema is known before it runs: one column per entry of `on_columns`, in that order, holding the cells whose `on` value reads as that name ("null" for a null). A name no row has gives a column of nulls; rows whose `on` value is not listed still give their index key a row. Filters above it on index columns alone move below it.
-- `def pivot(self, on: String, on_columns: Series, *, index: List[String], values: String, aggregate_function: String = "") -> Self`
+- `def pivot(self, on: String, on_columns: List[String], *, index: List[String], values: String, aggregate_function: String = "", maintain_order: Bool = False) -> Self`
+  Long to wide, as DataFrame.pivot, with the new columns named up front so the plan's schema is known before it runs: one column per entry of `on_columns`, in that order, holding the cells whose `on` value reads as that name ("null" for a null). A name no row has gives a column of nulls; rows whose `on` value is not listed still give their index key a row. Filters above it on index columns alone move below it. Index keys come in first-appearance order whatever `maintain_order` says, as DataFrame.pivot's do.
+- `def pivot(self, on: String, on_columns: Series, *, index: List[String], values: String, aggregate_function: String = "", maintain_order: Bool = False) -> Self`
   `pivot` with the new columns given as `on` values, named as DataFrame.pivot names them.
 - `def unique(self, subset: List[String] = List(), *, keep: String = "any", maintain_order: Bool = False, order_by: List[String] = List()) -> Self`
   Drop duplicate rows, as DataFrame.unique. With `order_by`, keep 'first' and 'last' mean first and last in that order (nulls first, ties in input order) instead of input order. maintain_order=True still returns the surviving rows in input order.
@@ -2274,6 +2274,22 @@ Number of input rows, including nulls, as an Int64 aggregate.
 
 ```mojo
 def len() -> Expr
+```
+
+## `list`
+
+One list per row holding each expression's value as one element, in order, named after the first expression. Unlike concat_list, a list value is not spliced in: it becomes one element, so list inputs give a list of lists. A null value is a null element, so no row is null. Element types widen to one common type, as in concat_list.
+
+```mojo
+def list(*exprs: Expr) -> Expr
+```
+
+```mojo
+def list(*names: String) -> Expr
+```
+
+```mojo
+def list(exprs: List[Expr]) -> Expr
 ```
 
 ## `list_cosine_similarity`
@@ -3163,8 +3179,8 @@ A named column of one supported dtype, plus expression-backed methods.
   Distinct values, null counted once, in first-occurrence order (which also satisfies maintain_order=False).
 - `def to_dummies(self, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> DataFrame`
   One UInt8 indicator column per distinct value; see DataFrame.to_dummies.
-- `def value_counts(self, *, sort: Bool = False, name: String = "", normalize: Bool = False) -> DataFrame`
-  Distinct values and their row counts (nulls included), in first-occurrence order, or most frequent first when sort=True. The counts column is `name`, by default "count", or "proportion" when `normalize` gives each value's Float64 share of the rows.
+- `def value_counts(self, *, sort: Bool = False, parallel: Bool = False, name: String = "", normalize: Bool = False) -> DataFrame`
+  Distinct values and their row counts (nulls included), in first-occurrence order, or most frequent first when sort=True. The counts column is `name`, by default "count", or "proportion" when `normalize` gives each value's Float64 share of the rows. `parallel` changes nothing: the values are coded and counted in one pass on the calling thread, which is cheap next to starting threads for a single column, and the answer is the same either way.
 - `def alias(self, name: String) -> Self`
   The same values under another name; `rename` is the same.
 - `def to_frame(self) -> DataFrame`
