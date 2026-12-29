@@ -49,6 +49,16 @@ def contracts():
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_asof_nullable_clock_and_group_boundaries":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_integer_higher_moments_across_chunks":
+            "tests.execution_modes.test_metal_rolling_central",
+        "test_metal_rolling_central_clips_windows_and_preserves_halo":
+            "tests.execution_modes.test_metal_rolling_central",
+        "test_metal_rolling_central_limits_and_constant_windows":
+            "tests.execution_modes.test_metal_rolling_central",
+        "test_metal_central_fisher_bias_nulls_and_extremes":
+            "tests.execution_modes.test_metal_central_stats",
+        "test_metal_central_windows_and_large_offset":
+            "tests.execution_modes.test_metal_central_stats",
         "test_metal_asof_nearest_nulls_interrupt_duplicates":
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_window_order_float_bits_ties_and_limits":
