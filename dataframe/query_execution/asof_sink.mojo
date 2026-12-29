@@ -38,7 +38,7 @@ from dataframe.parallel import (
     worker_count,
 )
 from dataframe.planning.model import PlanNode
-from dataframe.series import Series
+from dataframe.series import ChunkMergeRound, Series
 from dataframe.storage.column import Column
 from dataframe.value import AnyValue
 
@@ -47,6 +47,7 @@ comptime _START = 0
 comptime _MATCH = 1
 comptime _GATHER = 2
 comptime _DONE = 3
+comptime _KEYS = 4
 
 
 def asof_outputs(
@@ -116,6 +117,8 @@ struct AsofSink(Movable, Rounds):
     # `by`), and whether a group can match (no null `by` value).
     var left_key: Series
     var right_key: Series
+    # The round that makes chunked keys one chunk each (left 0, right 1).
+    var merging: ChunkMergeRound
     var left_ids: List[Int]
     var right_ids: List[Int]
     var matchable: List[Bool]
@@ -143,6 +146,7 @@ struct AsofSink(Movable, Rounds):
         self.right = right^
         self.node = node.copy()
         self.stage = _START
+        self.merging = ChunkMergeRound()
         self.outputs = List[Tuple[Int, String]]()
         self.left_key = Series("", Column[Int64](List[Int64]()))
         self.right_key = Series("", Column[Int64](List[Int64]()))
@@ -165,7 +169,24 @@ struct AsofSink(Movable, Rounds):
 
     def next_round(mut self) raises -> Int:
         if self.stage == _START:
-            return self._build()
+            self._build()
+            # The keys are read whole, at any row: chunked ones are copied
+            # into one chunk each by a round of their own first.
+            _ = self.merging.add(
+                self.left.column(self.node.join_left_keys()[0])
+            )
+            _ = self.merging.add(
+                self.right.column(self.node.join_right_keys()[0])
+            )
+            self.stage = _KEYS
+            self.width = self.merging.tasks()
+            if self.width > 0:
+                return self.width
+        if self.stage == _KEYS:
+            self.left_key = self.merging.take(0)
+            self.right_key = self.merging.take(1)
+            self.merging = ChunkMergeRound()
+            return self._match()
         if self.stage == _MATCH:
             return self._gather()
         if self.stage == _GATHER:
@@ -173,7 +194,9 @@ struct AsofSink(Movable, Rounds):
         return 0
 
     def round_task(mut self, task: Int) raises:
-        if self.stage == _MATCH:
+        if self.stage == _KEYS:
+            self.merging.run_task(task)
+        elif self.stage == _MATCH:
             for r in range(task, len(self.ranges) - 1, self.width):
                 self._probe(self.ranges[r], self.ranges[r + 1])
         elif self.stage == _GATHER:
@@ -185,9 +208,8 @@ struct AsofSink(Movable, Rounds):
                     .rename(output[1])
                 )
 
-    def _build(mut self) raises -> Int:
-        """The checks, the `by` groups, each group's right rows in key
-        order, and the match round."""
+    def _build(mut self) raises:
+        """The checks and the `by` groups."""
         var left_on = self.node.join_left_keys()[0]
         var right_on = self.node.join_right_keys()[0]
         var by = _asof_by(self.node)
@@ -228,8 +250,9 @@ struct AsofSink(Movable, Rounds):
             self.right_ids = List[Int](capacity=self.right.height())
             for row in range(self.right.height()):
                 self.right_ids.append(keys.ids[n + row])
-        self.left_key = self.left.column(left_on).rechunk()
-        self.right_key = self.right.column(right_on).rechunk()
+
+    def _match(mut self) raises -> Int:
+        """Each group's right rows in key order, and the match round."""
         self.stage = _MATCH
         var buckets = asof_buckets(
             self.right_key,

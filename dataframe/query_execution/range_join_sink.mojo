@@ -48,7 +48,7 @@ from dataframe.parallel import (
     worker_count,
 )
 from dataframe.planning.model import PlanNode
-from dataframe.series import Series
+from dataframe.series import ChunkMergeRound, Series
 from dataframe.sorting.sort import SortRounds
 from dataframe.storage.column import Column
 
@@ -62,6 +62,7 @@ comptime _GATHER_LEFT = 5
 comptime _GATHER_RIGHT = 6
 comptime _DONE = 7
 comptime _POINTS = 8
+comptime _KEYS = 9
 
 
 def range_join_ops(node: PlanNode) raises -> List[Int]:
@@ -131,6 +132,9 @@ struct RangeJoinSink(Movable, Rounds):
     # Each comparison's keys, in the comparison type.
     var left_keys: List[Series]
     var right_keys: List[Series]
+    # The round that makes chunked keys one chunk each: the left keys,
+    # then the right keys.
+    var merging: ChunkMergeRound
     # A range join: whether the left side is the point side, and the
     # comparisons as `point OP bound`.
     var range: Bool
@@ -181,6 +185,7 @@ struct RangeJoinSink(Movable, Rounds):
         self.right_names = List[String]()
         self.left_keys = List[Series]()
         self.right_keys = List[Series]()
+        self.merging = ChunkMergeRound()
         self.range = False
         self.point_left = False
         self.point_ops = List[Int]()
@@ -210,6 +215,19 @@ struct RangeJoinSink(Movable, Rounds):
     def next_round(mut self) raises -> Int:
         while True:
             if self.stage == _START:
+                self._check()
+                # The keys are read whole, at any row: chunked ones are
+                # copied into one chunk each by a round of their own first.
+                for name in self.node.join_left_keys():
+                    _ = self.merging.add(self.left.column(name))
+                for name in self.node.join_right_keys():
+                    _ = self.merging.add(self.right.column(name))
+                self.stage = _KEYS
+                self.width = self.merging.tasks()
+                if self.width > 0:
+                    return self.width
+                continue
+            if self.stage == _KEYS:
                 self._start()
                 continue
             if self.stage == _SORT:
@@ -295,7 +313,9 @@ struct RangeJoinSink(Movable, Rounds):
             return 0
 
     def round_task(mut self, task: Int) raises:
-        if self.stage == _SORT:
+        if self.stage == _KEYS:
+            self.merging.run_task(task)
+        elif self.stage == _SORT:
             self.sorting[0].round_task(task)
         elif self.stage == _POINTS:
             for r in range(task, len(self.ranges) - 1, self.width):
@@ -337,8 +357,9 @@ struct RangeJoinSink(Movable, Rounds):
         elif self.stage == _GATHER_LEFT or self.stage == _GATHER_RIGHT:
             self.gathering[0].round_task(task)
 
-    def _start(mut self) raises:
-        """The keys in their comparison type, the algorithm, and its sorts."""
+    def _check(mut self) raises:
+        """The output names, and a comparison per key pair of types that
+        compare."""
         self.right_names = range_join_names(
             self.left, self.right, self.node.join_suffix()
         )
@@ -358,11 +379,18 @@ struct RangeJoinSink(Movable, Rounds):
                     + " with "
                     + rkey.dtype().name()
                 )
+
+    def _start(mut self) raises:
+        """The keys in their comparison type, the algorithm, and its sorts."""
         # Every key is compared as an Int64 whose order is the key's order
-        # (floats included, `_key_series`).
-        for k in range(len(self.ops)):
-            self.left_keys.append(_key_series(self.left.column(left_on[k])))
-            self.right_keys.append(_key_series(self.right.column(right_on[k])))
+        # (floats included, `_key_series`), read from its one-chunk copy.
+        ref left_on = self.node.join_left_keys()
+        ref right_on = self.node.join_right_keys()
+        var keys = len(self.ops)
+        for k in range(keys):
+            self.left_keys.append(_key_series(self.merging.take(k)))
+            self.right_keys.append(_key_series(self.merging.take(keys + k)))
+        self.merging = ChunkMergeRound()
         # With one input of a handful of rows, comparing every pair is less
         # work than any sort: tasks take ranges of left rows.
         if pairing_is_cheaper(self.left.height(), self.right.height()):
