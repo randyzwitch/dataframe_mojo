@@ -1686,13 +1686,17 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         self,
         *,
         sort: Bool = False,
+        parallel: Bool = False,
         name: String = "",
         normalize: Bool = False,
     ) raises -> DataFrame:
         """Distinct values and their row counts (nulls included), in
         first-occurrence order, or most frequent first when sort=True.
         The counts column is `name`, by default "count", or "proportion"
-        when `normalize` gives each value's Float64 share of the rows."""
+        when `normalize` gives each value's Float64 share of the rows.
+        `parallel` changes nothing: the values are coded and counted in one
+        pass on the calling thread, which is cheap next to starting threads
+        for a single column, and the answer is the same either way."""
         var count_name = name
         if count_name.byte_length() == 0:
             count_name = "proportion" if normalize else "count"

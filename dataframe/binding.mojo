@@ -3263,10 +3263,16 @@ def _bind(
                     operands.append(node.right)
                 var inner = DataType.NULL
                 var first = True
+                # `list` (integer 1) keeps its last operand whole, so a
+                # list there is one element rather than spliced.
+                var whole = node.op == LIST_CONCAT and node.integer == 1
                 for k in range(len(operands)):
                     _default(nodes, types, operands[k])
                     var item = types[operands[k]]
-                    var element = item.inner() if item.is_list() else item
+                    var spliced = item.is_list() and not (
+                        whole and k == len(operands) - 1
+                    )
+                    var element = item.inner() if spliced else item
                     inner = element if first else list_concat_inner(
                         inner, element
                     )
