@@ -61,6 +61,10 @@ def contracts():
             "tests.execution_modes.test_metal_central_stats",
         "test_metal_asof_nearest_nulls_interrupt_duplicates":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_native_integers_preserve_distances":
+            "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_floating_clocks_and_tolerance":
+            "tests.execution_modes.test_metal_asof_search",
         "test_metal_window_order_float_bits_ties_and_limits":
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_native_precision_and_rank_domains":
