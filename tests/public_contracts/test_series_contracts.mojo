@@ -314,6 +314,6 @@ def test_series_sort_unique_and_value_counts_return_complete_typed_rows() raises
                     actual.item(row, "x").int64(), Int64([2, -1, 4][row])
                 )
             assert_equal(
-                actual.item(row, "frequency").int64(),
-                Int64(2 if row == 0 else 1),
+                actual.item(row, "frequency").uint32(),
+                UInt32(2 if row == 0 else 1),
             )

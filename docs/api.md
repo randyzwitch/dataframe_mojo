@@ -1414,7 +1414,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def unique(self, maintain_order: Bool = False) -> Self`
   Distinct values, including one null; optionally keep first appearance.
 - `def unique_counts(self) -> Self`
-  Int64 frequencies of distinct values in first-appearance order.
+  UInt32 frequencies of distinct values in first-appearance order.
 - `def top_k(self, k: Int = Int(5)) -> Self`
   Largest k values, preferring non-null values and keeping ties stable.
 - `def bottom_k(self, k: Int = Int(5)) -> Self`
@@ -3164,7 +3164,7 @@ A named column of one supported dtype, plus expression-backed methods.
 - `def to_dummies(self, *, separator: String = "_", drop_first: Bool = False, drop_nulls: Bool = False) -> DataFrame`
   One UInt8 indicator column per distinct value; see DataFrame.to_dummies.
 - `def value_counts(self, *, sort: Bool = False, name: String = "", normalize: Bool = False) -> DataFrame`
-  Distinct values and their row counts (nulls included), in first-occurrence order, or most frequent first when sort=True. The counts column is `name`, by default "count", or "proportion" when `normalize` gives each value's Float64 share of the rows.
+  Distinct values and their row counts (nulls included), in first-occurrence order, or most frequent first when sort=True. The UInt32 counts column is `name`, by default "count", or "proportion" when `normalize` gives each value's Float64 share of the rows.
 - `def alias(self, name: String) -> Self`
   The same values under another name; `rename` is the same.
 - `def to_frame(self) -> DataFrame`
