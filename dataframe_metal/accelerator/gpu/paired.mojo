@@ -26,10 +26,18 @@ def pair_partials(
     var sums = SIMD[DType.int64, 16](0)
     var row = global_idx.x
     while row < Int(rows):
+        var keep = True
+        if flags & 8:
+            keep = Bool(
+                selected[unsafe_offset=row >> 5]
+                & (UInt32(1) << UInt32(row & 31))
+            )
+        elif flags & 4:
+            keep = selected[unsafe_offset=row] != 0
         if (
-            (not (flags & 1) or _valid(xb, x_offset, row))
+            keep
+            and (not (flags & 1) or _valid(xb, x_offset, row))
             and (not (flags & 2) or _valid(yb, y_offset, row))
-            and (not (flags & 4) or selected[unsafe_offset=row] != 0)
         ):
             var a = Int64(x[unsafe_offset=row])
             var b = Int64(y[unsafe_offset=row])
