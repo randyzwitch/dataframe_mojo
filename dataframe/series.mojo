@@ -1686,8 +1686,9 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
     ) raises -> DataFrame:
         """Distinct values and their row counts (nulls included), in
         first-occurrence order, or most frequent first when sort=True.
-        The counts column is `name`, by default "count", or "proportion"
-        when `normalize` gives each value's Float64 share of the rows."""
+        The UInt32 counts column is `name`, by default "count", or
+        "proportion" when `normalize` gives each value's Float64 share of
+        the rows."""
         var count_name = name
         if count_name.byte_length() == 0:
             count_name = "proportion" if normalize else "count"

@@ -2477,7 +2477,9 @@ def _bind(
                 and node.integer < 0
             ):
                 raise Error("top/bottom k must be nonnegative")
-            if node.op in [EXPR_UNIQUE_COUNTS, EXPR_ARG_SORT]:
+            if node.op == EXPR_UNIQUE_COUNTS:
+                dtype = DataType.UINT32
+            if node.op == EXPR_ARG_SORT:
                 dtype = DataType.INT64
             if node.op in [EXPR_GET, EXPR_MAX_BY, EXPR_MIN_BY]:
                 shape = AGGREGATE
