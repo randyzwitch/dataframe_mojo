@@ -58,7 +58,12 @@ from dataframe.parallel import (
 )
 from dataframe.planning.model import PIVOT, PlanNode, UNPIVOT
 from dataframe.query_execution.operators import _pivoted
-from dataframe.series import ChunkMerge, Series
+from dataframe.series import (
+    ChunkMerge,
+    ChunkMergeRound,
+    Series,
+    rechunk_here,
+)
 from dataframe.storage.string import StringBuilder
 
 # The round that ran last.
@@ -69,6 +74,7 @@ comptime _NUMBER = 3
 comptime _FILL = 4
 comptime _GATHER = 5
 comptime _DONE = 6
+comptime _KEY_MERGE = 7
 
 
 def reshape_node(kind: Int) -> Bool:
@@ -179,6 +185,8 @@ struct ReshapeSink(Movable, Rounds):
     # reads (-1: none), the values columns, the output names after the
     # index, and the columns gathered.
     var keys: List[Series]
+    # The round that makes chunked index keys one chunk each.
+    var key_merging: ChunkMergeRound
     var part_bits: Int
     var ranges: List[_CellRange]
     var parts: List[_KeyPart]
@@ -204,6 +212,7 @@ struct ReshapeSink(Movable, Rounds):
         self.names = List[String]()
         self.width = 0
         self.keys = List[Series]()
+        self.key_merging = ChunkMergeRound()
         self.part_bits = 0
         self.ranges = List[_CellRange]()
         self.parts = List[_KeyPart]()
@@ -224,6 +233,8 @@ struct ReshapeSink(Movable, Rounds):
         if self.stage == _MERGE:
             self._merged()
             return 0
+        if self.stage == _KEY_MERGE:
+            return self._split()
         if self.stage == _KEYS:
             return self._number()
         if self.stage == _NUMBER:
@@ -247,7 +258,9 @@ struct ReshapeSink(Movable, Rounds):
                     self.merges[k].value().copy_rows(piece[1], piece[2])
                 else:
                     var c = self.merged[k]
-                    self.columns[c] = self.columns[c].rechunk()
+                    self.columns[c] = rechunk_here(self.columns[c])
+        elif self.stage == _KEY_MERGE:
+            self.key_merging.run_task(task)
         elif self.stage == _KEYS:
             var on = self.input.column(self.node.pivot_on())
             for r in range(task, len(self.ranges), self.width):
@@ -378,11 +391,25 @@ struct ReshapeSink(Movable, Rounds):
                     "pivot found several rows for one cell; pass an"
                     " aggregate_function"
                 )
+        # The keys are read at any row: chunked index columns are copied
+        # into one chunk each by a round of their own first.
         for name in self._index():
-            var key = canonical_labels(self.input.column(name))
+            _ = self.key_merging.add(self.input.column(name))
+        self.stage = _KEY_MERGE
+        self.width = self.key_merging.tasks()
+        if self.width > 0:
+            return self.width
+        return self._split()
+
+    def _split(mut self) raises -> Int:
+        """The index keys, and the round that splits the cells' ranges by
+        hash part."""
+        for k in range(len(self._index())):
+            var key = canonical_labels(self.key_merging.take(k))
             if key.dtype().is_nested():
                 key = encode_nested_keys(key)
-            self.keys.append(key.rechunk() if key.is_chunked() else key^)
+            self.keys.append(rechunk_here(key))
+        self.key_merging = ChunkMergeRound()
         var workers = worker_count(self.height)
         var bounds = partitions(self.height, workers, 64)
         for r in range(len(bounds) - 1):

@@ -37,18 +37,46 @@ def contracts():
         raise ValueError("No guarded calibration contracts were found")
     # Exercise budget handling and replay with the same packaged provider.
     cases.update({
+        "test_metal_clock_ewm":
+            "tests.execution_modes.test_metal_clock_ewm",
+        "test_metal_clock_ewm_declines":
+            "tests.execution_modes.test_metal_clock_ewm",
+        "test_metal_clock_ewm_timestamp_order_and_chunks":
+            "tests.execution_modes.test_metal_clock_ewm",
+        "test_metal_clock_ewm_shuffled_dates_and_close_ticks":
+            "tests.execution_modes.test_metal_clock_ewm",
         "test_metal_asof_mixed_group_index_and_stable_duplicates":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_plain_string_groups_preserve_labels_and_order":
+            "tests.execution_modes.test_metal_dictionary_group",
+        "test_metal_plain_string_group_domain_limits":
+            "tests.execution_modes.test_metal_dictionary_group",
         "test_metal_asof_nullable_clock_and_group_boundaries":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_integer_higher_moments_across_chunks":
+            "tests.execution_modes.test_metal_rolling_central",
+        "test_metal_rolling_central_clips_windows_and_preserves_halo":
+            "tests.execution_modes.test_metal_rolling_central",
+        "test_metal_rolling_central_limits_and_constant_windows":
+            "tests.execution_modes.test_metal_rolling_central",
+        "test_metal_central_fisher_bias_nulls_and_extremes":
+            "tests.execution_modes.test_metal_central_stats",
+        "test_metal_central_windows_and_large_offset":
+            "tests.execution_modes.test_metal_central_stats",
         "test_metal_asof_nearest_nulls_interrupt_duplicates":
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_window_order_float_bits_ties_and_limits":
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_native_precision_and_rank_domains":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_calendar_window_clamping_and_statistics":
+            "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_window_index_and_extremes":
+            "tests.execution_modes.test_metal_rolling_by",
         "test_metal_window_order_sorted_clock_mixed_values":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_rolling_float_tree_order_chunks_and_tiles":
+            "tests.execution_modes.test_metal_row_rolling",
         "test_metal_tree_fixed_extrema_nan_ties_and_memory":
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_tree_extrema_exact_wide_and_narrow_values":
@@ -57,6 +85,10 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_short_window_order_tiles_seed_and_cutoff":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_float_clock_ties_nulls_and_source_order":
+            "tests.execution_modes.test_metal_float_clock",
+        "test_metal_float_clock_tree_levels_and_late_budget":
+            "tests.execution_modes.test_metal_float_clock",
         "test_metal_short_clock_order_tiles_and_duplicates":
             "tests.execution_modes.test_metal_rolling_by",
         "run_walkthrough": "apple_metal",
@@ -64,9 +96,15 @@ def contracts():
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_membership_labels_nan_signed_zero_and_null_components":
             "tests.execution_modes.test_metal_semijoin",
+        "test_metal_window_features_preserve_sources_and_routing":
+            "tests.execution_modes.test_metal_feature_columns",
         "test_metal_double_summary_extrema_special_values_and_ties":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_resident_double_reductions_packed_windows":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_resident_double_reductions_sensitive_totals":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_chain_shared_mask_reordered_fields_and_exact_partials":
             "tests.execution_modes.test_metal_double_reduce",
@@ -82,6 +120,12 @@ def contracts():
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_nested_and_temporal":
             "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_base64_decode_rows":
+            "tests.execution_modes.test_metal_text_lengths",
+        "test_metal_base64_decode_binary_alphabet":
+            "tests.execution_modes.test_metal_text_lengths",
+        "test_metal_base64_encode_rows":
+            "tests.execution_modes.test_metal_text_lengths",
         "test_metal_text_validity_summary_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_binary_validity_windows":
@@ -114,6 +158,8 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_packed_pair_windows":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_count_windows":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_validity_all_layouts":
@@ -172,8 +218,18 @@ def contracts():
             "tests.execution_modes.test_metal_composed_fault_budget",
         "test_metal_adjudication_preserves_discarded_gpu_attempt":
             "tests.execution_modes.test_metal_reporting",
+        "test_metal_plain_text_membership_windows":
+            "tests.execution_modes.test_metal_semijoin",
+        "test_metal_plain_text_joins_share_ids_across_chunks":
+            "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_validation_empty_and_late_fanout_budget":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_filtered_double_topk_profile_uses_ranked_tickets":
+            "tests.execution_modes.test_metal_topk",
+        "test_metal_topk_native_order_for_snapshots_and_scans":
+            "tests.execution_modes.test_metal_topk",
+        "test_metal_resident_large_topk_keeps_original_tickets":
+            "tests.execution_modes.test_metal_topk",
         "test_metal_equijoin_output_windows_split_duplicate_ranges":
             "tests.execution_modes.test_metal_equijoin_pairs",
         "test_metal_filtered_topk_budget_replays_after_partial_ranking":

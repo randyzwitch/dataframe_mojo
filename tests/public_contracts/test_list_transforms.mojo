@@ -13,6 +13,7 @@ from dataframe import (
     col,
     concat_list,
     element,
+    list,
     lit,
     null,
 )
@@ -265,6 +266,52 @@ def test_list_concat_and_concat_list() raises:
             "", [[1, 1], [N, N], [3, 3], [4, 4]], [True, True, True, True]
         ),
     )
+
+
+def test_list_keeps_each_value_whole() raises:
+    var frame = fixture()
+    var every: List[Bool] = [True, True, True, True]
+    # Values that are not lists come out as concat_list gives them; a null
+    # value is a null element, never a null row.
+    check(
+        frame,
+        list(col("x"), col("x")),
+        int_lists("", [[1, 1], [N, N], [3, 3], [4, 4]], every),
+    )
+    check(
+        frame,
+        list(col("x"), lit(7)),
+        int_lists("", [[1, 7], [N, 7], [3, 7], [4, 7]], every),
+    )
+    # A list value is one element, not spliced: Polars gives
+    # [[[3, 1, None, 1, 2], [1]], [None, [2]], [[], None], [[5], []]] as
+    # list[list[i64]], the Int8 and Int64 elements widened to Int64.
+    var pairs = int_lists(
+        "item",
+        [[3, 1, N, 1, 2], [1], [], [2], [], [], [5], []],
+        [True, True, False, True, True, False, True, True],
+    )
+    var by_two: List[Int64] = [0, 2, 4, 6, 8]
+    check(frame, list("a", "b"), Series("", ListColumn(by_two^, pairs^)))
+    # One list input still nests: [[[3, 1, None, 1, 2]], [None], [[]], [[5]]]
+    # as list[list[i8]].
+    var ones = int_lists(
+        "item",
+        [[3, 1, N, 1, 2], [], [], [5]],
+        [True, False, True, True],
+        DataType.INT8,
+    )
+    var by_one: List[Int64] = [0, 1, 2, 3, 4]
+    check(frame, list([col("a")]), Series("", ListColumn(by_one^, ones^)))
+    # Named after the first expression, eagerly and lazily.
+    assert_equal(frame.select_exprs([list("b", "a")]).columns()[0], "b")
+    assert_equal(
+        frame.lazy().select_exprs([list("b", "a")]).collect().columns()[0],
+        "b",
+    )
+    # A number and a list have no common element type.
+    with assert_raises():
+        _ = frame.select_exprs([list("x", "b")])
 
 
 def test_list_unsigned_diff_widens() raises:

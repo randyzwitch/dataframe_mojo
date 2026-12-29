@@ -88,7 +88,7 @@ from dataframe.parallel import (
     worker_count,
 )
 from dataframe.planning.model import PlanNode, ROLLING
-from dataframe.series import Series
+from dataframe.series import ChunkMergeRound, Series, rechunk_here
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
 from dataframe.time.temporal import parse_interval, zone_of
@@ -111,6 +111,7 @@ comptime _START = 0
 comptime _WINDOWS = 1
 comptime _AGGREGATE = 2
 comptime _DONE = 3
+comptime _MERGE = 4
 
 # How an aggregation is computed: from each window's rows gathered and
 # reduced, or from the window's bounds (a count of rows, values or nulls,
@@ -492,6 +493,8 @@ struct TimeWindowSink(Movable, Rounds):
     var cuts: List[Int]
     var parts: List[List[Series]]
     var width: Int
+    # The round that makes the input's chunked columns one chunk each.
+    var merging: ChunkMergeRound
     var result: DataFrame
 
     def __init__(out self, var input: DataFrame, node: PlanNode) raises:
@@ -525,10 +528,28 @@ struct TimeWindowSink(Movable, Rounds):
         self.cuts = List[Int]()
         self.parts = List[List[Series]]()
         self.width = 0
+        self.merging = ChunkMergeRound()
         self.result = DataFrame(List[Series]())
 
     def next_round(mut self) raises -> Int:
         if self.stage == _START:
+            self.bound = time_window_bound(self.input, self.node)
+            self._lift_row_arguments()
+            # The aggregate tasks gather from whole arrays, none of them
+            # rechunking a shared column: chunked columns are copied into
+            # one chunk each by a round of their own first.
+            for column in self.input._columns:
+                _ = self.merging.add(column)
+            self.stage = _MERGE
+            self.width = self.merging.tasks()
+            if self.width > 0:
+                return self.width
+        if self.stage == _MERGE:
+            var columns = List[Series](capacity=self.input.width())
+            for c in range(self.input.width()):
+                columns.append(self.merging.take(c))
+            self.merging = ChunkMergeRound()
+            self.input = DataFrame(columns^, height=self.height)
             return self._order()
         if self.stage == _WINDOWS:
             return self._cut()
@@ -537,7 +558,9 @@ struct TimeWindowSink(Movable, Rounds):
         return 0
 
     def round_task(mut self, task: Int) raises:
-        if self.stage == _WINDOWS:
+        if self.stage == _MERGE:
+            self.merging.run_task(task)
+        elif self.stage == _WINDOWS:
             for p in range(task, len(self.pieces), self.width):
                 if self.node.kind == ROLLING:
                     self._rolling(p)
@@ -548,16 +571,8 @@ struct TimeWindowSink(Movable, Rounds):
                 self._aggregate(t)
 
     def _order(mut self) raises -> Int:
-        """The checks, each group's rows in time order, and the round that
-        lists the windows."""
-        self.bound = time_window_bound(self.input, self.node)
-        self._lift_row_arguments()
-        # The aggregate tasks gather from whole arrays, none of them
-        # rechunking a shared column.
-        var columns = List[Series](capacity=self.input.width())
-        for column in self.input._columns:
-            columns.append(column.rechunk())
-        self.input = DataFrame(columns^, height=self.height)
+        """Each group's rows in time order, and the round that lists the
+        windows."""
         ref names = self.node.window_columns()
         self.index = self.input.column(names[0])
         for k in range(1, len(names)):
@@ -1273,8 +1288,11 @@ struct TimeWindowSink(Movable, Rounds):
                 if len(batches[e]) == 1:
                     columns.append(batches[e][0].copy())
                 else:
-                    # One array per task, as the output assembly expects.
-                    columns.append(Series._from_chunks(batches[e]).rechunk())
+                    # One array per task, as the output assembly expects,
+                    # copied by this task.
+                    columns.append(
+                        rechunk_here(Series._from_chunks(batches[e]))
+                    )
                 continue
             var flat_lows = List[Int](capacity=len(lows))
             var flat_highs = List[Int](capacity=len(lows))

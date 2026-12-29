@@ -98,13 +98,22 @@ from dataframe.sql.joins import conditional_join
 from dataframe.sql.parser import parse_query
 from dataframe.sql.tokens import sql_error
 from dataframe.sql.windows import (
+    KeyedFrame,
+    PEER_EDGE,
     ROW_EDGE,
     WindowColumns,
     WindowFrame,
     WindowSteps,
     is_ranking,
+    keyed_count,
+    keyed_extreme,
+    keyed_from,
+    keyed_mean,
+    keyed_sum,
+    keyed_value,
     no_rows,
     no_rows_count,
+    peer_groups,
     window_count,
     window_extreme,
     window_first,
@@ -4698,7 +4707,12 @@ struct _Binder(Movable):
                     names, descending=descending, nulls_last=nulls_last
                 )
             var columns = WindowColumns(
-                partition^, peers^, self.fresh("window"), self.fresh("window")
+                partition^,
+                peers^,
+                self.fresh("window"),
+                self.fresh("window"),
+                names.copy(),
+                descending.copy(),
             )
             var steps = WindowSteps(self.fresh("window"))
             var values = List[Expr]()
@@ -4733,8 +4747,8 @@ struct _Binder(Movable):
                     calls[j], windows[j], columns, inside, steps
                 )
                 values.append(value.alias(results[j]))
-            if len(steps.helpers) > 0:
-                frame = frame.with_columns(steps.helpers)
+            for stage in steps.stages():
+                frame = frame.with_columns(stage)
             frame = frame.with_columns(values)
         var schema = self.schema_of(frame, self.start(calls[0]))
         var columns = List[Int]()
@@ -4793,16 +4807,37 @@ struct _Binder(Movable):
         """One window function over rows in its window's order."""
         var node = self.tree.exprs[expr].copy()
         ref name = node.text
-        var frame: WindowFrame
-        try:
-            frame = window_frame(
-                window.frame,
-                window.from_bound,
-                self.frame_offset(window.from_offset),
-                window.to_bound,
-                self.frame_offset(window.to_offset),
-                len(window.order_by) > 0,
+        var frame = WindowFrame(ROW_EDGE, 0, ROW_EDGE, 0)
+        var keyed = Optional[KeyedFrame]()
+        var measured = window.frame == "groups" or (
+            window.frame == "range"
+            and (
+                window.from_bound in ["preceding", "following"]
+                or window.to_bound in ["preceding", "following"]
             )
+        )
+        try:
+            if measured:
+                # The edges' order is checked as a ROWS frame's would be;
+                # their amounts are read with the key they measure.
+                _ = window_frame(
+                    "rows",
+                    window.from_bound,
+                    0,
+                    window.to_bound,
+                    0,
+                    len(window.order_by) > 0,
+                )
+                keyed = self.keyed_frame(window, columns, scope, steps)
+            else:
+                frame = window_frame(
+                    window.frame,
+                    window.from_bound,
+                    self.frame_offset(window.from_offset),
+                    window.to_bound,
+                    self.frame_offset(window.to_offset),
+                    len(window.order_by) > 0,
+                )
         except error:
             var message = String(error)
             if message.startswith("SQL error"):
@@ -4821,6 +4856,10 @@ struct _Binder(Movable):
                 node.start,
                 "IGNORE NULLS applies to LAG, LEAD, FIRST_VALUE and"
                 " LAST_VALUE, not to " + name.upper(),
+            )
+        if is_aggregate(name) and keyed:
+            return self.framed_aggregate(
+                node, frame, columns, scope, steps, keyed
             )
         if is_aggregate(name):
             if frame.whole() or frame.peers():
@@ -4889,6 +4928,13 @@ struct _Binder(Movable):
         if name == "first_value" or name == "last_value":
             self.argument_count(node, 1)
             var value = self.checked(node.args[0], scope)
+            if keyed:
+                var function = String(
+                    "first" if name == "first_value" else "last"
+                )
+                if ignore_nulls:
+                    function += "_valid"
+                return keyed_value(value, function, keyed.value(), columns)
             if frame.empty():
                 return no_rows(value, columns)
             if name == "first_value":
@@ -4902,15 +4948,24 @@ struct _Binder(Movable):
             self.argument_count(node, 2)
             var value = self.checked(node.args[0], scope)
             var position = self.integer_of(node.args[1], "NTH_VALUE's position")
-            if ignore_nulls:
-                raise self.unsupported(
-                    node.start, "NTH_VALUE with IGNORE NULLS is"
+            if position < 1:
+                raise self.error(
+                    node.start, "NTH_VALUE's position must be 1 or more"
+                )
+            if not keyed and (ignore_nulls or frame.first == PEER_EDGE):
+                # The nth row from a first peer, or the nth value that is
+                # not null, is a different number of rows away for each row:
+                # the frame is found as a run of rows instead.
+                keyed = keyed_from(frame, columns, steps)
+            if keyed:
+                return keyed_value(
+                    value,
+                    "nth_valid" if ignore_nulls else "nth",
+                    keyed.value(),
+                    columns,
+                    position,
                 )
             if frame.empty():
-                if position < 1:
-                    raise self.error(
-                        node.start, "NTH_VALUE's position must be 1 or more"
-                    )
                 return no_rows(value, columns)
             try:
                 return window_nth(value, position, frame, columns)
@@ -4925,9 +4980,11 @@ struct _Binder(Movable):
         columns: WindowColumns,
         scope: _Scope,
         mut steps: WindowSteps,
+        keyed: Optional[KeyedFrame] = None,
     ) raises -> Expr:
         """An aggregate over a frame that is part of the partition, from
-        running values read at the frame's edges."""
+        running values read at the frame's edges, or over the runs of rows
+        a `keyed` frame finds."""
         ref name = node.text
         var what = name.upper()
         if node.flag:
@@ -4960,6 +5017,8 @@ struct _Binder(Movable):
                 var counted = Optional[Expr]()
                 if keep:
                     counted = when(keep.value()).then(lit(True)).end()
+                if keyed:
+                    return keyed_count(counted, keyed.value(), columns)
                 return window_count(counted, frame, columns, steps)
         self.argument_count(node, 1)
         var bound = self.bind(node.args[0], scope)
@@ -4978,6 +5037,10 @@ struct _Binder(Movable):
             value = self.at_every_row(value, node, scope)
         if keep:
             value = when(keep.value()).then(value).end()
+        if keyed:
+            return self.keyed_aggregate(
+                name, value, dtype, keyed.value(), columns
+            )
         if name == "first":
             return window_first(value, frame, columns)
         if name == "last":
@@ -5009,6 +5072,140 @@ struct _Binder(Movable):
             ).cast(DataType.BOOL)
         except error:
             raise self.error(node.start, String(error))
+
+    def keyed_aggregate(
+        self,
+        name: String,
+        value: Expr,
+        dtype: DataType,
+        frame: KeyedFrame,
+        columns: WindowColumns,
+    ) raises -> Expr:
+        """An aggregate over a frame measured in key values or peer
+        groups."""
+        if name == "first":
+            return keyed_value(value, "first", frame, columns)
+        if name == "last":
+            return keyed_value(value, "last", frame, columns)
+        if name == "count":
+            return keyed_count(Optional[Expr](value.copy()), frame, columns)
+        if name == "sum" or name == "avg" or name == "mean":
+            # Narrow integers add up as Int64, and conditions as 0 and 1.
+            var summed = value.copy()
+            if dtype == DataType.BOOL or (
+                dtype.is_integer() and dtype.bit_width() < 64
+            ):
+                summed = summed.cast(DataType.INT64)
+            if name == "sum":
+                return keyed_sum(summed, frame, columns)
+            return keyed_mean(summed, frame, columns)
+        if name == "min" or name == "max":
+            return keyed_extreme(value, name == "max", dtype, frame, columns)
+        # As numbers, whose least and greatest say the same.
+        return keyed_extreme(
+            value.cast(DataType.UINT8),
+            name == "bool_or",
+            DataType.UINT8,
+            frame,
+            columns,
+        ).cast(DataType.BOOL)
+
+    def keyed_frame(
+        mut self,
+        window: SqlWindow,
+        columns: WindowColumns,
+        scope: _Scope,
+        mut steps: WindowSteps,
+    ) raises -> KeyedFrame:
+        """A RANGE frame with an offset, or a GROUPS frame, as edges
+        measured in a key within which the rows are in order."""
+        if window.frame == "groups":
+            # Peer groups numbered from 1 in each partition: n groups before
+            # the current row's is n below its number. Rows whose ORDER BY
+            # is null are a group like any other.
+            var key = peer_groups(columns, steps)
+            return KeyedFrame(
+                key^,
+                self.group_edge(window.from_bound, window.from_offset),
+                self.group_edge(window.to_bound, window.to_offset),
+                False,
+            )
+        if len(window.order_by) != 1 or len(columns.order) != 1:
+            raise self.error(
+                window.start,
+                "a RANGE frame with an offset needs exactly one ORDER BY"
+                " expression",
+            )
+        var bound = self.bind(window.order_by[0].expr, scope)
+        var dtype = self.dtype(bound, scope)
+        if not (dtype.is_numeric() or dtype.is_date() or dtype.is_datetime()):
+            raise self.error(
+                self.start(window.order_by[0].expr),
+                "a RANGE frame with an offset needs a number, date or"
+                " timestamp to order by, not " + dtype.name(),
+            )
+        return KeyedFrame(
+            col(columns.order[0]),
+            self.range_edge(window.from_bound, window.from_offset, dtype),
+            self.range_edge(window.to_bound, window.to_offset, dtype),
+            columns.descending[0],
+        )
+
+    def group_edge(self, bound: String, offset: Int) raises -> String:
+        if bound.startswith("unbounded"):
+            return "u"
+        if bound == "current row":
+            return "+0"
+        var count = self.frame_offset(offset)
+        return ("-" if bound == "preceding" else "+") + String(count)
+
+    def range_edge(
+        self, bound: String, offset: Int, dtype: DataType
+    ) raises -> String:
+        """One edge of a RANGE frame: an amount of the ORDER BY's own
+        kind, a number, or for dates and timestamps an INTERVAL (a number
+        of days for dates)."""
+        if bound.startswith("unbounded"):
+            return "u"
+        if bound == "current row":
+            return "+0"
+        var sign = String("-") if bound == "preceding" else String("+")
+        ref node = self.tree.exprs[offset]
+        if node.kind == NULL_LITERAL:
+            raise self.error(node.start, "a frame's offset cannot be NULL")
+        if node.kind == UNARY and node.text == "-":
+            raise self.error(node.start, "a frame's offset cannot be negative")
+        if node.kind == INTERVAL_LITERAL:
+            if not (dtype.is_date() or dtype.is_datetime()):
+                raise self.error(
+                    node.start,
+                    "an INTERVAL frame offset needs a date or timestamp to"
+                    " order by, not " + dtype.name(),
+                )
+            var count = Int(node.extra)
+            if count < 0:
+                raise self.error(
+                    node.start, "a frame's offset cannot be negative"
+                )
+            var shift = interval_text(node.text, count)
+            if shift == "":
+                raise self.error(
+                    node.start,
+                    "there is no INTERVAL unit " + node.text.upper(),
+                )
+            return sign + shift
+        if node.kind == NUMBER_LITERAL:
+            if dtype.is_datetime():
+                raise self.error(
+                    node.start,
+                    "a RANGE frame over timestamps needs INTERVAL offsets",
+                )
+            return sign + node.text
+        raise self.unsupported(
+            node.start,
+            "a RANGE frame offset other than a number or INTERVAL literal"
+            " is",
+        )
 
     # Functions ------------------------------------------------------------
 

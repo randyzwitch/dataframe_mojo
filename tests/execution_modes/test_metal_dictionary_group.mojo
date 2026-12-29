@@ -39,7 +39,7 @@ def test_metal_dictionary_group_labels_nulls_and_order() raises:
             .group_by("k")
             .agg([col("v").sum()])
         )
-        assert_false(Bool(plan_dictionary_group(plain)))
+        assert_true(plan_dictionary_group(plain).value().needs_encoding())
         key._data[StringColumn]._codes = ArcPointer(
             StringCodes(ArcPointer(codes^), dtype)
         )
@@ -71,7 +71,9 @@ def test_metal_dictionary_group_labels_nulls_and_order() raises:
                     .group_by("k", maintain_order=True)
                     .agg([col("v").sum(min_count=1).alias("total")])
                 )
-                assert_false(Bool(plan_dictionary_group(mixed)))
+                assert_true(
+                    plan_dictionary_group(mixed).value().needs_encoding()
+                )
                 assert_true(
                     mixed.collect(accelerator=MetalRuntime()).equals(
                         mixed.collect(engine="cpu")
@@ -367,7 +369,7 @@ def test_single_dictionary_sum_combines_full_width_addends_without_overflow() ra
 
 
 # requires: metal
-def test_lazy_parquet_dictionary_group_submits_only_complete_code_inputs() raises:
+def test_lazy_parquet_dictionary_group_handles_plain_and_mixed_inputs() raises:
     from dataframe import scan_parquet
     from tests.interchange.test_parquet import fixture
     from tests.support.metal_outcomes import require_metal
@@ -392,7 +394,7 @@ def test_lazy_parquet_dictionary_group_submits_only_complete_code_inputs() raise
             submitted += result[1].item(i, "gpu_launches").int64()
             completed += result[1].item(i, "gpu_completed_launches").int64()
         assert_equal(submitted, completed)
-        assert_equal(completed > 0, file == "dictionary")
+        assert_true(completed > 0, file)
 
 
 def test_dictionary_stripe_sampling_respects_keys_nulls_and_dispatch_boundaries() raises:
@@ -1267,3 +1269,162 @@ def test_metal_resident_chunk_dictionary_translation() raises:
     assert_true(repaired[1].value().ptr() != changed[1].value().ptr())
     labels[].canonical = [UInt32(0), 0]
     assert_false(Bool(group_dictionary_domain(keys)))
+
+
+# requires: metal
+def test_metal_plain_string_groups_preserve_labels_and_order() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.handoff import region_key
+    from dataframe_metal.calibration import shape_key
+
+    var runtime = require_metal()
+    var labels = Series(
+        "k",
+        StringColumn(
+            [
+                "ignore",
+                "é",
+                "",
+                "ignored",
+                "é",
+                "🙂",
+                "é",
+                "ignored",
+                "",
+                "東京",
+                "last",
+            ],
+            [
+                True,
+                True,
+                True,
+                False,
+                True,
+                True,
+                True,
+                False,
+                True,
+                True,
+                True,
+            ],
+        ),
+    )
+    var key = Series._from_chunks(
+        [labels.slice(1, 3), labels.slice(4, 4), labels.slice(8, 2)]
+    )
+    var code = _coded_key(
+        "other",
+        ["first", "second"],
+        [0, 1, 0, 1, 0, 0, 0, 1, 0],
+        [True, True, False, True, True, True, False, True, True],
+    )
+    var value = Series(
+        "v",
+        Column[Int64](
+            [1, 2, 3, 4, 5, 6, 7, 8, 9],
+            [True, False, True, True, True, True, True, True, True],
+        ),
+    )
+    var frame = DataFrame([key.copy(), code.copy(), value.copy()])
+    var one = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg([col("v").sum().alias("total")])
+    )
+    var result = one.profile(accelerator=runtime)
+    assert_true(result[0].equals(one.collect(engine="cpu")))
+    assert_equal(result[0].height(), 6)
+    assert_equal(result[0].item(0, "total").int64(), Int64(7))
+    assert_equal(result[0].item(1, "total").int64(), Int64(8))
+    assert_true(result[0].item(2, "k").is_null())
+    assert_equal(result[0].item(2, "total").int64(), Int64(10))
+    assert_true(
+        result[1].item(result[1].height() - 1, "result_device").string()
+        == "metal"
+    )
+    var coded = (
+        frame.lazy()
+        .group_by("other", maintain_order=True)
+        .agg([col("v").sum().alias("total")])
+    )
+    assert_true(region_key(one) != region_key(coded))
+    var empty = (
+        frame.clear()
+        .lazy()
+        .group_by("k", maintain_order=True)
+        .agg([col("v").sum().alias("total")])
+    )
+    assert_true(Bool(plan_dictionary_group(empty)))
+    assert_true(
+        empty.collect(accelerator=runtime).equals(empty.collect(engine="cpu"))
+    )
+    assert_true(String(":code_spans[") not in shape_key(one, region_key(one)))
+    var too_small = one.copy()
+    too_small._plan._device_memory_limit = 35
+    assert_false(Bool(plan_dictionary_group(too_small)))
+    for second in [
+        code.copy(),
+        Series(
+            "other", StringColumn(["a", "b", "a", "b", "b", "a", "b", "a", "a"])
+        ),
+    ]:
+        var pair = DataFrame([key.copy(), second.copy(), value.copy()])
+        for filtering in [False, True]:
+            var q = pair.lazy()
+            if filtering:
+                q = q.filter(col("v") >= 4)
+            var grouped = q.group_by(["k", "other"], maintain_order=True).agg(
+                [
+                    col("k").count().alias("present"),
+                    col("v").sum(min_count=1).alias("total"),
+                    col("v").min().alias("lo"),
+                    col("v").max().alias("hi"),
+                    col("v").len().alias("rows"),
+                ]
+            )
+            var cpu = grouped.collect(engine="cpu")
+            var profile = grouped.profile(accelerator=runtime)
+            assert_true(profile[0].equals(cpu))
+            ref report = profile[1]
+            assert_true(
+                report.item(report.height() - 1, "result_device").string()
+                == "metal"
+            )
+            var plan = plan_dictionary_group(grouped)
+            assert_true(plan.value().needs_encoding())
+            assert_true(
+                execute_dictionary_group(grouped, plan.value(), False)[
+                    0
+                ].equals(cpu)
+            )
+
+
+# requires: metal
+def test_metal_plain_string_group_domain_limits() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.testing import assert_raises
+    from dataframe_metal.dictionary_group import _encode_group_labels
+
+    _ = require_metal()
+    var labels = List[String](capacity=65536)
+    for row in range(65536):
+        labels.append(String(row))
+    var source = Series("k", StringColumn(labels^))
+    var encoded = _encode_group_labels(source.slice(0, 65535))
+    assert_equal(len(encoded[1].dictionary()[]), 65535)
+    with assert_raises(contains="65535 labels"):
+        _ = _encode_group_labels(source)
+    var totals = Series("v", Column[Int32]([4, 5, 6]))
+    var nulls = Series(
+        "k", StringColumn(["a", "b", "c"], [False, False, False])
+    )
+    var q = (
+        DataFrame([nulls^, totals^])
+        .lazy()
+        .group_by("k", maintain_order=True)
+        .agg([col("v").sum()])
+    )
+    var answer = execute_dictionary_group(
+        q, plan_dictionary_group(q).value(), False
+    )
+    assert_true(answer[0].equals(q.collect(engine="cpu")))

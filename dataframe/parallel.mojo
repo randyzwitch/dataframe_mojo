@@ -1433,6 +1433,13 @@ def set_shared_task(shared: Bool):
     )
 
 
+def schedule_running() -> Bool:
+    """Whether a schedule is running in the process: parallel jobs started
+    now would run inside one of its tasks, as work it does not see, taking
+    threads from its queued tasks."""
+    return _running_schedules().load() > 0
+
+
 def _trace_nested[J: Job]():
     """Trace jobs started inside a schedule's task: work no schedule
     sees."""

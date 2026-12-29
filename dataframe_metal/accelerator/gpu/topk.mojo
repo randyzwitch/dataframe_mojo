@@ -1,7 +1,8 @@
-"""Stable bounded selection over one native signed integer or Float32 key."""
+"""Stable bounded selection over one native numeric or temporal key."""
 
 from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.sync import barrier
+from std.sys import size_of
 from std.memory import Pointer, bitcast, unsafe_stack_allocation
 from .filter_sum import _valid
 from ...group_key_format import float_key_word
@@ -30,7 +31,7 @@ def _before(a: UInt64, ar: UInt32, b: UInt64, br: UInt32) -> Bool:
 def _entry[
     D: DType
 ](
-    values: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
+    values: Pointer[UInt8, UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
     selected: ReadTickets,
     row: Int,
@@ -48,18 +49,24 @@ def _entry[
     var valid = (flags & 4) == 0 or _valid(bits, bit_offset, physical)
     var key = UInt64(0)
     if valid:
-        comptime if D == DType.float32:
-            # Read bits to keep subnormals and both signs of zero intact.
-            # Only canonicalize comparison keys, never the gathered payload.
-            var bits32 = values.unsafe_bitcast[UInt32]()[
-                unsafe_offset=value_offset + physical
-            ]
-            var word = float_key_word[32](UInt64(bits32))
-            comptime SIGN = UInt64(1) << 31
-            key = (~word & UInt64(UInt32.max)) if word & SIGN else word ^ SIGN
+        var at = value_offset + physical
+        comptime if D.is_floating_point():
+            # Load every float as bits, including binary64 on Apple GPU.
+            # Normalize NaNs and zero signs for comparison only.
+            comptime width = 8 * size_of[Scalar[D]]()
+            comptime U = DType.uint16 if width == 16 else DType.uint32 if width == 32 else DType.uint64
+            var raw = values.unsafe_bitcast[Scalar[U]]()[unsafe_offset=at]
+            var word = float_key_word[width](UInt64(raw))
+            comptime SIGN = UInt64(1) << UInt64(width - 1)
+            key = (
+                ~word & UInt64(Scalar[U].max)
+            ) if word & SIGN else word ^ SIGN
+        elif D.is_unsigned():
+            key = UInt64(values.unsafe_bitcast[Scalar[D]]()[unsafe_offset=at])
         else:
+            # Embedding scores also rely on this sign-extended Int32 encoding.
             key = bitcast[DType.uint64](
-                Int64(values[unsafe_offset=value_offset + physical])
+                Int64(values.unsafe_bitcast[Scalar[D]]()[unsafe_offset=at])
             ) ^ (UInt64(1) << 63)
         if flags & 1:
             key = ~key
@@ -92,7 +99,7 @@ def _exchange(
 def select_topk_runs[
     D: DType, width: Int
 ](
-    values: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
+    values: Pointer[UInt8, UntrackedOrigin[mut=False]],
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
     selected: ReadTickets,
     value_offset_arg: UInt64,

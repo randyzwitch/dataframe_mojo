@@ -1,12 +1,15 @@
 """Collect output chunks in owned columns without repeated concatenation.
 
-Append fixed-width vectors as raw bytes when their physical and logical
-types agree; otherwise retain values. Keep each chunk as a separate piece
+Append fixed-width vectors into a list of their storage type when their
+physical and logical types agree, which the result column then takes as
+its buffer; otherwise retain values. Keep each chunk as a separate piece
 and join once when producing a frame, avoiding quadratic copying as the
 result grows. Batch collections can transfer independent pieces to output
 in parallel.
 """
 from std.atomic import Atomic
+from std.sys import size_of
+from std.utils import Variant
 from std.memory import (
     Allocation,
     Layout,
@@ -66,6 +69,55 @@ comptime RAW_STORAGE = [
     DType.uint128,
 ]
 
+# One list per type of `RAW_STORAGE`, in its order.
+comptime _RawLists = Variant[
+    List[Int64],
+    List[Float64],
+    List[Int8],
+    List[Int16],
+    List[Int32],
+    List[UInt8],
+    List[UInt16],
+    List[UInt32],
+    List[UInt64],
+    List[Float32],
+    List[Int128],
+    List[Float16],
+    List[UInt128],
+]
+
+
+struct RawValues(Copyable, Movable):
+    """Fixed-width values appended a chunk at a time (`append_raw`), held
+    in a list of their own storage type, which the column made of them
+    (`raw_series`) takes as its buffer. Kept as bytes, they would need a
+    second buffer of the column's type and a copy of every value into
+    it, and both buffers would be live together: the rows twice over at
+    the moment the column is made."""
+
+    # The vector type of the values held (-1 before the first).
+    var physical: Int
+    var lists: _RawLists
+
+    def __init__(out self):
+        self.physical = -1
+        self.lists = _RawLists(List[UInt8]())
+
+    def __len__(self) -> Int:
+        """The values held."""
+        comptime for k in range(len(RAW_STORAGE)):
+            comptime D = RAW_STORAGE[k]
+            if self.physical == physical_of[D]():
+                return len(self.lists[List[Scalar[D]]])
+        return 0
+
+    def take(mut self) -> RawValues:
+        """The values, this store left empty."""
+        var taken = RawValues()
+        swap(taken, self)
+        return taken^
+
+
 comptime _COPY_NONE = 0
 comptime _COPY_RAW = 1
 comptime _COPY_VALUES = 2
@@ -75,15 +127,6 @@ comptime _COPY_WINDOW = 3
 # Rows that are all one stored constant column's value: kept as that
 # constant, not written out.
 comptime _COPY_CONSTANT = 4
-# The fixed widths a selected copy moves as one typed value.
-comptime _COPY_WIDTHS = [
-    DType.uint8,
-    DType.uint16,
-    DType.uint32,
-    DType.uint64,
-    DType.uint128,
-]
-comptime _COPY_SIZES = [1, 2, 4, 8, 16]
 
 
 @always_inline
@@ -98,8 +141,36 @@ def _copy_selected[
         dst[unsafe_offset=i] = src[unsafe_offset=format.sel.get_index_unsafe(i)]
 
 
+def _append_values[
+    D: DType
+](
+    mut values: List[Scalar[D]],
+    capacity: Int,
+    format: UnifiedVectorFormat,
+    count: Int,
+):
+    """`count` values read through `format` appended to `values`, which is
+    sized for `capacity` values the first time, so appends up to that many
+    never reallocate (a reallocation copies every value so far and holds
+    the old and the new storage at once)."""
+    var start = len(values)
+    if values.capacity() < start + count:
+        values.reserve(max(start + count, capacity, 2 * values.capacity()))
+    values.resize(unsafe_uninit_length=start + count)
+    var dest = Int(values.unsafe_ptr()) + size_of[Scalar[D]]() * start
+    if not format.sel.is_set():
+        unsafe_memcpy(
+            dest=Pointer[UInt8, MutAnyOrigin](unsafe_from_address=dest),
+            src=Pointer[UInt8, MutAnyOrigin](unsafe_from_address=format.data),
+            count=size_of[Scalar[D]]() * count,
+        )
+    else:
+        # Each selected value written in place, not a list append per row.
+        _copy_selected[D](dest, format, count)
+
+
 def append_raw(
-    mut bytes: List[UInt8],
+    mut values: RawValues,
     mut bits: List[UInt8],
     height: Int,
     capacity: Int,
@@ -107,47 +178,21 @@ def append_raw(
     count: Int,
     size: Int,
 ):
-    """`count` fixed-width values of `size` bytes read through `format` appended
-    to `bytes` after `height` rows, their validity into the packed bitmap `bits`
-    (left empty while every row is valid). Storage is sized for `capacity` rows
-    once, so appends never reallocate."""
-    var start = len(bytes)
-    if bytes.capacity() < start + size * count:
-        bytes.reserve(
-            max(
-                start + size * count,
-                size * capacity,
-                2 * bytes.capacity(),
+    """`count` fixed-width values of `size` bytes read through `format`
+    appended to `values` after `height` rows, their validity into the
+    packed bitmap `bits` (left empty while every row is valid). Storage
+    is sized for `capacity` rows once, so appends up to that many never
+    reallocate. The store takes `format`'s vector type at its first rows;
+    every later append is of that type."""
+    comptime for k in range(len(RAW_STORAGE)):
+        comptime D = RAW_STORAGE[k]
+        if format.physical == physical_of[D]():
+            if values.physical != format.physical:
+                values.physical = format.physical
+                values.lists = _RawLists(List[Scalar[D]]())
+            _append_values[D](
+                values.lists[List[Scalar[D]]], capacity, format, count
             )
-        )
-    var data = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=format.data)
-    if not format.sel.is_set():
-        bytes.extend(
-            Span[UInt8, MutAnyOrigin](unsafe_ptr=data, length=size * count)
-        )
-    else:
-        # Each selected value written in place at its width, not a list append
-        # per row.
-        bytes.resize(start + size * count, 0)
-        var dest = Int(bytes.unsafe_ptr()) + start
-        var copied = False
-        comptime for k in range(len(_COPY_WIDTHS)):
-            comptime D = _COPY_WIDTHS[k]
-            comptime W = _COPY_SIZES[k]
-            if size == W:
-                _copy_selected[D](dest, format, count)
-                copied = True
-        if not copied:
-            for i in range(count):
-                unsafe_memcpy(
-                    dest=Pointer[UInt8, MutAnyOrigin](
-                        unsafe_from_address=dest + size * i
-                    ),
-                    src=data.unsafe_offset(
-                        size * format.sel.get_index_unsafe(i)
-                    ),
-                    count=size,
-                )
     if format.validity.all_valid() and len(bits) == 0:
         return
     # The validity bits.
@@ -165,26 +210,41 @@ def append_raw(
 
 
 def raw_series(
-    bytes: List[UInt8], bits: List[UInt8], physical: Int, template: Series
+    var values: RawValues, var bits: List[UInt8], template: Series
 ) raises -> Series:
-    """Raw values of vector type `physical` as a column typed and named as
-    `template`, with its field metadata."""
-    var size = physical_size(physical)
-    var n = len(bytes) // size if size > 0 else 0
+    """The values as a column typed and named as `template`, with its field
+    metadata. The column takes the values' list and the bitmap as its
+    buffers rather than copying them. A list or bitmap more than half
+    empty (its room was reserved for rows a filter then dropped) is first
+    copied to its length, so the column does not keep the unused room as
+    long as it lives."""
     var result = template.copy()
     comptime for k in range(len(RAW_STORAGE)):
         comptime D = RAW_STORAGE[k]
-        if physical == physical_of[D]():
-            var values = List[Scalar[D]](unsafe_uninit_length=n)
-            unsafe_memcpy(
-                dest=values.unsafe_ptr().unsafe_bitcast[UInt8](),
-                src=bytes.unsafe_ptr(),
-                count=size * n,
-            )
-            var validity = bits.copy()
+        if values.physical == physical_of[D]():
+            var list = List[Scalar[D]]()
+            swap(list, values.lists[List[Scalar[D]]])
+            var n = len(list)
+            if list.capacity() > 2 * n:
+                var exact = List[Scalar[D]](unsafe_uninit_length=n)
+                unsafe_memcpy(
+                    dest=exact.unsafe_ptr(), src=list.unsafe_ptr(), count=n
+                )
+                list = exact^
+            var validity = List[UInt8]()
+            swap(validity, bits)
             if len(validity) > 0:
-                validity.resize((n + 7) // 8, 255)
-            var column = Column[Scalar[D]](values=values^, bits=validity^)
+                var length = (n + 7) // 8
+                validity.resize(length, 255)
+                if validity.capacity() > 2 * length:
+                    var exact = List[UInt8](unsafe_uninit_length=length)
+                    unsafe_memcpy(
+                        dest=exact.unsafe_ptr(),
+                        src=validity.unsafe_ptr(),
+                        count=length,
+                    )
+                    validity = exact^
+            var column = Column[Scalar[D]](values=list^, bits=validity^)
             result = Series(template.name(), column^)
     var dtype = template.dtype()
     if result.dtype() != dtype:
@@ -196,7 +256,7 @@ def raw_series(
 
 
 struct ColumnDataCollection(Movable):
-    """Chunks of one schema copied into owned columns. A column is copied as raw bytes when
+    """Chunks of one schema copied into owned columns. A column is copied raw (`RawValues`) when
     its vectors are fixed-width and its type is their storage type (or
     the values were computed, typed afterwards), and otherwise appended
     as values; a column switches to values the first time a vector cannot
@@ -206,7 +266,7 @@ struct ColumnDataCollection(Movable):
 
     var schema: DataFrame
     var modes: List[Int]
-    var raw: List[List[UInt8]]
+    var raw: List[RawValues]
     var raw_bits: List[List[UInt8]]
     var raw_physical: List[Int]
     var values: List[List[Series]]
@@ -224,7 +284,7 @@ struct ColumnDataCollection(Movable):
         self.capacity = capacity
         var width = schema.width()
         self.modes = List[Int](length=width, fill=_COPY_NONE)
-        self.raw = List[List[UInt8]](length=width, fill=List[UInt8]())
+        self.raw = List[RawValues](length=width, fill=RawValues())
         self.raw_bits = List[List[UInt8]](length=width, fill=List[UInt8]())
         self.raw_physical = List[Int](length=width, fill=0)
         self.values = List[List[Series]](capacity=width)
@@ -320,8 +380,6 @@ struct ColumnDataCollection(Movable):
                 continue
             if mode == _COPY_RAW:
                 self.values[c] = [self._raw_column(c)]
-                self.raw[c] = List[UInt8]()
-                self.raw_bits[c] = List[UInt8]()
             self.modes[c] = _COPY_VALUES
             self.values[c].append(
                 to_series(
@@ -347,8 +405,6 @@ struct ColumnDataCollection(Movable):
                 continue
             if mode == _COPY_RAW:
                 self.values[c] = [self._raw_column(c)]
-                self.raw[c] = List[UInt8]()
-                self.raw_bits[c] = List[UInt8]()
             elif mode == _COPY_WINDOW:
                 self.values[c] = [self._window(c)]
                 self.windows[c] = self.schema._columns[c].copy()
@@ -403,18 +459,19 @@ struct ColumnDataCollection(Movable):
             .rename(self.schema._columns[c].name())
         )
 
-    def _raw_column(self, c: Int) raises -> Series:
-        return raw_series(
-            self.raw[c],
-            self.raw_bits[c],
-            self.raw_physical[c],
-            self.schema._columns[c],
-        )
+    def _raw_column(mut self, c: Int) raises -> Series:
+        """Column `c`'s raw values as a column, which takes their storage:
+        the collection holds none of them after."""
+        var bits = List[UInt8]()
+        swap(bits, self.raw_bits[c])
+        return raw_series(self.raw[c].take(), bits^, self.schema._columns[c])
 
     def frame(mut self, merge: Bool = True) raises -> DataFrame:
         """The rows appended, as a frame of the schema's columns. Without
         `merge`, a column copied out in several pieces stays chunked
-        (`chunked_columns` names them), for its merge to run apart."""
+        (`chunked_columns` names them), for its merge to run apart. Raw
+        columns hand their storage to the frame, so this is called once,
+        before `release`."""
         var columns = List[Series](capacity=len(self.modes))
         for c in range(len(self.modes)):
             if self.modes[c] == _COPY_RAW:
@@ -443,7 +500,7 @@ struct ColumnDataCollection(Movable):
     def release(mut self):
         """Drop the rows held: the frame made from them holds them now.
         `count` stays."""
-        self.raw = List[List[UInt8]]()
+        self.raw = List[RawValues]()
         self.raw_bits = List[List[UInt8]]()
         self.values = List[List[Series]]()
         self.windows = List[Series]()
@@ -533,6 +590,9 @@ struct MaterializeSink(Sink):
     worker reads past it."""
 
     var schema: DataFrame
+    # The most rows the current morsel's input holds (0: unknown): a
+    # batch's raw values are sized for them once rather than grown chunk
+    # by chunk.
     var capacity: Int
     var batches: List[Int]
     var collections: List[ColumnDataCollection]
@@ -558,7 +618,19 @@ struct MaterializeSink(Sink):
         self.bound = bound
 
     def begin(mut self, morsel: Int):
+        self.begin(morsel, 0)
+
+    def begin(mut self, morsel: Int, rows: Int):
+        """Morsel `morsel`, of `rows` input rows (0: unknown), comes next."""
         self.batch = morsel
+        self.capacity = rows
+
+    def _batch_capacity(self) -> Int:
+        """The rows to size a new batch for: the morsel's, or as many as
+        the limit still takes."""
+        if self.limit >= 0:
+            return min(self.capacity, max(self.limit - self.kept, 0))
+        return self.capacity
 
     def full(self) -> Bool:
         """Whether no row sunk from here on can be among the first
@@ -569,6 +641,7 @@ struct MaterializeSink(Sink):
         if chunk.count == 0 or self.full():
             return
         var count = chunk.count
+        var capacity = self._batch_capacity()
         if self.limit >= 0:
             # The chunk's first rows, up to the limit.
             chunk.count = min(count, self.limit - self.kept)
@@ -576,9 +649,7 @@ struct MaterializeSink(Sink):
         var last = len(self.batches) - 1
         if last < 0 or self.batches[last] != self.batch:
             self.batches.append(self.batch)
-            self.collections.append(
-                ColumnDataCollection(self.schema, self.capacity)
-            )
+            self.collections.append(ColumnDataCollection(self.schema, capacity))
             last += 1
         self.collections[last].append(chunk, arena)
         chunk.count = count
@@ -598,9 +669,7 @@ struct MaterializeSink(Sink):
         var last = len(self.batches) - 1
         if last < 0 or self.batches[last] != self.batch:
             self.batches.append(self.batch)
-            self.collections.append(
-                ColumnDataCollection(self.schema, self.capacity)
-            )
+            self.collections.append(ColumnDataCollection(self.schema))
             last += 1
         if rows < frame.height():
             self.collections[last].append_frame(frame.slice(0, rows))

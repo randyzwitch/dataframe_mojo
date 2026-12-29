@@ -17,7 +17,7 @@ from dataframe.execution import OverRounds, whole_input_window
 from dataframe.expr import COL, Expr, split_names
 from dataframe.frame import DataFrame
 from dataframe.parallel import Rounds, partitions, round_width, worker_count
-from dataframe.series import ChunkMerge, Series
+from dataframe.series import ChunkMerge, Series, rechunk_here
 from dataframe.storage.column import Column
 
 # The round that ran last.
@@ -203,7 +203,9 @@ struct OrderedWindowSink(Movable, Rounds):
                     self.merges[k].value().copy_rows(piece[1], piece[2])
                 else:
                     var c = self.chunked[k]
-                    self.input._columns[c] = self.input._columns[c].rechunk()
+                    self.input._columns[c] = rechunk_here(
+                        self.input._columns[c]
+                    )
         elif self.stage == _WINDOWS:
             self.running[0].round_task(task)
 

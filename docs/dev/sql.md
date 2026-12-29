@@ -142,13 +142,22 @@ joins. Two tables are paired row by row only when no equality connects them.
 - Ranking: `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`,
   `ntile(n)`.
 - Offsets and values: `lag`, `lead` (with offset and default), `first_value`,
-  `last_value`, `nth_value`. `lag`, `lead`, `first_value` and `last_value`
-  take `IGNORE NULLS`, written after the arguments: `lag(x, 2 IGNORE NULLS)`.
+  `last_value`, `nth_value`. `lag`, `lead`, `first_value`, `last_value` and
+  `nth_value` take `IGNORE NULLS`, written after the arguments:
+  `lag(x, 2 IGNORE NULLS)`.
 - Every aggregate above over a whole partition; `count`, `sum`, `avg`, `min`,
   `max`, `bool_and`, `bool_or`, `first` and `last` also over a frame.
 - Frames: `ROWS` between any of `UNBOUNDED PRECEDING`, `n PRECEDING`,
-  `CURRENT ROW`, `n FOLLOWING` and `UNBOUNDED FOLLOWING`; `RANGE` with
-  `UNBOUNDED` and `CURRENT ROW` bounds. Without a frame clause the SQL
+  `CURRENT ROW`, `n FOLLOWING` and `UNBOUNDED FOLLOWING`; `GROUPS` with the
+  same bounds, counted in groups of rows that tie; `RANGE` with the same
+  bounds, where `n` is a number literal measured in the single `ORDER BY`
+  value (a number, a date, where it counts days, or a timestamp), or an
+  `INTERVAL` literal for dates and timestamps:
+  `RANGE BETWEEN INTERVAL 7 DAY PRECEDING AND CURRENT ROW`. A row whose
+  `ORDER BY` value is null (or NaN) has its peers as the frame of an offset
+  edge, and no offset from another row reaches it. An integer `ORDER BY`
+  whose value plus or minus the offset leaves its type is an overflow error.
+  Without a frame clause the SQL
   default applies: with `ORDER BY`, from the partition's first row through
   the current row and the rows that tie with it; without, the whole
   partition.
@@ -297,18 +306,11 @@ operators.
 
 Tracked in [#1896](https://github.com/randyzwitch/dataframe_mojo/issues/1896).
 
-- `RANGE` frames with an offset, and `GROUPS` frames.
 - `median`, `quantile`, `stddev`, `variance`, `product`, `any_value`,
   `arg_max`, `arg_min`, `approx_count_distinct` and `count(DISTINCT x)` over
   a frame that is part of the partition.
-- `nth_value` over a `RANGE` frame that starts at the current row, and
-  `nth_value` with `IGNORE NULLS`.
-- An aggregate of a constant, such as `sum(1)`, over a frame that is part of
-  the partition
-  ([#2274](https://github.com/randyzwitch/dataframe_mojo/issues/2274));
-  `count(1)` counts the frame's rows.
-- Frame offsets that are not whole-number literals, and `EXCLUDE` other than
-  `EXCLUDE NO OTHERS`.
+- Frame offsets that are not literals (`RANGE BETWEEN x PRECEDING ...`,
+  `1 + 1 PRECEDING`), and `EXCLUDE` other than `EXCLUDE NO OTHERS`.
 
 A window function in `WHERE`, `GROUP BY` or `HAVING`, or inside an aggregate
 or another window, is an error in SQL itself; filter by a window with

@@ -1187,3 +1187,77 @@ def test_metal_requested_join_survives_plain_projection() raises:
         actual[0].sort("id").equals(query.collect(engine="cpu").sort("id"))
     )
     _assert_used_key_operator(actual[1], "JOIN ", "projected left join")
+
+
+# requires: metal
+def test_metal_plain_text_joins_share_ids_across_chunks() raises:
+    from .test_metal_dictionary_group import _coded_key
+    from dataframe_metal.handoff import layout_keys
+    from dataframe_metal.equijoin_inputs import _JoinLabels
+
+    var runtime = require_metal()
+    var source = Series(
+        "s",
+        StringColumn(
+            ["skip", "é", "é", "", "skip", "雪", "é", "a\x00b"],
+            [True, True, True, True, False, True, True, True],
+        ),
+    )
+    var left = DataFrame(
+        [
+            Series._from_chunks([source.slice(1, 3), source.slice(4, 4)]),
+            Series("num", Column[Int32]([0, 1, 1, 1, 0, 1, 0])),
+            Series("lid", Column[Int32]([0, 1, 2, 3, 4, 5, 6])),
+        ]
+    )
+    var first = _coded_key(
+        "s", ["", "é", "é", "雪"], [3, 2, 1, 0], [True, True, True, True]
+    )
+    var last = Series(
+        "s",
+        StringColumn(
+            ["a", "skip", "unique", "a\x00b"], [True, False, True, True]
+        ),
+    )
+    var right = DataFrame(
+        [
+            Series._from_chunks([first.copy(), last.copy()]),
+            Series("num", Column[Int32]([0, 0, 1, 1, 0, 1, 1, 0])),
+            Series("rid", Column[Int32]([10, 11, 12, 13, 14, 15, 16, 17])),
+        ]
+    )
+    var order: List[String] = ["lid", "rid"]
+    for keys in [List[String](["s"]), List[String](["s", "num"])]:
+        for how in ["inner", "left", "right", "full"]:
+            var q = left.lazy().join(
+                right.lazy(), on=keys, how=how, coalesce=True
+            )
+            assert_true(Bool(plan_equijoin(q)))
+            assert_equal(layout_keys(q)[0], String())
+            var expected = q.collect(engine="cpu").sort(order, nulls_last=True)
+            if how == "inner" and len(keys) == 1:
+                assert_equal(expected.height(), 7)
+            for mapped in [False, True]:
+                var direct = execute_equijoin(q, mapped)
+                assert_true(
+                    direct[0].sort(order, nulls_last=True).equals(expected),
+                    String(how)
+                    + " keys="
+                    + String(len(keys))
+                    + " mapped="
+                    + String(mapped),
+                )
+            var observed = q.profile(accelerator=runtime)
+            assert_true(
+                observed[0].sort(order, nulls_last=True).equals(expected)
+            )
+            _assert_used_key_operator(observed[1], "JOIN ", String(how))
+    # A second occurrence fits exactly. A new label, even empty, needs
+    # an entry. An unknown membership probe must not grow the domain.
+    var domain = _JoinLabels(34)
+    _ = domain.encode(source.slice(1, 1))
+    _ = domain.encode(source.slice(6, 1))
+    _ = domain.encode(source.slice(2, 2), probe_only=True)
+    assert_equal(domain.remaining, 0)
+    with assert_raises(contains="lookup budget"):
+        _ = domain.encode(source.slice(3, 1))
