@@ -211,10 +211,9 @@ def rolling_bounds(
     if naive and not default_offset:
         shift_end = _Shift(dtype, period)
     for rows in groups:
-        # Rows are in time order and shifting a time never reverses that
-        # order, so both bounds only move forward: a sweep finds them, one
-        # step per row and bound, where a search per row would take
-        # O(log n) reads.
+        # Sweep each ascending run. Month-end clamping and repeated local
+        # hours can move a shifted boundary behind its previous position.
+        # A custom offset can reverse the upper boundary as well.
         var lo = 0
         var hi = 0
         var m = len(rows)
@@ -233,6 +232,10 @@ def rolling_bounds(
             # strict comparison with the next integer: one test a step.
             var below = start + Int64(0 if sides[0] else 1)
             var until = end + Int64(1 if sides[1] else 0)
+            if lo and times[unsafe_offset=rows[lo - 1]] >= below:
+                lo = search_time(values, rows, below, False)
+            if hi and times[unsafe_offset=rows[hi - 1]] >= until:
+                hi = search_time(values, rows, until, False)
             while lo < m and times[unsafe_offset=rows[lo]] < below:
                 lo += 1
             hi = max(hi, lo)
@@ -389,8 +392,7 @@ struct _BoundsJob(Job):
         mut keys: List[Int64],
     ) raises:
         """The windows of rows [first, last) of the partition [start, end).
-        Shifting a time never reverses the order of the rows, so both
-        bounds only move forward."""
+        End keys ascend. Calendar start keys may move backwards."""
         ref values = self.index._data[Column[Int64]]
         var times = values._ptr()
         var dtype = self.index.dtype()
@@ -409,10 +411,35 @@ struct _BoundsJob(Job):
                         time, dtype, offset, zone
                     )
                 )
-            if lower < 0:
+            # The first key can reverse across a vector boundary. Within
+            # a vector keep the linear sweep for each ascending run.
+            if lower < 0 or (
+                lower > start and times[unsafe_offset=lower - 1] >= key[]
+            ):
                 lower = _position(times, start, end, key[])
+            var run = 0
+            if not naive or shift.offset.months:
+                for k in range(1, count):
+                    if key[unsafe_offset=k] < key[unsafe_offset=k - 1]:
+                        _ = _first_not_before(
+                            times,
+                            lower,
+                            end,
+                            key.unsafe_offset(run),
+                            k - run,
+                            begins.unsafe_offset(at + run),
+                        )
+                        run = k
+                        lower = _position(
+                            times, start, end, key[unsafe_offset=k]
+                        )
             lower = _first_not_before(
-                times, lower, end, key, count, begins.unsafe_offset(at)
+                times,
+                lower,
+                end,
+                key.unsafe_offset(run),
+                count - run,
+                begins.unsafe_offset(at + run),
             )
             for k in range(count):
                 key[unsafe_offset=k] = (
@@ -445,10 +472,8 @@ def sorted_range_bounds(
     positive_period(period)
     var sides = closed_sides(closed)
     var n = len(index)
-    # In a time zone, rows either side of a clock change can shift out of
-    # order; the sweep keeps the furthest bound so far, so it starts once.
-    var zoned = index.dtype().is_datetime() and index.dtype().time_zone() != ""
-    var workers = 1 if zoned else worker_count(n)
+    # Each job locates its own first bound, even across clock changes.
+    var workers = worker_count(n)
     var rows = partitions(n, workers, 1)
     var shared = ArcPointer(starts.copy())
     var jobs = List[_BoundsJob](capacity=workers)
