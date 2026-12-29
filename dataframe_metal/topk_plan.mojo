@@ -12,6 +12,27 @@ from .general_sort_plan import sort_key_span_supported
 from .row_selection_layout import gather_layout, gather_supported
 
 comptime MAX_TOPK = 1024
+# A run entry holds a single 64-bit comparison word and a separate null
+# class in its ticket. Packed booleans and 128-bit keys require other layouts.
+comptime TOPK_TYPES: Array[DType, 11] = [
+    DType.int8,
+    DType.int16,
+    DType.int32,
+    DType.int64,
+    DType.uint8,
+    DType.uint16,
+    DType.uint32,
+    DType.uint64,
+    DType.float16,
+    DType.float32,
+    DType.float64,
+]
+
+
+def ranking_type(dtype: DataType) -> DataType:
+    # Only temporal types inherit their storage order. Never rank a
+    # categorical code or decimal coefficient as an ordinary integer.
+    return dtype.physical() if dtype.is_temporal() else dtype
 
 
 @fieldwise_init
@@ -59,17 +80,17 @@ def plan_topk(region: LazyFrame) raises -> Optional[TopKPlan]:
     ):
         return None
     var dtype = frame.column(key).dtype()
-    if dtype not in [DataType.INT32, DataType.INT64, DataType.FLOAT32]:
+    var encoding = ranking_type(dtype)
+    var supported = False
+    comptime for i in range(len(TOPK_TYPES)):
+        comptime D = TOPK_TYPES[i]
+        if encoding == DataType.of(D):
+            for chunk in frame.column(key).chunks():
+                if not sort_key_span_supported[D](chunk):
+                    return None
+            supported = True
+    if not supported:
         return None
-    for chunk in frame.column(key).chunks():
-        if dtype == DataType.INT32:
-            if not sort_key_span_supported[DType.int32](chunk):
-                return None
-        elif dtype == DataType.FLOAT32:
-            if not sort_key_span_supported[DType.float32](chunk):
-                return None
-        elif not sort_key_span_supported[DType.int64](chunk):
-            return None
     var selection = Optional[RowFilterPlan]()
     if terminal > 1:
         # A selection must preserve every source field, including the sort key.

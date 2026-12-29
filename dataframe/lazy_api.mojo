@@ -878,6 +878,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         index: List[String],
         values: String,
         aggregate_function: String = "",
+        maintain_order: Bool = False,
     ) raises -> Self:
         """Long to wide, as DataFrame.pivot, with the new columns named up
         front so the plan's schema
@@ -885,7 +886,9 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         that order, holding the cells whose `on` value reads as that name
         ("null" for a null). A name no row has gives a column of nulls;
         rows whose `on` value is not listed still give their index key a
-        row. Filters above it on index columns alone move below it."""
+        row. Filters above it on index columns alone move below it.
+        Index keys come in first-appearance order whatever
+        `maintain_order` says, as DataFrame.pivot's do."""
         return self.pivot(
             [on],
             on_columns,
@@ -902,6 +905,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         index: List[String],
         values: String,
         aggregate_function: String = "",
+        maintain_order: Bool = False,
     ) raises -> Self:
         """`pivot` with the new columns given as `on` values, named as
         DataFrame.pivot names them."""
@@ -924,6 +928,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         index: List[String],
         values: List[String],
         aggregate_function: String = "",
+        maintain_order: Bool = False,
         separator: String = "_",
     ) raises -> Self:
         """`pivot` of several `on` or `values` columns, named as

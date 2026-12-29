@@ -1,7 +1,9 @@
-"""Group dictionary-encoded string keys using the native integer group scan."""
+"""Group UTF-8 labels with the native integer scan, reusing stored codes."""
 from std.memory import ArcPointer, bitcast
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col
+from dataframe.dtype import CategoricalDictionary
+from .accelerator.faults import data_fault
 from dataframe.expr import COL, COUNT, LEN, MAX, MEAN, MIN, SUM
 from dataframe.lazy import AGG, FILTER, SCAN_FRAME
 from dataframe.storage.buffer import _Buffer
@@ -29,7 +31,17 @@ struct DictionaryGroup(Copyable, Movable):
     var maps: List[ArcPointer[DictionaryCodeMap]]
     var predicate: Optional[FilterSum]
 
+    def needs_encoding(self) -> Bool:
+        # Plain String marks a key whose labels are discovered only at
+        # execution. Planning never scans the payload to build an index.
+        for dtype in self.dictionaries:
+            if dtype == DataType.STRING:
+                return True
+        return False
+
     def dense_dictionary(self, rows: Int) -> Bool:
+        if self.needs_encoding():
+            return False
         if rows <= 0 or rows >= Int(Int32.max):
             return False
         if len(self.keys) == 1:
@@ -41,7 +53,10 @@ struct DictionaryGroup(Copyable, Movable):
     def grouped_key(self, region: LazyFrame) raises -> String:
         # Aliases do not affect cost. Reused input bindings share GPU state.
         ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
-        var identity = String("dictionary_grouped:packed:v2:")
+        # Only the fully encoded route can sample code spans in calibration.
+        var identity = String(
+            "utf8_grouped:packed:v1:" if self.needs_encoding() else "dictionary_grouped:packed:v2:"
+        )
         if self.maps:
             identity += ":translated"
             for mapping in self.maps:
@@ -56,7 +71,13 @@ struct DictionaryGroup(Copyable, Movable):
             if name not in self.keys:
                 names.append(name.copy())
         var sizes = List[Int]()
-        for labels in self.dictionaries:
+        for i in range(len(self.dictionaries)):
+            ref labels = self.dictionaries[i]
+            if labels == DataType.STRING:
+                identity += ":utf8:v1:chunks" + String(
+                    frame.column(self.keys[i]).n_chunks()
+                )
+                continue
             sizes.append(len(labels.dictionary()[]))
             identity += ":labels" + String(len(labels.dictionary()[]))
         if self.predicate:
@@ -96,6 +117,8 @@ struct DictionaryGroup(Copyable, Movable):
                 + ":min_count"
                 + String(aggregate.min_count)
             )
+        if self.needs_encoding():
+            return identity^
         var codes = List[Series]()
         for key in self.keys:
             codes.append(_signed_group_codes(frame.column(key)))
@@ -185,12 +208,45 @@ def plan_dictionary_group(
     var maps = List[ArcPointer[DictionaryCodeMap]]()
     var bindings = List[Optional[ArcPointer[DictionaryCodeMap]]]()
     var translated = False
+    var raw = 0
     for key in keys:
         if key not in frame.columns():
             return None
-        var dictionary = group_dictionary_domain(frame.column(key))
+        var source = frame.column(key)
+        var dictionary = group_dictionary_domain(source)
         if not dictionary:
-            return None
+            if source.dtype() != DataType.STRING or frame.height() >= Int(
+                Int32.max
+            ):
+                return None
+            # A mix of plain and dictionary spans needs one common set
+            # of label IDs. Leave wholly encoded domain checks intact.
+            # The CPU offers a zero-row schema first. Tentatively accept
+            # a String column there, then validate the actual chunks when
+            # the materialized frame is offered again.
+            var plain = not len(source)
+            for part in source.chunks():
+                if not len(part):
+                    continue
+                if not part._data.isa[StringColumn]():
+                    return None
+                ref column = part._data[StringColumn]
+                if (
+                    column._bits.repeats()
+                    or column._offsets.repeats()
+                    or column._bytes.repeats()
+                ):
+                    return None
+                plain = plain or not column._codes
+            if not plain:
+                return None
+            raw += 1
+            var limit = region._plan.device_memory_limit()
+            if limit >= 0 and frame.height() * 4 * raw > limit:
+                return None
+            dictionaries.append(DataType.STRING)
+            bindings.append(None)
+            continue
         var domain = dictionary.take()
         dictionaries.append(domain[0])
         translated = translated or Bool(domain[1])
@@ -238,15 +294,56 @@ def _signed_group_codes(source: Series) raises -> Series:
     return Series._from_chunks(parts)
 
 
+def _encode_group_labels(source: Series) raises -> Tuple[Series, DataType]:
+    """Assign one ID per distinct UTF-8 label across all source chunks."""
+    var labels = CategoricalDictionary()
+    var ids = Dict[String, Int32]()
+    var codes = List[Int32](capacity=len(source))
+    var valid = List[Bool](capacity=len(source))
+    for part in source.chunks():
+        if not len(part):
+            continue
+        ref column = part._data[StringColumn]
+        for row in range(len(column)):
+            var present = column.is_valid(row)
+            valid.append(present)
+            if not present:
+                codes.append(0)
+                continue
+            # Full byte equality resolves collisions, including embedded
+            # zeros and different Unicode normalization forms.
+            var label = String(column._get(row))
+            var code = ids.get(label, Int32(-1))
+            if code < 0:
+                # The remaining packed code is reserved for null keys.
+                if len(labels) + 1 >= GENERAL_GROUP_LIMIT:
+                    raise data_fault("UTF-8 group key exceeds 65535 labels")
+                code = Int32(len(labels))
+                labels.append(label)
+                ids[label^] = code
+            codes.append(code)
+    return (
+        Series(source.name(), Column[Int32](codes^, valid)),
+        DataType.categorical(labels^, distinct=True),
+    )
+
+
 def execute_dictionary_group(
-    region: LazyFrame, plan: DictionaryGroup, zero_copy: Bool
+    region: LazyFrame, offered: DictionaryGroup, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     var started = Int(perf_counter_ns())
+    var plan = offered.copy()
     ref source = region._plan._frames[region._plan._nodes[0].source_slot()]
     ref root = region._plan._nodes[len(region._plan._nodes) - 1]
     var inputs = List[Series]()
-    for key in plan.keys:
-        inputs.append(_signed_group_codes(source.column(key)))
+    for i in range(len(plan.keys)):
+        var key = source.column(plan.keys[i])
+        if plan.dictionaries[i] == DataType.STRING:
+            var codes, dtype = _encode_group_labels(key)
+            plan.dictionaries[i] = dtype
+            inputs.append(codes^)
+        else:
+            inputs.append(_signed_group_codes(key))
     for name in plan.inputs:
         if name not in plan.keys:
             inputs.append(source.column(name))

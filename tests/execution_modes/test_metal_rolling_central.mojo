@@ -1,4 +1,4 @@
-"""Short centered and trailing windows of exact Int32 sums on Metal."""
+"""Short centered and trailing windows of exact integer sums on Metal."""
 # contract-group: execution.backends
 from std.memory import ArcPointer
 from std.math import isnan
@@ -86,3 +86,66 @@ def test_metal_rolling_central_limits_and_constant_windows() raises:
     query._plan._device_memory_limit = 2
     with assert_raises(contains="budget"):
         _ = execute_central(query)
+
+
+def _check_integer_shape[D: DType]() raises:
+    from dataframe_metal.metal import MetalRuntime
+
+    var data = List[Scalar[D]]()
+    var valid = List[Bool]()
+    for row in range(268):
+        data.append(Scalar[D].min if row % 3 == 0 else Scalar[D].max)
+        valid.append(row % 7 != 0)
+    # Three differently aligned bitmap spans, two shorter than a window.
+    var source = Series("x", Column[Scalar[D]](data^, valid))
+    var x = col("x")
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [
+                    source.slice(1, 3),
+                    source.slice(6, 255),
+                    source.slice(263, 4),
+                ]
+            )
+        ]
+    )
+    for expr in [
+        x.skew(False),
+        x.kurtosis(False, False),
+        x.rolling_skew(8, bias=False, min_samples=3, center=True),
+        x.rolling_kurtosis(7, fisher=False, bias=False, min_samples=4),
+    ]:
+        var q = frame.lazy().select(expr.alias("m"))
+        var cpu = q.collect(engine="cpu")
+        var profile = q.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=4096)
+        )
+        ref report = profile[1]
+        var last = report.height() - 1
+        assert_true(report.item(last, "result_device").string() == "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 1)
+        assert_true(profile[0].height() == cpu.height())
+        for row in range(cpu.height()):
+            var got = profile[0].item(row, "m")
+            var want = cpu.item(row, "m")
+            assert_true(got.is_null() == want.is_null())
+            if not want.is_null():
+                var a = got.float64()
+                var b = want.float64()
+                assert_true((isnan(a) and isnan(b)) or abs(a - b) < 1e-10)
+
+
+# requires: metal
+def test_metal_integer_higher_moments_across_chunks() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    _check_integer_shape[DType.int8]()
+    _check_integer_shape[DType.uint8]()
+    _check_integer_shape[DType.int16]()
+    _check_integer_shape[DType.uint16]()
+    _check_integer_shape[DType.int32]()
+    _check_integer_shape[DType.uint32]()
+    var wide = DataFrame([Series("x", Column[UInt64]([0, UInt64.max]))])
+    assert_false(Bool(plan_central(wide.lazy().select(col("x").skew()))))
