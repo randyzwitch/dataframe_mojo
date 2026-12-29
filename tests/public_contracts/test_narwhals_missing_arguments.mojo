@@ -3,7 +3,8 @@
 `join_asof(by_left=, by_right=)`, `explode(empty_as_null=, keep_nulls=)`,
 `fill_null(strategy=, limit=)`, `mode(keep=)`, `*_horizontal(ignore_nulls=)`,
 `concat(items, how=)`, `to_dict[as_series]`, `rows[named]` and
-`iter_rows[named]`, eager and lazy, with Polars' answers."""
+`iter_rows[named]` with `buffer_size`, `pivot(maintain_order=)`,
+`value_counts(parallel=)`, eager and lazy, with Polars' answers."""
 # contract-group: api.narwhals
 from std.testing import assert_equal, assert_raises, assert_true
 from dataframe import (
@@ -526,3 +527,65 @@ def test_to_dict_rows_and_iter_rows_named() raises:
         assert_equal(row[0].int64(), Int64(count + 1))
         count += 1
     assert_equal(count, 2)
+    # buffer_size sizes a conversion batch that views and up-front named
+    # rows do not have, so any value gives the same rows.
+    count = 0
+    for row in frame.iter_rows(buffer_size=1):
+        assert_equal(row[0].int64(), Int64(count + 1))
+        count += 1
+    assert_equal(count, 2)
+    seen.clear()
+    for row in frame.iter_rows[named=True](buffer_size=1):
+        seen.append(row["s"].string())
+    assert_equal(seen, ["x", "y"])
+
+
+def test_pivot_maintain_order_keeps_first_appearance() raises:
+    var frame = DataFrame(
+        [
+            _ints("ix", [2, 1, 2, 1]),
+            _strings("col", ["a", "a", "b", "b"]),
+            _ints("v", [1, 2, 3, 4]),
+        ]
+    )
+    # Polars, with either maintain_order: ix=[2, 1], a=[1, 2], b=[3, 4].
+    var expected = DataFrame(
+        [_ints("ix", [2, 1]), _ints("a", [1, 2]), _ints("b", [3, 4])]
+    )
+    for keep in [True, False]:
+        _eager_lazy(
+            frame.pivot("col", index=["ix"], values="v", maintain_order=keep),
+            frame.lazy().pivot(
+                "col", ["a", "b"], index=["ix"], values="v", maintain_order=keep
+            ),
+            expected,
+        )
+
+
+def test_value_counts_parallel_gives_the_same_counts() raises:
+    var series = _nullable_ints("x", [3, 1, 3, 0], [True, True, True, False])
+    # Polars value_counts(sort=True, parallel=True): x=[3, 1, None],
+    # count=[2, 1, 1]. Polars' counts are UInt32; Series counts are Int64
+    # here (#2404).
+    var expected = DataFrame(
+        [
+            _nullable_ints("x", [3, 1, 0], [True, True, False]),
+            _ints("count", [2, 1, 1]),
+        ]
+    )
+    assert_frame(series.value_counts(sort=True, parallel=True), expected)
+    var frame = DataFrame([series.copy()])
+    var plain = frame.select_exprs([col("x").value_counts(sort=True)])
+    var hinted = col("x").value_counts(sort=True, parallel=True)
+    assert_true(
+        frame.select_exprs([hinted.copy()])
+        .column("x")
+        .equals(plain.column("x"))
+    )
+    assert_true(
+        frame.lazy()
+        .select_exprs([hinted.copy()])
+        .collect()
+        .column("x")
+        .equals(plain.column("x"))
+    )
