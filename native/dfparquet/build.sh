@@ -21,9 +21,14 @@ if [[ -z "$SRC" ]]; then
   ARCHIVE=$WORK/apache-arrow-$ARROW_VERSION.tar.gz
   mkdir -p "$WORK"
   if [[ ! -f "$ARCHIVE" ]]; then
-    # A reset during TLS setup is not covered by curl's default retries.
-    curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors \
-      "https://archive.apache.org/dist/arrow/arrow-$ARROW_VERSION/apache-arrow-$ARROW_VERSION.tar.gz" -o "$ARCHIVE.tmp"
+    # Both upstream locations publish the same signed release tarball.
+    # Prefer the project release asset to avoid loading the archive server.
+    RELEASE=apache-arrow-$ARROW_VERSION
+    if ! curl -fsSL --connect-timeout 20 --retry 2 --retry-all-errors \
+      "https://github.com/apache/arrow/releases/download/$RELEASE/$RELEASE.tar.gz" -o "$ARCHIVE.tmp"; then
+      curl -fsSL --connect-timeout 20 --retry 2 --retry-all-errors \
+        "https://archive.apache.org/dist/arrow/arrow-$ARROW_VERSION/$RELEASE.tar.gz" -o "$ARCHIVE.tmp"
+    fi
     printf '%s  %s\n' "$ARROW_SHA256" "$ARCHIVE.tmp" | shasum -a 256 -c
     mv "$ARCHIVE.tmp" "$ARCHIVE"
   else
