@@ -1449,6 +1449,25 @@ def check_partitions() raises -> Int:
     fails += check("array_sd", array_seq.lazy().select(x.arr().std()))
     fails += check("frame_cardinality", times.lazy().n_unique())
     fails += check("key_cardinality", times.lazy().n_unique(["g", "t"]))
+    var labels_by_market = DataFrame(
+        [
+            Series("city", StringColumn(["東京", "Paris", "東京", "", "Paris"])),
+            Series("bucket", StringColumn(["a", "b", "a", "b", "a"])),
+            times.column("x"),
+        ]
+    )
+    fails += check(
+        "plain_group_total",
+        labels_by_market.lazy()
+        .group_by("city", maintain_order=True)
+        .agg([x.sum()]),
+    )
+    fails += check(
+        "plain_group_pairs",
+        labels_by_market.lazy()
+        .group_by(["city", "bucket"], maintain_order=True)
+        .agg([x.sum().alias("total"), x.count().alias("n")]),
+    )
     var grouped = DataFrame([times.column("g"), times.column("x")])
     fails += check(
         "group_median",

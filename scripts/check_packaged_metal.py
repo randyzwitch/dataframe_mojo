@@ -47,6 +47,10 @@ def contracts():
             "tests.execution_modes.test_metal_clock_ewm",
         "test_metal_asof_mixed_group_index_and_stable_duplicates":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_plain_string_groups_preserve_labels_and_order":
+            "tests.execution_modes.test_metal_dictionary_group",
+        "test_metal_plain_string_group_domain_limits":
+            "tests.execution_modes.test_metal_dictionary_group",
         "test_metal_asof_nullable_clock_and_group_boundaries":
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_integer_higher_moments_across_chunks":
