@@ -437,19 +437,28 @@ column. A replacement can increase that column beyond the input size.
 
 ## Floating-point rolling sums and means
 
-For an unweighted trailing or centered window of up to 255 rows, the
-host packs Float32 or Float64 values and validity flags into pairs of
-64-bit words. Metal adds binary64 values in software and returns a sum
-and a count. It combines complete 16-row groups before the left and
-right edges, preserving CPU segment tree order across chunk boundaries.
-At 256 rows a second tree level is possible, so larger windows stay on
-the CPU. The host applies the minimum count, divides for a Float64 mean
-or converts a sum to its result type. This route has no automatic price.
+For unweighted trailing and centered windows on Float16, Float32 or
+Float64 columns, Metal adds binary64 values in software and returns
+sums and counts. The host rounds sums back to the input type and divides
+means in Float64. With no valid measurements both results are null,
+including when the minimum count is zero. Windows clip to the input
+boundaries. An even centered window has one extra position on the left.
 
-A batch covers at most 65,536 output rows and reads up to one window
-minus one extra input row on its edges. Each input and output row costs
-32 bytes including the matching host staging buffer. A memory limit
-reduces the batch width. The final host columns scale with the frame.
+For widths through 255, a kernel evaluates complete 16-row groups and
+the two edges directly. From 256 onward, Metal builds the full 16-way
+tree for each tile. Tree nodes align to the input row positions across
+chunk and tile boundaries. Outputs with the same source, width and
+centering reuse that tree and its sum and count readback.
+
+Each tile covers at most 65,536 outputs and includes up to one window
+minus one row of additional input. Each input row uses 32 bytes including
+host staging. Short windows use another 32 bytes per output. Tree
+windows use 48 bytes per output including its bounds, plus 16 bytes per
+complete internal node. A device limit reduces the tile width. Every
+floating window must fit at least one output and its entire input range
+before the first submission. Temporary host bounds and decoded partials
+are limited to one tile. Final host columns scale with the frame.
+Weighted windows stay on the CPU. This route has no automatic price.
 
 ## Rolling extrema
 

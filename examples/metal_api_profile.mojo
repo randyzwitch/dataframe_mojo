@@ -3014,6 +3014,23 @@ def check_public_forms() raises -> Int:
         "rolling_float_sum_alias",
         readings.lazy().select(col("f").rolling_sum(3, 1).alias("total")),
     )
+    var wide_samples = List[Float16]()
+    for row in range(521):
+        wide_samples.append(Float16(row % 37 - 18) * Float16(0.25))
+    var wide_wave = DataFrame([Series("h", Column[Float16](wide_samples^))])
+    fails += check(
+        "rolling_wide_half",
+        wide_wave.lazy().select_exprs(
+            [
+                col("h").rolling_sum(256, 1, center=True).alias("s"),
+                col("h").rolling_mean(256, 19, center=True).alias("m"),
+            ]
+        ),
+    )
+    fails += check(
+        "rolling_wide_double",
+        readings.lazy().select(col("d").rolling_mean(4096, 1)),
+    )
     fails += check(
         "rolling_float_mean",
         readings.lazy().select(col("f").rolling_mean(4, 2, center=True)),
