@@ -720,8 +720,7 @@ def test_metal_resident_collect_preserves_payload_width_and_temporal_metadata() 
             _ = snapshot.filter(
                 col("t") >= lit(Int64(1), DataType.datetime("us", "UTC"))
             ).collect()
-        with assert_raises():
-            _ = snapshot.topk_indices("u64", 2)
+        assert_equal(snapshot.topk_indices("u64", 2), List[Int]([0, 3]))
         assert_equal(snapshot.memory_info().live_reserved, live)
         assert_true(snapshot.collect().equals(frame))
     var empty = ResidentFrame(frame.clear())

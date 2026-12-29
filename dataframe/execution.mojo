@@ -783,7 +783,9 @@ def _eval[
             )
         if is_list_set(node.op):
             return list_set(operands, bound.dtypes[index], node.op)
-        return list_concat(operands, bound.dtypes[index])
+        return list_concat(
+            operands, bound.dtypes[index], whole_last=node.integer == 1
+        )
     if node.op == LIST_EVAL:
         var value = list_eval(left, node, bound.dtypes[index])
         return decode(value) if value.dtype().is_categorical() else value^

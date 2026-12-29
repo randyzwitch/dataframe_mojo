@@ -452,6 +452,22 @@ already has a start and end in the match table. Each group adds one byte
 to the uploaded program. The host expands templates into the final string
 column. A replacement can increase that column beyond the input size.
 
+## Floating-point rolling sums and means
+
+For an unweighted trailing or centered window of up to 255 rows, the
+host packs Float32 or Float64 values and validity flags into pairs of
+64-bit words. Metal adds binary64 values in software and returns a sum
+and a count. It combines complete 16-row groups before the left and
+right edges, preserving CPU segment tree order across chunk boundaries.
+At 256 rows a second tree level is possible, so larger windows stay on
+the CPU. The host applies the minimum count, divides for a Float64 mean
+or converts a sum to its result type. This route has no automatic price.
+
+A batch covers at most 65,536 output rows and reads up to one window
+minus one extra input row on its edges. Each input and output row costs
+32 bytes including the matching host staging buffer. A memory limit
+reduces the batch width. The final host columns scale with the frame.
+
 ## Rolling extrema
 
 The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)
@@ -500,6 +516,29 @@ and accounts for both the device result and its staging buffer. The host
 can also rechunk or convert the original column for interpolation. That
 host work and the final result need memory outside the device budget.
 There is no spill path.
+
+## Floating-point time windows
+
+For a direct `rolling_sum_by` or `rolling_mean_by` with a non-null
+Date or Datetime index, the host uses the CPU calendar rules to find
+each range. Unordered timestamps require a stable sort and an inverse
+permutation. The index, bounds and ordering arrays occupy host memory
+proportional to the input. Null timestamps retain the CPU error path.
+
+The GPU builds complete 16-way nodes over each batch of measurements.
+Nodes align with the original positions in time order even when an
+input chunk or batch splits a node. Each range combines whole nodes
+before individual rows, matching the CPU's addition order. Float16 and
+Float32 sums narrow on the host. Means return Float64. Outputs sharing
+a source, index, period and endpoints reuse the sums and counts.
+
+A batch holds at most 65,536 outputs. Each input costs 32 bytes for the
+value and validity on host and device. Each complete tree node costs
+another 16 device bytes. Each output costs 48 bytes including its packed
+bounds and readback. A batch without inputs uses a 16-byte placeholder.
+Under a device limit the batch shrinks until its input span and outputs
+fit. All individual ranges must fit before any submissions. Automatic
+placement has no price for this path.
 
 ## As-of joins
 

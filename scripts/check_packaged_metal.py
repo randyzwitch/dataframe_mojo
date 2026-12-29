@@ -47,6 +47,10 @@ def contracts():
             "tests.execution_modes.test_metal_clock_ewm",
         "test_metal_asof_mixed_group_index_and_stable_duplicates":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_plain_string_groups_preserve_labels_and_order":
+            "tests.execution_modes.test_metal_dictionary_group",
+        "test_metal_plain_string_group_domain_limits":
+            "tests.execution_modes.test_metal_dictionary_group",
         "test_metal_asof_nullable_clock_and_group_boundaries":
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_integer_higher_moments_across_chunks":
@@ -75,6 +79,8 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_window_order_sorted_clock_mixed_values":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_rolling_float_tree_order_chunks_and_tiles":
+            "tests.execution_modes.test_metal_row_rolling",
         "test_metal_tree_fixed_extrema_nan_ties_and_memory":
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_tree_extrema_exact_wide_and_narrow_values":
@@ -83,6 +89,10 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_short_window_order_tiles_seed_and_cutoff":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_float_clock_ties_nulls_and_source_order":
+            "tests.execution_modes.test_metal_float_clock",
+        "test_metal_float_clock_tree_levels_and_late_budget":
+            "tests.execution_modes.test_metal_float_clock",
         "test_metal_short_clock_order_tiles_and_duplicates":
             "tests.execution_modes.test_metal_rolling_by",
         "run_walkthrough": "apple_metal",
@@ -95,6 +105,10 @@ def contracts():
         "test_metal_double_summary_extrema_special_values_and_ties":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_resident_double_reductions_packed_windows":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_resident_double_reductions_sensitive_totals":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_chain_shared_mask_reordered_fields_and_exact_partials":
             "tests.execution_modes.test_metal_double_reduce",
@@ -214,6 +228,12 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_validation_empty_and_late_fanout_budget":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_filtered_double_topk_profile_uses_ranked_tickets":
+            "tests.execution_modes.test_metal_topk",
+        "test_metal_topk_native_order_for_snapshots_and_scans":
+            "tests.execution_modes.test_metal_topk",
+        "test_metal_resident_large_topk_keeps_original_tickets":
+            "tests.execution_modes.test_metal_topk",
         "test_metal_equijoin_output_windows_split_duplicate_ranges":
             "tests.execution_modes.test_metal_equijoin_pairs",
         "test_metal_filtered_topk_budget_replays_after_partial_ranking":
