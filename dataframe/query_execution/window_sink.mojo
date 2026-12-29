@@ -68,7 +68,7 @@ from dataframe.kernels.nested_keys import encode_nested_keys
 from dataframe.kernels.partition import _hash_column
 from dataframe.parallel import Rounds, configured_workers, partitions
 from dataframe.selector_expansion import expand_all
-from dataframe.series import Series
+from dataframe.series import Series, rechunk_here
 from dataframe.sorting.sort_key import STANDARD_VECTOR_SIZE
 from dataframe.storage.allocation import huge_uninit, release_huge
 from dataframe.storage.boolean import BoolColumn
@@ -119,10 +119,11 @@ def _fixed_width(series: Series) -> Bool:
 
 
 def _contiguous(series: Series, lo: Int, hi: Int) raises -> Series:
-    """Rows [lo, hi) of `series` in one chunk; a column already in one
-    chunk is returned whole (read at its own row numbers)."""
+    """Rows [lo, hi) of `series` in one chunk, copied on the calling
+    thread (a task's own rows); a column already in one chunk is returned
+    whole (read at its own row numbers)."""
     if series.is_chunked():
-        return series.slice(lo, hi - lo).rechunk()
+        return rechunk_here(series.slice(lo, hi - lo))
     return series.copy()
 
 
@@ -774,9 +775,7 @@ struct WindowSink(Movable, Rounds):
                     var value = evaluate(
                         bound, slices, n, batch_size=_ARGUMENT_BATCH
                     )
-                    values.append(
-                        value.rechunk() if value.is_chunked() else value^
-                    )
+                    values.append(rechunk_here(value))
                 except e:
                     self.argument_failed[task] = a
                     self.argument_errors[task] = String(e)
@@ -794,7 +793,7 @@ struct WindowSink(Movable, Rounds):
                 var bytes = encode_nested_keys(key.slice(lo, n))
                 _hash_column(bytes, 0, n, out, k == 0)
             elif key.is_chunked():
-                var piece = key.slice(lo, n).rechunk()
+                var piece = rechunk_here(key.slice(lo, n))
                 _hash_column(piece, 0, n, out, k == 0)
             else:
                 _hash_column(key, lo, hi, out, k == 0, lo)
@@ -886,9 +885,12 @@ struct WindowSink(Movable, Rounds):
             for t in range(tasks):
                 if self.bounds[t + 1] > self.bounds[t]:
                     pieces.append(self.computed[a][t].copy())
-            var whole = (
-                pieces[0].copy() if len(pieces)
-                == 1 else Series._from_chunks(pieces).rechunk()
+            # Copied on this thread, in the step between rounds: such an
+            # argument is text, booleans, nested values or categories, and
+            # only a categorical's four-byte codes could be split into row
+            # ranges at all.
+            var whole = pieces[0].copy() if len(pieces) == 1 else rechunk_here(
+                Series._from_chunks(pieces)
             )
             self.reads[c] = whole.rename(self.arguments[a]._name)
         self.computed = List[List[Series]]()
@@ -985,9 +987,7 @@ struct WindowSink(Movable, Rounds):
                     )
                     if expression.shape() != ROWS:
                         value = value._broadcast(rows)
-                    columns.append(
-                        value.rechunk() if value.is_chunked() else value^
-                    )
+                    columns.append(rechunk_here(value))
             except e:
                 self.failed[b] = String(e)
             _ = layouts^

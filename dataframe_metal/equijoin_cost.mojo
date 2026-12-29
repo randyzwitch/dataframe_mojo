@@ -11,7 +11,12 @@ from dataframe import (
 )
 from dataframe.join_type import JOIN_FULL, JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
 from dataframe.placement import calibration_path
-from .equijoin_plan import EquiJoinPlan, equijoin_key, _key_supported
+from .equijoin_plan import (
+    EquiJoinPlan,
+    equijoin_key,
+    _key_supported,
+    needs_join_labels,
+)
 from .group_key_format import KEY_TYPES
 from .group_keys import sample_key_word
 from .row_selection_layout import gather_layout, row_scan_frame
@@ -186,7 +191,9 @@ def equijoin_layout_keys(
             return (String(), String())
         if a.dtype() == DataType.STRING:
             # Keep the exact two-sided pass bounded to fixed-width keys.
-            if full:
+            # A raw key also needs host interning on both sides. Never
+            # reuse calibration for pre-encoded dictionary inputs.
+            if full or needs_join_labels(a) or needs_join_labels(b):
                 return (String(), String())
             var owners = Dict[Int, Int]()
             for side in range(2):

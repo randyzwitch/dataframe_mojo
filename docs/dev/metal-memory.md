@@ -365,6 +365,23 @@ positions. There is no disk spill. The separate filtered Top-K path has
 its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
 and [ordering tests](../../tests/execution_modes/test_metal_general_sort.mojo).
 
+## String join keys
+
+If either side of a String key pair includes plain text, the host builds
+an exact label lookup for that pair. The lookup charges the UTF-8 byte
+length plus 32 bytes per distinct label against a 32 MiB allowance.
+This limits bytes and cardinality. The allocator and hash table can use
+additional host memory. Exceeding the allowance requests CPU replay.
+Materialized joins encode both inputs as nullable Int32 IDs, so the
+host arrays scale with the combined row count. Match tickets and
+payload gathers can be much larger when keys repeat.
+
+For semi and anti joins, only build labels enter the lookup. Each probe
+window uses those IDs, reserving a separate value for an unknown label.
+One lookup per plain key pair stays live across windows. A tuple that also
+includes a pair with dictionaries on both sides still needs the full probe
+for that pair's translation table.
+
 ## Semi and anti joins
 
 The sorted [membership path](../../dataframe_metal/semijoin.mojo)
@@ -374,7 +391,7 @@ Duplicate keys do not create a list of matching pairs. The GPU compacts
 the flags into tickets for a host gather. The result retains the input
 order of the preserved side on this path.
 
-For native keys, the probe uses windows of at most 262,144 rows.
+For native or host-encoded keys, the probe uses windows of at most 262,144 rows.
 A device limit reduces that width and disables page mappings. The bound
 allows 26 bytes per field per row for two UInt64 planes, the native value
 and its validity, plus eight bytes per build row for two sort buffers
@@ -383,7 +400,7 @@ The build must fit along with one probe row and control storage.
 An explicit Metal request raises a budget error if this cannot fit.
 Host tickets and gathered columns still scale with the kept row count.
 
-Dictionary-backed keys require a joint label domain and both encoded
+Pairs with dictionaries on both sides require a joint label domain and both encoded
 inputs must fit. This route charges the translation table separately.
 A single Int32 or Int64 key keeps the existing hash path, including
 its capacity checks. No membership path spills to disk.
@@ -434,6 +451,22 @@ each side. A repeated reference reuses the same span, and group zero
 already has a start and end in the match table. Each group adds one byte
 to the uploaded program. The host expands templates into the final string
 column. A replacement can increase that column beyond the input size.
+
+## Floating-point rolling sums and means
+
+For an unweighted trailing or centered window of up to 255 rows, the
+host packs Float32 or Float64 values and validity flags into pairs of
+64-bit words. Metal adds binary64 values in software and returns a sum
+and a count. It combines complete 16-row groups before the left and
+right edges, preserving CPU segment tree order across chunk boundaries.
+At 256 rows a second tree level is possible, so larger windows stay on
+the CPU. The host applies the minimum count, divides for a Float64 mean
+or converts a sum to its result type. This route has no automatic price.
+
+A batch covers at most 65,536 output rows and reads up to one window
+minus one extra input row on its edges. Each input and output row costs
+32 bytes including the matching host staging buffer. A memory limit
+reduces the batch width. The final host columns scale with the frame.
 
 ## Rolling extrema
 
@@ -498,6 +531,29 @@ and accounts for both the device result and its staging buffer. The host
 can also rechunk or convert the original column for interpolation. That
 host work and the final result need memory outside the device budget.
 There is no spill path.
+
+## Floating-point time windows
+
+For a direct `rolling_sum_by` or `rolling_mean_by` with a non-null
+Date or Datetime index, the host uses the CPU calendar rules to find
+each range. Unordered timestamps require a stable sort and an inverse
+permutation. The index, bounds and ordering arrays occupy host memory
+proportional to the input. Null timestamps retain the CPU error path.
+
+The GPU builds complete 16-way nodes over each batch of measurements.
+Nodes align with the original positions in time order even when an
+input chunk or batch splits a node. Each range combines whole nodes
+before individual rows, matching the CPU's addition order. Float16 and
+Float32 sums narrow on the host. Means return Float64. Outputs sharing
+a source, index, period and endpoints reuse the sums and counts.
+
+A batch holds at most 65,536 outputs. Each input costs 32 bytes for the
+value and validity on host and device. Each complete tree node costs
+another 16 device bytes. Each output costs 48 bytes including its packed
+bounds and readback. A batch without inputs uses a 16-byte placeholder.
+Under a device limit the batch shrinks until its input span and outputs
+fit. All individual ranges must fit before any submissions. Automatic
+placement has no price for this path.
 
 ## As-of joins
 
@@ -629,3 +685,19 @@ more time with sparse matches. The combined query uploads score data
 across the whole input. The split query only gathers scores for rows
 that passed the prefix test. The 1 MiB cap traded lower reservations
 for more windows and waits.
+
+### Base64 decoding
+
+The decoder processes contiguous String or Binary chunks in row windows.
+For a window with N rows and B source bytes, it reserves 8 × (N + 1)
+bytes for input offsets, at least one byte for the input payload and
+8 × N bytes on both host and device for decoded lengths. The output
+buffer on each side holds at most 3 × floor(B / 4) bytes, with a
+one-byte minimum on the device. The host compacts the decoded spans
+into the final Binary column and applies validity. A malformed row
+raises in strict mode and becomes null otherwise.
+
+Each quartet consumes at least four bytes even when whitespace is
+present. Rounding the input offsets down to quartet boundaries gives
+nonoverlapping output spans without an additional sizing kernel. One
+row must fit the budget. All chunks are checked before the first launch.

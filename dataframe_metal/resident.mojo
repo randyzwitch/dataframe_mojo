@@ -13,6 +13,7 @@ from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.target import METAL_SIMD32
 from std.memory import ArcPointer
 from .resident_text import ResidentText
+from .resident_double import resident_double_plan, resident_doubles
 from .resident_counts import (
     direct_count,
     separate_counts,
@@ -36,7 +37,15 @@ from .resident_predicate import (
     enqueue_resident_mask,
 )
 from dataframe.expr import COL, COUNT, NULL_COUNT, COV, CORR
-from .resident_pairs import resident_pairs
+from .resident_pairs import (
+    resident_pairs,
+    group_pairs,
+    checked_pair,
+    accumulate_pair,
+    finish_pair,
+    PAIR_MIN_BYTES,
+)
+from .accelerator.gpu.paired import PAIR_WORDS
 from .composition_reduce import _scan, finish_composition, ComposedScan
 from .composition_plan import needs_general_values
 from .moment_plan import plan_moments
@@ -55,9 +64,10 @@ from .filter_plan import plan_sum, supported_dtype, _predicate
 from .handoff import _resident_float32_sum, _resident_integer_sum, _sum_frame
 from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
+from .topk_plan import MAX_TOPK, TOPK_TYPES, ranking_type
 from .resident_payload import read_selected
 from .resident_plan import resident_region
-from .accelerator.gpu.topk import TOPK_LANES, CLASS_BIT, NO_TICKET
+from .accelerator.gpu.topk import CLASS_BIT, NO_TICKET
 
 
 def _new_scope(limit: Int) raises -> Scope:
@@ -634,6 +644,24 @@ struct ResidentFrame(Movable):
     ) raises -> DataFrame:
         """Compute one row of ordinary summaries and grouped pairs of measures."""
         var filtered = Bool(self._filters) or Bool(predicate)
+        var doubles = resident_double_plan(self._schema, expressions)
+        if doubles:
+            var selection = Optional[ResidentPredicate]()
+            if filtered:
+                var filters = self._filters.copy()
+                if predicate:
+                    filters.append(predicate.value().copy())
+                selection = resident_predicate(self._schema, filters)
+                if not selection:
+                    raise Error("Unsupported resident Float64 filter")
+            return resident_doubles(
+                self._scope,
+                self._columns,
+                self._text,
+                self._rows,
+                doubles.value(),
+                selection,
+            )
         var counts = separate_counts(self._schema, expressions, filtered)
         if filtered:
             var predicates = self._filters.copy()
@@ -642,38 +670,59 @@ struct ResidentFrame(Movable):
             var plan = resident_predicate(self._schema, predicates)
             if not plan and counts:
                 raise Error("Unsupported resident count filter")
-            if plan and (counts or plan.value().text or plan.value().validity):
-                if not self._rows:
-                    return self._summaries(
-                        resident_region(self._schema), expressions, True, None
-                    )
-                var only_counts = METAL_SIMD32 and Bool(expressions)
+            if plan:
+                var packed = METAL_SIMD32 and Bool(expressions)
+                var pairs = False
                 for expr in expressions:
-                    if not direct_count(expr):
-                        only_counts = False
+                    if direct_count(expr):
+                        continue
+                    if expr._nodes and expr._nodes[len(expr._nodes) - 1].op in [
+                        CORR,
+                        COV,
+                    ]:
+                        pairs = True
+                    else:
+                        packed = False
                         break
-                if only_counts:
-                    return self._count_windows(plan.value(), expressions)
-                return self._masked_summaries(plan.value(), expressions)
+                var masked = (
+                    counts
+                    or Bool(plan.value().text)
+                    or Bool(plan.value().validity)
+                )
+                if masked or (packed and pairs):
+                    if not self._rows:
+                        return self._summaries(
+                            resident_region(self._schema),
+                            expressions,
+                            True,
+                            None,
+                        )
+                    if packed:
+                        return self._packed_windows(plan.value(), expressions)
+                    return self._masked_summaries(plan.value(), expressions)
         var region = self._region()
         if predicate:
             region = region.filter(predicate.value())
         return self._summaries(region^, expressions, filtered, None)
 
-    def _count_windows(
+    def _packed_windows(
         self, plan: ResidentPredicate, expressions: List[Expr]
     ) raises -> DataFrame:
-        # Each window owns its packed masks until all distinct validity
-        # scans finish. Leave room for at least one partial and its copy.
+        # The same packed selection feeds every count and ordered pair.
+        # Center the exact paired totals once after the final window.
+        var groups, counts = group_pairs(expressions)
+        var pairs = List[List[String]]()
+        var states = List[List[Int128]]()
+        for group in groups:
+            pairs.append(checked_pair(self._columns, group))
+            states.append(List[Int128](length=PAIR_WORDS, fill=0))
+        var region = resident_region(self._schema)
         var totals = Dict[String, Int]()
-        for expr in expressions:
-            if expr._name in totals:
-                raise Error("Duplicate resident output name")
-            totals[expr._name] = 0
+        var scratch = PAIR_MIN_BYTES if groups else COUNT_MIN_BYTES
         var live, _, budget = self._scope.info()
         var window = min(self._rows, 4194304)
         if budget >= 0:
-            var fixed = 1 + plan.metadata() + COUNT_MIN_BYTES
+            var fixed = 1 + plan.metadata() + scratch
             var per_word = 4 * plan.masks
             _ = self._scope.check(fixed + per_word)
             window = min(
@@ -701,17 +750,30 @@ struct ResidentFrame(Movable):
                 rows,
             )
             try:
-                accumulate_counts(
-                    self._scope,
-                    rows,
-                    self._columns,
-                    self._text,
-                    expressions,
-                    Optional(mask.flags.copy()),
-                    totals,
-                    start=start,
-                    packed=True,
-                )
+                if counts:
+                    accumulate_counts(
+                        self._scope,
+                        rows,
+                        self._columns,
+                        self._text,
+                        counts,
+                        Optional(mask.flags.copy()),
+                        totals,
+                        start=start,
+                        packed=True,
+                    )
+                for i in range(len(groups)):
+                    accumulate_pair(
+                        self._scope,
+                        self._columns,
+                        region,
+                        pairs[i],
+                        Optional(mask.flags.copy()),
+                        states[i],
+                        start=start,
+                        length=rows,
+                        packed=True,
+                    )
             except error:
                 try:
                     self._scope.synchronize()
@@ -721,11 +783,21 @@ struct ResidentFrame(Movable):
                 raise error^
             _ = (mask^, inputs^)
         _ = (dummy^, bits^)
+        var outputs = Dict[String, Series]()
+        for i in range(len(groups)):
+            var result = finish_pair(states[i], groups[i])
+            for field in result._columns:
+                outputs[field.name()] = field.copy()
         var columns = List[Series]()
         for expr in expressions:
-            columns.append(
-                Series(expr._name, Column[Int64]([Int64(totals[expr._name])]))
-            )
+            if direct_count(expr):
+                columns.append(
+                    Series(
+                        expr._name, Column[Int64]([Int64(totals[expr._name])])
+                    )
+                )
+            else:
+                columns.append(outputs[expr._name].copy())
         return DataFrame(columns^)
 
     def _masked_summaries(
@@ -835,33 +907,7 @@ struct ResidentFrame(Movable):
     ) raises -> DataFrame:
         # Preserve the requested output order while sharing a scan for each
         # ordered pair. All groups use the same snapshot and predicate chain.
-        var groups = List[List[Expr]]()
-        var ordinary = List[Expr]()
-        var names = Dict[String, Bool]()
-        for expression in expressions:
-            if not expression._nodes:
-                raise Error("Empty resident expression")
-            if expression._name in names:
-                raise Error("Duplicate resident output name")
-            names[expression._name] = True
-            ref nodes = expression._nodes
-            if nodes[len(nodes) - 1].op not in [CORR, COV]:
-                ordinary.append(expression.copy())
-                continue
-            if len(nodes) != 3 or nodes[0].op != COL or nodes[1].op != COL:
-                raise Error("Expected paired reductions on two columns")
-            var group = 0
-            while group < len(groups):
-                ref pair = groups[group][0]._nodes
-                if (
-                    pair[0].text == nodes[0].text
-                    and pair[1].text == nodes[1].text
-                ):
-                    break
-                group += 1
-            if group == len(groups):
-                groups.append(List[Expr]())
-            groups[group].append(expression.copy())
+        var groups, ordinary = group_pairs(expressions)
         if not ordinary and len(groups) == 1:
             return resident_pairs(
                 self._scope, self._columns, region, expressions, selection
@@ -1053,7 +1099,7 @@ struct ResidentFrame(Movable):
         descending: Bool = True,
         nulls_last: Bool = False,
     ) raises -> List[Int]:
-        """Stable original positions for a resident numeric key, suitable for take()."""
+        """Stable original positions for a resident numeric or temporal key, suitable for take()."""
         var fields = List[Series]()
         return self._ranked(name, k, descending, nulls_last, fields)
 
@@ -1066,7 +1112,7 @@ struct ResidentFrame(Movable):
         descending: Bool = True,
         nulls_last: Bool = False,
     ) raises -> DataFrame:
-        """Gather up to 128 winning rows in stable rank order.
+        """Gather up to 1,024 winning rows in stable rank order.
 
         The sort key and predicate columns may be omitted from the result.
         An empty projection requests all snapshot columns.
@@ -1084,36 +1130,25 @@ struct ResidentFrame(Movable):
         nulls_last: Bool,
         mut fields: List[Series],
     ) raises -> List[Int]:
-        if k < 1 or k > TOPK_LANES:
-            raise Error("Resident Top-K requires k in [1, 128]")
+        if k < 1 or k > MAX_TOPK:
+            raise Error("Resident Top-K requires k in [1, 1024]")
         if name not in self._columns:
             raise Error("Unknown resident column: " + name)
         ref owner = self._columns[name]
-        if owner.logical == DataType.INT32:
-            return self._rank[DType.int32](
-                owner._storage[NativeColumn[DType.int32]],
-                k,
-                descending,
-                nulls_last,
-                fields,
-            )
-        if owner.logical == DataType.INT64:
-            return self._rank[DType.int64](
-                owner._storage[NativeColumn[DType.int64]],
-                k,
-                descending,
-                nulls_last,
-                fields,
-            )
-        if owner.logical == DataType.FLOAT32:
-            return self._rank[DType.float32](
-                owner._storage[NativeColumn[DType.float32]],
-                k,
-                descending,
-                nulls_last,
-                fields,
-            )
-        raise Error("Resident Top-K requires Int32, Int64 or Float32")
+        var encoding = ranking_type(owner.logical)
+        comptime for i in range(len(TOPK_TYPES)):
+            comptime D = TOPK_TYPES[i]
+            if encoding == DataType.of(D):
+                return self._rank[D](
+                    owner._storage[NativeColumn[D]],
+                    k,
+                    descending,
+                    nulls_last,
+                    fields,
+                )
+        raise Error(
+            "Resident Top-K requires a numeric or temporal key through 64 bits"
+        )
 
     def _rank[
         D: DType

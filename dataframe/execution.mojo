@@ -121,6 +121,7 @@ from .expr import (
     OVER_MAPPING_MASK,
     INTERPOLATE_BY,
     EWM_BY,
+    RANGE_FRAME,
     ROLLING_AGG,
     is_rolling_by,
     is_dt_op,
@@ -170,10 +171,16 @@ from dataframe.kernels.horizontal import horizontal
 from dataframe.kernels.truncated_division import truncated_division
 from dataframe.kernels.bitwise import bitwise_binary, bitwise_unary
 from .expr import is_bitwise, HASH, IS_CLOSE, _bits_float
+from .expr import STR_MATCH_ROWS, STR_REPLACE_ROWS
 from dataframe.kernels.value_hash import hash_values
 from dataframe.kernels.closeness import is_close
 from dataframe.kernels.repeat import repeat_by
-from dataframe.text.kernels import string_op, concat_strings
+from dataframe.text.kernels import (
+    string_op,
+    concat_strings,
+    string_match_rows,
+    string_replace_rows,
+)
 from dataframe.text.functions import text_function
 from dataframe.kernels.binary import integer_is_in
 from dataframe.kernels.replace import replace_values
@@ -198,6 +205,7 @@ from .categorical import (
 )
 from .binding import BoundExpr, bind, op_name, ROWS, AGGREGATE, SCALAR
 from .window import window_op, interpolate_by_op, rolling_by_op, ewm_by_op
+from .window_range import range_frame_op
 from dataframe.kernels.fusion import fused
 from dataframe.kernels.temporal import dt_op, temporal_binary
 from dataframe.storage.boolean import BoolColumn
@@ -775,7 +783,9 @@ def _eval[
             )
         if is_list_set(node.op):
             return list_set(operands, bound.dtypes[index], node.op)
-        return list_concat(operands, bound.dtypes[index])
+        return list_concat(
+            operands, bound.dtypes[index], whole_last=node.integer == 1
+        )
     if node.op == LIST_EVAL:
         var value = list_eval(left, node, bound.dtypes[index])
         return decode(value) if value.dtype().is_categorical() else value^
@@ -835,6 +845,22 @@ def _eval[
         )
         return repeat_by(
             left, counts, fit_mask(mask, max(len(left), len(counts)))
+        )
+    if node.op == STR_MATCH_ROWS or node.op == STR_REPLACE_ROWS:
+        var other = _eval[width](
+            bound,
+            columns,
+            aggregates,
+            node.right,
+            offset,
+            length,
+            grouped,
+            mask,
+        )
+        if node.op == STR_MATCH_ROWS:
+            return string_match_rows(left, other, Int(node.integer))
+        return string_replace_rows(
+            left, other, node.text, node.min_count == 1, Int(node.integer)
         )
     if node.op == IS_CLOSE:
         var other = _eval[width](
@@ -5985,6 +6011,19 @@ def _evaluate_prepared[
                     states[node_index] = interpolate_by_op(
                         input, by, window_groups
                     )
+            elif node.op == RANGE_FRAME:
+                var key = _full[width](
+                    bound,
+                    prepared_columns,
+                    states,
+                    node.right,
+                    height,
+                    batch_size,
+                    row_mode,
+                )
+                states[node_index] = range_frame_op(
+                    node, input, key, window_groups
+                )
             elif node.op == ROLLING_AGG:
                 states[node_index] = rolling_agg(node, input, window_groups)
             else:

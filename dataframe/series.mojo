@@ -32,8 +32,12 @@ from .parallel import (
     Job,
     Pool,
     configured_workers,
+    in_shared_task,
     partitions,
+    round_width,
     run_jobs,
+    schedule_running,
+    set_shared_task,
     worker_count,
 )
 from std.atomic import Atomic
@@ -705,8 +709,9 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
             var merged = concatenate_nested(parts)
             merged._field_metadata = self._field_metadata
             return merged^
-        # Fixed-width numbers merge on every worker: each copies the rows
-        # of its share of the output, values and validity bits. Every
+        # Fixed-width numbers merge on every worker (outside a running
+        # schedule, `_merge_scalars`): each copies the rows of its share of
+        # the output, values and validity bits. Every
         # route below makes a whole new copy of the column, of a size known
         # here, so it is checked against the memory limit first.
         if worker_count(len(self)) > 1:
@@ -1681,13 +1686,17 @@ struct Series(Copyable, Deinitable, Movable, Sized, Writable):
         self,
         *,
         sort: Bool = False,
+        parallel: Bool = False,
         name: String = "",
         normalize: Bool = False,
     ) raises -> DataFrame:
         """Distinct values and their row counts (nulls included), in
         first-occurrence order, or most frequent first when sort=True.
         The counts column is `name`, by default "count", or "proportion"
-        when `normalize` gives each value's Float64 share of the rows."""
+        when `normalize` gives each value's Float64 share of the rows.
+        `parallel` changes nothing: the values are coded and counted in one
+        pass on the calling thread, which is cheap next to starting threads
+        for a single column, and the answer is the same either way."""
         var count_name = name
         if count_name.byte_length() == 0:
             count_name = "proportion" if normalize else "count"
@@ -4183,42 +4192,54 @@ struct ChunkMerge(Movable):
         comptime for d in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[d]
             if parts[0]._data.isa[Column[Scalar[D]]]():
-                var starts = List[Int](capacity=len(parts))
-                var total = 0
-                var nulls = False
-                for part in parts:
-                    if not part._data.isa[Column[Scalar[D]]]():
-                        return None
-                    ref chunk = part._data[Column[Scalar[D]]]
-                    starts.append(total)
-                    total += len(chunk)
-                    nulls = nulls or chunk.null_count() > 0
-                # A new copy of the whole column: checked against the
-                # memory limit before it is allocated.
-                check_memory(total * size_of[Scalar[D]]())
-                var values = List[Scalar[D]](unsafe_uninit_length=total)
-                var bits = List[UInt8]()
-                if nulls:
-                    bits = List[UInt8](length=(total + 7) // 8, fill=0)
-                var merged = Series(
-                    column._name, Column[Scalar[D]](values=values^, bits=bits^)
-                )
-                merged._dtype = column._dtype
-                merged._field_metadata = column._field_metadata
-                # Rows are written through these addresses, into the
-                # merged column's own buffers.
-                ref out = merged._data[Column[Scalar[D]]]
-                var value_address = Int(out._ptr())
-                var bit_address = Int(out.unsafe_validity()) if nulls else 0
-                return ChunkMerge(
-                    merged^,
-                    parts.copy(),
-                    starts^,
-                    value_address,
-                    bit_address,
-                    cache,
-                )
+                return Self._of[D](column, parts, cache)
+        # decimal128 storage, 16 bytes a row.
+        if parts[0]._data.isa[Column[Int128]]():
+            return Self._of[DType.int128](column, parts, cache)
         return None
+
+    @staticmethod
+    def _of[
+        D: DType
+    ](
+        column: Series, parts: List[Series], cache: ArcPointer[_MergedCache]
+    ) raises -> Optional[ChunkMerge]:
+        """`of` for chunks whose first holds `D` numbers."""
+        var starts = List[Int](capacity=len(parts))
+        var total = 0
+        var nulls = False
+        for part in parts:
+            if not part._data.isa[Column[Scalar[D]]]():
+                return None
+            ref chunk = part._data[Column[Scalar[D]]]
+            starts.append(total)
+            total += len(chunk)
+            nulls = nulls or chunk.null_count() > 0
+        # A new copy of the whole column: checked against the
+        # memory limit before it is allocated.
+        check_memory(total * size_of[Scalar[D]]())
+        var values = List[Scalar[D]](unsafe_uninit_length=total)
+        var bits = List[UInt8]()
+        if nulls:
+            bits = List[UInt8](length=(total + 7) // 8, fill=0)
+        var merged = Series(
+            column._name, Column[Scalar[D]](values=values^, bits=bits^)
+        )
+        merged._dtype = column._dtype
+        merged._field_metadata = column._field_metadata
+        # Rows are written through these addresses, into the
+        # merged column's own buffers.
+        ref out = merged._data[Column[Scalar[D]]]
+        var value_address = Int(out._ptr())
+        var bit_address = Int(out.unsafe_validity()) if nulls else 0
+        return ChunkMerge(
+            merged^,
+            parts.copy(),
+            starts^,
+            value_address,
+            bit_address,
+            cache,
+        )
 
     def result(self) -> Series:
         """The merged column, once every range is copied; kept on the
@@ -4236,19 +4257,118 @@ struct ChunkMerge(Movable):
         comptime for d in range(len(NUMERIC_DTYPES)):
             comptime D = NUMERIC_DTYPES[d]
             if self.parts[0]._data.isa[Column[Scalar[D]]]():
-                var columns = List[Column[Scalar[D]]](capacity=len(self.parts))
-                for part in self.parts:
-                    columns.append(part._data[Column[Scalar[D]]].copy())
-                var job = _MergeScalarsJob[D](
-                    columns, self.starts, self.values, self.bits, lo, hi
-                )
-                job.run()
+                self._copy_rows[D](lo, hi)
                 return
+        if self.parts[0]._data.isa[Column[Int128]]():
+            self._copy_rows[DType.int128](lo, hi)
+
+    def _copy_rows[D: DType](self, lo: Int, hi: Int) raises:
+        var columns = List[Column[Scalar[D]]](capacity=len(self.parts))
+        for part in self.parts:
+            columns.append(part._data[Column[Scalar[D]]].copy())
+        var job = _MergeScalarsJob[D](
+            columns, self.starts, self.values, self.bits, lo, hi
+        )
+        job.run()
+
+
+def rechunk_here(series: Series) raises -> Series:
+    """`series` in one chunk (`Series.rechunk`), copied on the calling
+    thread, for a task of a schedule whose copy is its own work: a task
+    that is its round's only one would otherwise copy a numeric column as
+    parallel jobs that no schedule sees. In a task with other tasks beside
+    it, the other tasks keep the other threads busy, and the copy runs on
+    its thread either way."""
+    if not series.is_chunked():
+        return series.copy()
+    var was = in_shared_task()
+    set_shared_task(True)
+    var merged: Series
+    try:
+        merged = series.rechunk()
+    except e:
+        set_shared_task(was)
+        raise e^
+    set_shared_task(was)
+    return merged^
+
+
+struct ChunkMergeRound(Movable):
+    """Chunked columns made one chunk each by one round of tasks of the
+    schedule that runs a sink, for a sink that reads its columns whole.
+
+    `Series.rechunk` called in a sink's serial step, or in a task that is
+    its round's only one, copies a numeric column as parallel jobs of its
+    own: work the schedule does not see, taking threads the schedule's
+    other tasks could have run on. Here the copy is the round's work
+    instead: a fixed-width numeric column splits into ranges of its rows
+    (`ChunkMerge`), so every task copies about the same number of rows,
+    and any other chunked column is one piece, copied by one task on its
+    own thread. A column with one chunk is kept as it is.
+
+    `add` a sink's columns, run `tasks()` tasks (none when no column is
+    chunked) calling `run_task` in each, then `take` each column back."""
+
+    var columns: List[Series]
+    var merges: List[Optional[ChunkMerge]]
+    # By piece: its column, first row and end row (-1 for the whole column).
+    var pieces: List[Tuple[Int, Int, Int]]
+    var width: Int
+
+    def __init__(out self):
+        self.columns = List[Series]()
+        self.merges = List[Optional[ChunkMerge]]()
+        self.pieces = List[Tuple[Int, Int, Int]]()
+        self.width = 0
+
+    def add(mut self, column: Series) raises -> Int:
+        """Add `column` to the round; its place for `take`."""
+        var k = len(self.columns)
+        self.columns.append(column.copy())
+        var merge = Optional[ChunkMerge](None)
+        if column.is_chunked():
+            merge = ChunkMerge.of(column)
+            if merge:
+                # Its rows split over the workers, as a column copied on
+                # its own would split them.
+                var n = len(column)
+                var bounds = partitions(n, worker_count(n), 64)
+                for w in range(len(bounds) - 1):
+                    if bounds[w] < bounds[w + 1]:
+                        self.pieces.append((k, bounds[w], bounds[w + 1]))
+            else:
+                self.pieces.append((k, 0, -1))
+        self.merges.append(merge^)
+        return k
+
+    def tasks(mut self) -> Int:
+        """The round's task count, once every column is added; 0 when no
+        column needs a copy."""
+        self.width = round_width(len(self.pieces))
+        return self.width
+
+    def run_task(mut self, task: Int) raises:
+        """Task `task` of the round: pieces task, task + width, ..."""
+        for p in range(task, len(self.pieces), self.width):
+            var piece = self.pieces[p]
+            var k = piece[0]
+            if self.merges[k]:
+                self.merges[k].value().copy_rows(piece[1], piece[2])
+                continue
+            # A column copied whole is this task's own work.
+            self.columns[k] = rechunk_here(self.columns[k])
+
+    def take(mut self, k: Int) -> Series:
+        """Column `k` in one chunk, once every task of the round ran (an
+        unchunked column as it was added)."""
+        if self.merges[k]:
+            return self.merges[k].value().result()
+        return self.columns[k].copy()
 
 
 def _merge_scalars[D: DType](parts: List[Series]) raises -> Column[Scalar[D]]:
     """The chunks `parts` of a numeric column as one column, copied on
-    every worker."""
+    every worker, or on the calling thread while a schedule runs."""
     var columns = List[Column[Scalar[D]]](capacity=len(parts))
     var starts = List[Int](capacity=len(parts))
     var total = 0
@@ -4263,7 +4383,13 @@ def _merge_scalars[D: DType](parts: List[Series]) raises -> Column[Scalar[D]]:
     var bits = List[UInt8]()
     if nulls:
         bits = List[UInt8](length=(total + 7) // 8, fill=0)
-    var lanes = worker_count(total)
+    # Inside a running schedule this thread is one of its tasks (or the
+    # step between two rounds), and the schedule's other threads have its
+    # queued tasks to run: copying here costs one pass over the column's
+    # bytes, where jobs would be work the schedule cannot see or balance.
+    # A sink that copies whole columns gives the copy a round of its own
+    # (`ChunkMergeRound`).
+    var lanes = 1 if schedule_running() else worker_count(total)
     var bounds = partitions(total, lanes, 64)
     var jobs = List[_MergeScalarsJob[D]](capacity=lanes)
     for w in range(lanes):
