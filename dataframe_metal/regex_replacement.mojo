@@ -13,6 +13,33 @@ struct RegexReplacement(Copyable, Movable):
     var template: Template
     var groups: List[Int]
     var limit: Int
+    var value_column: Optional[String]
+    var literal: Bool
+
+    def add_groups(mut self, template: Template, mut program: List[UInt8]) raises:
+        # Use one capture plane per referenced group across all rows.
+        for i in range(0, len(template.pieces), 2):
+            var group = template.pieces[i + 1]
+            if template.pieces[i] < 0 and group > 0 and group not in self.groups:
+                if group > 255:
+                    raise Error("Metal regex replacement group exceeds one byte")
+                self.groups.append(group)
+                program.append(UInt8(group))
+
+    def bind_values(mut self, values: Series, name: String, mut program: List[UInt8]) raises:
+        self.value_column = name.copy()
+        if self.literal:
+            return
+        # Parse only values that can refer to captures. Retain no table
+        # proportional to the number of rows or distinct replacement values.
+        for part in values.chunks():
+            if not len(part):
+                continue
+            ref column = part._data[StringColumn]
+            for row in range(len(column)):
+                if column.is_valid(row) and "$" in column._get(row):
+                    var template = self.regex.template(String(column._get(row)), True)
+                    self.add_groups(template,program)
 
 
 def replacement_template(
@@ -25,18 +52,11 @@ def replacement_template(
     # Use the CPU parser for names, numbered references and escaped dollars.
     var regex = compile_pattern(pattern, literal)
     var template = regex.template(value, not literal)
-    var groups = List[Int]()
-    for i in range(0, len(template.pieces), 2):
-        var group = template.pieces[i + 1]
-        if template.pieces[i] < 0 and group > 0 and group not in groups:
-            if group > 255:
-                raise Error("Metal regex replacement group exceeds one byte")
-            groups.append(group)
-            # One byte per distinct referenced group after the alphabet table.
-            program.append(UInt8(group))
-    return RegexReplacement(
-        regex^, template^, groups^, 1 if limit == 0 and not literal else limit
+    var result = RegexReplacement(
+        regex^, template.copy(), List[Int](), 1 if limit == 0 and not literal else limit, None, literal
     )
+    result.add_groups(template,program)
+    return result^
 
 
 def _boundary(data: Span[UInt8, ImmAnyOrigin], pos: Int) -> Bool:
@@ -48,10 +68,31 @@ def _boundary(data: Span[UInt8, ImmAnyOrigin], pos: Int) -> Bool:
 struct ReplacedStrings(Movable):
     var matcher: Matcher
     var strings: StringBuilder
+    var values: List[Series]
+    var chunk: Int
+    var offset: Int
+    var template: Template
 
-    def __init__(out self, plan: RegexReplacement, rows: Int):
+    def __init__(out self, plan: RegexReplacement, rows: Int, var values: List[Series]):
         self.matcher = Matcher(plan.regex)
         self.strings = StringBuilder(rows)
+        self.values = values^
+        self.chunk = 0
+        self.offset = 0
+        self.template = plan.template.copy()
+
+    def _read_value(mut self, plan: RegexReplacement) raises -> Bool:
+        # The replacement array need not share source chunk or GPU window boundaries.
+        while self.offset == len(self.values[self.chunk]):
+            self.chunk += 1
+            self.offset = 0
+        ref column = self.values[self.chunk]._data[StringColumn]
+        var row = self.offset
+        self.offset += 1
+        if not column.is_valid(row):
+            return False
+        self.template = plan.regex.template(String(column._get(row)), not plan.literal)
+        return True
 
     def append(
         mut self,
@@ -65,7 +106,8 @@ struct ReplacedStrings(Movable):
         var units = len(spans) // (1 + 2 * len(plan.groups))
         var at = 0
         for row in range(window.start, window.start + window.rows):
-            if not text.is_valid(row):
+            var valid = not plan.value_column or self._read_value(plan)
+            if not valid or not text.is_valid(row):
                 self.strings.append_null()
                 at += text._byte_length(row) + 1
                 continue
@@ -112,7 +154,7 @@ struct ReplacedStrings(Movable):
                 self.strings._bytes.extend(data[copied:i])
                 # Only expand the template. All match and capture decisions
                 # came from the device, including absent optional groups.
-                self.matcher.expand(data, plan.template, self.strings._bytes)
+                self.matcher.expand(data, self.template, self.strings._bytes)
                 copied = end
                 count += 1
             self.strings._bytes.extend(data[copied:])

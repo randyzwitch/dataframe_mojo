@@ -83,8 +83,16 @@ up to 256 bytes. Metal finds non-overlapping matches. The host inserts
 the corresponding UTF-8 bytes, propagating nulls even on rows without a
 match. Source and replacement chunks can have different boundaries.
 The existing 1 MiB expansion bound per window uses the widest replacement
-in the input. Per-row regexes, computed arguments and regex capture
-expansion with a column of replacement values stay on CPU.
+in the input.
+
+For a fixed regex such as `replace_all("(a+)", col("template"))`,
+the host parses the row templates and requests only the capture groups
+they reference. Metal finds the non-overlapping matches and captures.
+The host expands each template with those spans, preserving nulls,
+optional groups, named references and escaped dollars. The same
+64-instruction program limit and 256-byte input pattern and template
+limits apply. Empty literal patterns also use this path. Computed
+replacement expressions and unsupported programs stay on CPU.
 
 The three new overloads of `list` in [#2406](https://github.com/randyzwitch/dataframe_mojo/pull/2406)
 keep a list operand as a single nested element. They currently run on CPU.
