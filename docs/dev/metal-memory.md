@@ -484,6 +484,29 @@ can also rechunk or convert the original column for interpolation. That
 host work and the final result need memory outside the device budget.
 There is no spill path.
 
+## Floating-point time windows
+
+For a direct `rolling_sum_by` or `rolling_mean_by` with a non-null
+Date or Datetime index, the host uses the CPU calendar rules to find
+each range. Unordered timestamps require a stable sort and an inverse
+permutation. The index, bounds and ordering arrays occupy host memory
+proportional to the input. Null timestamps retain the CPU error path.
+
+The GPU builds complete 16-way nodes over each batch of measurements.
+Nodes align with the original positions in time order even when an
+input chunk or batch splits a node. Each range combines whole nodes
+before individual rows, matching the CPU's addition order. Float16 and
+Float32 sums narrow on the host. Means return Float64. Outputs sharing
+a source, index, period and endpoints reuse the sums and counts.
+
+A batch holds at most 65,536 outputs. Each input costs 32 bytes for the
+value and validity on host and device. Each complete tree node costs
+another 16 device bytes. Each output costs 48 bytes including its packed
+bounds and readback. A batch without inputs uses a 16-byte placeholder.
+Under a device limit the batch shrinks until its input span and outputs
+fit. All individual ranges must fit before any submissions. Automatic
+placement has no price for this path.
+
 ## As-of joins
 
 For example, find the last quote for each trade on the same venue.

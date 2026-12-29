@@ -1647,6 +1647,24 @@ def check_partitions() raises -> Int:
         ),
     )
     fails += check(
+        "double_time_sum",
+        quotes_window.lazy().select(x.rolling_sum_by("t", "2d", "both", 0)),
+    )
+    fails += check(
+        "double_time_mean",
+        quotes_window.lazy().select(x.rolling_mean_by("t", "1mo", "right", 1)),
+    )
+    var mixed_clock = quotes_window.take([3, 0, 2, 1, 4])
+    fails += check(
+        "unordered_time_features",
+        mixed_clock.lazy().with_columns(
+            [
+                x.rolling_mean_by("t", "2d").alias("avg"),
+                x.rolling_sum_by("t", "2d").alias("total"),
+            ]
+        ),
+    )
+    fails += check(
         "time_sum", observations.lazy().select(x.rolling_sum_by("t", "2d"))
     )
     fails += check(
