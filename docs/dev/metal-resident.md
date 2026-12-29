@@ -293,8 +293,9 @@ var totals = snapshot.filter(col("label").str().starts_with("EU-")).select(
 )
 ```
 
-The [snapshot](../../dataframe_metal/resident.mojo) builds one device
-selection for the entire call. Ordinary reductions read it as a zero-or-one
+For a bundle like this one with an ordinary sum, the
+[snapshot](../../dataframe_metal/resident.mojo) builds one device selection
+for the entire call. Ordinary reductions read it as a zero-or-one
 input. [Covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
 use the same buffer directly. Each distinct ordered pair adds one reduction
 launch. Only partial results are read back. Each live mask needs four bytes
@@ -391,7 +392,18 @@ statistics and ordinary summaries. Duplicate names raise before any pair work
 is submitted. A pair group still requires Pearson correlation or covariance
 with nonnegative ddof over the same ordered pair of resident Int32 columns.
 
-Centering uses exact integer arithmetic before Float64 finishing.
+When a filtered selection requests only pairs and optional direct counts,
+each window uses one bit per row per live mask on SIMD32 devices. A pair
+scan reads that mask and ignores rows missing either value. A count still
+uses its own column's validity. Each ordered pair downloads nine Int64
+totals per workgroup. Metal can reduce the group count to fit the budget.
+The minimum scratch for one pair scan is 149 bytes including readback,
+in addition to the filter descriptors, masks and one placeholder byte.
+A smaller budget that cannot fit one mask word per live mask and one
+workgroup fails before the filter launches. See the
+[window tests](../../tests/execution_modes/test_metal_resident.mojo).
+
+Centering uses exact integer arithmetic across all windows before Float64 finishing.
 Correlation is NaN for fewer than two pairs or a constant column.
 Covariance is null with no pairs, zero for a nonempty sample no larger
 than `ddof`, and otherwise uses the divisor `count - ddof`. The default
