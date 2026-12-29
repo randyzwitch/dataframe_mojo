@@ -720,8 +720,7 @@ def test_metal_resident_collect_preserves_payload_width_and_temporal_metadata() 
             _ = snapshot.filter(
                 col("t") >= lit(Int64(1), DataType.datetime("us", "UTC"))
             ).collect()
-        with assert_raises():
-            _ = snapshot.topk_indices("u64", 2)
+        assert_equal(snapshot.topk_indices("u64", 2), List[Int]([0, 3]))
         assert_equal(snapshot.memory_info().live_reserved, live)
         assert_true(snapshot.collect().equals(frame))
     var empty = ResidentFrame(frame.clear())
@@ -2273,3 +2272,114 @@ def test_metal_resident_count_windows() raises:
             [col("s").len().alias("v"), col("x").count().alias("v")]
         )
     assert_equal(refused.transfers()[2], start[2])
+
+
+# requires: metal
+def test_metal_resident_packed_pair_windows() raises:
+    from dataframe import StringColumn, Expr, corr, cov
+    from std.math import isnan
+
+    var a = List[Int32]()
+    var b = List[Int32]()
+    var av = List[Bool]()
+    var bv = List[Bool]()
+    var labels = List[String]()
+    var present = List[Bool]()
+    for i in range(1034):
+        a.append(Int32(i % 37 - 18))
+        b.append(Int32(5 - i % 13))
+        av.append(i % 5 != 2)
+        bv.append(i % 11 != 1)
+        labels.append("a" if i % 3 else "b")
+        present.append(i % 7 != 3)
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(labels^, present)),
+            Series("x", Column[Int32](a^, av)),
+            Series("y", Column[Int32](b^, bv)),
+        ]
+    ).slice(3, 1031)
+    var x = col("x")
+    var y = col("y")
+    var s = col("s")
+    var predicate = s.is_null() | x.is_null()
+    var exprs: List[Expr] = [
+        corr(x, y).alias("r"),
+        x.len().alias("n"),
+        cov(x, y, ddof=0).alias("population"),
+        s.null_count().alias("missing"),
+        cov(y, x).alias("reverse"),
+        x.count().alias("valid"),
+        cov(y, y, ddof=2).alias("self_pair"),
+    ]
+    var base = ResidentFrame(frame)
+    var live = base.memory_info().live_reserved
+    # A one-block pair reduction takes 149 bytes. Leave one placeholder
+    # and two ten-word masks for three 320-row windows and a 71-row tail.
+    var limited = ResidentFrame(frame, memory_limit_bytes=live + 230)
+    var before = limited.transfers()
+    var actual = limited.filter(predicate).select(exprs)
+    var after = limited.transfers()
+    assert_equal(after[0], before[0])
+    # Three mask launches, two validity scans and three ordered pairs.
+    assert_equal(after[2] - before[2], 4 * 8)
+    assert_equal(after[1] - before[1], 4 * 3 * 72 + (3 * 2 + 1) * 2 * 8)
+    assert_equal(limited.memory_info().live_reserved, live)
+    assert_equal(limited.memory_info().peak_reserved, live + 230)
+    assert_true(actual.equals(base.filter(predicate).select(exprs)))
+    # The conjunction needs 136 bytes for a one-clause numeric program,
+    # 16 for the literal, one mask word and 150 bytes for the scan.
+    var mixed = s.str().starts_with("a") & (x > -10)
+    var short = ResidentFrame(frame, memory_limit_bytes=live + 305)
+    var initial = short.transfers()
+    with assert_raises(contains="memory budget"):
+        _ = short.filter(mixed).select(exprs)
+    assert_equal(short.transfers()[2], initial[2])
+    assert_equal(short.memory_info().live_reserved, live)
+    var minimum = ResidentFrame(frame, memory_limit_bytes=live + 306)
+    for condition in [predicate.copy(), mixed.copy()]:
+        var expected = (
+            frame.lazy()
+            .filter(condition)
+            .select_exprs(exprs)
+            .collect(engine="cpu")
+        )
+        var answer = minimum.select(exprs, predicate=condition.copy())
+        assert_equal(answer.columns(), expected.columns())
+        for key in ["n", "missing", "valid"]:
+            assert_true(answer.column(key).equals(expected.column(key)))
+        for key in ["r", "population", "reverse", "self_pair"]:
+            assert_true(
+                abs(
+                    answer.item(0, key).float64()
+                    - expected.item(0, key).float64()
+                )
+                < 1e-10
+            )
+    assert_equal(minimum.memory_info().peak_reserved, live + 306)
+    assert_equal(minimum.memory_info().live_reserved, live)
+    # A standalone Int32 is_null binds to the numeric predicate program.
+    # It has a descriptor even though the mixed validity tree above does not.
+    var none = minimum.filter(x.is_null()).select(exprs)
+    assert_true(isnan(none.item(0, "r").float64()))
+    assert_true(none.item(0, "population").is_null())
+    assert_equal(none.item(0, "valid").int64(), Int64(0))
+    assert_true(none.item(0, "n").int64() > 0)
+    var tiny = ResidentFrame(frame, memory_limit_bytes=live + 157)
+    var prior = tiny.transfers()
+    with assert_raises(contains="memory budget"):
+        _ = tiny.filter(predicate).select(exprs)
+    with assert_raises(contains="Duplicate"):
+        _ = tiny.filter(predicate).select(
+            [x.count().alias("bad"), cov(x, y).alias("bad")]
+        )
+    with assert_raises(contains="Int32"):
+        _ = tiny.filter(predicate).select(corr(s, y))
+    assert_equal(tiny.transfers()[2], prior[2])
+    assert_equal(tiny.memory_info().live_reserved, live)
+    # Without a filter even one group can stride over every row.
+    var one = ResidentFrame(frame, memory_limit_bytes=live + 149)
+    var start = one.transfers()
+    assert_true(one.select(cov(x, y)).equals(base.select(cov(x, y))))
+    assert_equal(one.transfers()[1] - start[1], 72)
+    assert_equal(one.memory_info().live_reserved, live)

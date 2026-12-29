@@ -7,6 +7,8 @@ from dataframe.text.parse import parse_float64, parse_integer
 from .expr import (
     HASH,
     IS_CLOSE,
+    STR_MATCH_ROWS,
+    STR_REPLACE_ROWS,
     REPEAT_BY,
     EXPR_SEARCH_SORTED,
     EXPR_RLE,
@@ -15,6 +17,7 @@ from .expr import (
     RLE_ID,
     PEAK_MAX,
     PEAK_MIN,
+    RANGE_FRAME,
     NAN_MAX,
     NAN_MIN,
     ENTROPY,
@@ -576,6 +579,8 @@ def op_name(op: Int) -> String:
         return "peak_max"
     if op == PEAK_MIN:
         return "peak_min"
+    if op == RANGE_FRAME:
+        return "range_frame"
     if op == IS_DUPLICATED:
         return "is_duplicated"
     if op == ROLLING_SKEW:
@@ -729,6 +734,10 @@ def op_name(op: Int) -> String:
         return "hash"
     if op == IS_CLOSE:
         return "is_close"
+    if op == STR_MATCH_ROWS:
+        return "str.starts_with/ends_with/contains"
+    if op == STR_REPLACE_ROWS:
+        return "str.replace"
     if op == NAN_MAX:
         return "nan_max"
     if op == NAN_MIN:
@@ -2685,6 +2694,19 @@ def _bind(
                         + input.name()
                     )
                 dtype = DataType.BOOL
+            if node.op == RANGE_FRAME:
+                if (
+                    node.right < 0
+                    or node.right >= i
+                    or shapes[node.right] != ROWS
+                ):
+                    raise Error("a range frame needs a row-valued key")
+                if node.text == "count" or node.text == "count_rows":
+                    dtype = DataType.INT64
+                elif node.text == "sum":
+                    dtype = input.sum_type()
+                elif node.text == "mean":
+                    dtype = DataType.FLOAT64
             if node.op == INTERPOLATE_BY:
                 if node.right < 0 or node.right >= i:
                     raise Error("Invalid interpolate_by input")
@@ -3241,10 +3263,16 @@ def _bind(
                     operands.append(node.right)
                 var inner = DataType.NULL
                 var first = True
+                # `list` (integer 1) keeps its last operand whole, so a
+                # list there is one element rather than spliced.
+                var whole = node.op == LIST_CONCAT and node.integer == 1
                 for k in range(len(operands)):
                     _default(nodes, types, operands[k])
                     var item = types[operands[k]]
-                    var element = item.inner() if item.is_list() else item
+                    var spliced = item.is_list() and not (
+                        whole and k == len(operands) - 1
+                    )
+                    var element = item.inner() if spliced else item
                     inner = element if first else list_concat_inner(
                         inner, element
                     )
@@ -3627,6 +3655,41 @@ def _bind(
                     + types[node.right].name()
                 )
             dtype = DataType.list(types[node.left])
+            has_aggregate = aggregated[node.left] or aggregated[node.right]
+            if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
+                shape = ROWS
+            elif has_aggregate:
+                shape = AGGREGATE
+        elif node.op == STR_MATCH_ROWS or node.op == STR_REPLACE_ROWS:
+            if (
+                node.left < 0
+                or node.right < 0
+                or node.left >= i
+                or node.right >= i
+            ):
+                raise Error("Invalid string expression inputs")
+            if (
+                types[node.left] != DataType.STRING
+                or types[node.right] != DataType.STRING
+            ):
+                raise Error(
+                    "str operations require string expressions, found "
+                    + types[node.left].name()
+                    + " and "
+                    + types[node.right].name()
+                )
+            if node.op == STR_MATCH_ROWS:
+                dtype = DataType.BOOL
+            else:
+                var plain = node.min_count == 1 or is_literal_pattern(node.text)
+                if not plain:
+                    if node.integer > 1:
+                        raise Error(
+                            "regex replacement with 'n > 1' not yet supported"
+                        )
+                    # Raise now for an invalid pattern, before any row.
+                    _ = compile_pattern(node.text, False)
+                dtype = DataType.STRING
             has_aggregate = aggregated[node.left] or aggregated[node.right]
             if shapes[node.left] == ROWS or shapes[node.right] == ROWS:
                 shape = ROWS

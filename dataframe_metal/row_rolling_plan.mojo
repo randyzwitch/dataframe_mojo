@@ -1,4 +1,4 @@
-"""Unweighted fixed-row windows on native integer columns."""
+"""Unweighted fixed-row windows on native numeric columns."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series, col
 from dataframe.planning.model import FILL_NULL_STRATEGY
 from dataframe.kernels.bitmap_input import _validity_window
@@ -18,6 +18,10 @@ from dataframe.expr import (
 )
 from dataframe.lazy import SCAN_FRAME, SELECT, WITH_COLUMNS
 from .accelerator.gpu.typed_storage import coalesced_native_chunks
+
+# Keep windows below the CPU tree's second level (16 x 16).
+comptime MAX_FLOAT_ROWS = 255
+comptime ROW_FLOAT_TYPES: Array[DType, 2] = [DType.float32, DType.float64]
 
 comptime ROW_INTEGER_TYPES: Array[DType, 8] = [
     DType.int8,
@@ -231,7 +235,15 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
         ref node = expr._nodes[1]
         var dtype = frame.column(leaf.text).dtype()
         var cumulative = node.op in [CUM_SUM, CUM_COUNT, CUM_MIN, CUM_MAX]
-        if node.left != 0 or not dtype.is_integer() or dtype.bit_width() > 64:
+        if node.left != 0:
+            return None
+        if dtype in [DataType.FLOAT32, DataType.FLOAT64]:
+            if (
+                node.op not in [ROLLING_MEAN, ROLLING_SUM]
+                or node.integer > MAX_FLOAT_ROWS
+            ):
+                return None
+        elif not dtype.is_integer() or dtype.bit_width() > 64:
             return None
         var extreme = (
             1 if node.op == CUM_MIN else 2 if node.op == CUM_MAX else 0
@@ -276,6 +288,10 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
                 return None
             comptime for k in range(len(ROW_INTEGER_TYPES)):
                 comptime D = ROW_INTEGER_TYPES[k]
+                if dtype == DataType.of(D) and not _native_input[D](source):
+                    return None
+            comptime for k in range(len(ROW_FLOAT_TYPES)):
+                comptime D = ROW_FLOAT_TYPES[k]
                 if dtype == DataType.of(D) and not _native_input[D](source):
                     return None
             fields.append(leaf.text.copy())
@@ -364,6 +380,10 @@ def row_rolling_layout_keys(
     var family = key.copy()
     for field in plan.fields:
         var s = frame.column(field)
+        # Float windows use staged binary64 arithmetic. Their cost depends
+        # on window width and differs from the integer prefix scan.
+        if s.dtype().is_float():
+            return (String(), String())
         comptime for i in range(len(ROW_INTEGER_TYPES)):
             comptime D = ROW_INTEGER_TYPES[i]
             if s.dtype() == DataType.of(D):

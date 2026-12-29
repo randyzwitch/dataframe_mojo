@@ -57,10 +57,31 @@ jobs:
       - name: Check layer boundaries, dtype literals and evidence files
         run: python3 scripts/check_layers.py
 
-  native-linux:
+  # Fetch one unmodified release per run. Each consumer rechecks the pinned
+  # checksum locally before extracting headers and building its own library.
+  arrow-source:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - run: bash native/dfparquet/build.sh --fetch-only build/dfparquet
+      - uses: actions/upload-artifact@v6
+        with:
+          name: arrow-source
+          path: build/dfparquet/headers/apache-arrow-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  native-linux:
+    needs: arrow-source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - &download-arrow
+        uses: actions/download-artifact@v7
+        with:
+          name: arrow-source
+          path: build/dfparquet/headers
       - uses: ./.github/actions/setup-pixi
       - name: Verify native Parquet exported ABI
         run: pixi run check-parquet-abi
@@ -70,6 +91,7 @@ jobs:
           name: ci-timings-native-linux
 
   unit-linux:
+    needs: arrow-source
     name: unit-linux (${{ matrix.area }}${{ matrix.shard > 0 && format('-{0}', matrix.shard) || '' }})
     strategy:
       fail-fast: false
@@ -104,6 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - *download-arrow
       - uses: ./.github/actions/setup-pixi
       - name: Run contract area
         env:
@@ -128,6 +151,7 @@ jobs:
           name: ci-timings-unit-linux-${{ matrix.area }}${{ matrix.shard > 0 && format('-{0}', matrix.shard) || '' }}
 
   unit-macos:
+    needs: arrow-source
     name: unit-macos (${{ matrix.area }}${{ matrix.shard > 0 && format('-{0}', matrix.shard) || '' }})
     if: github.event_name != 'pull_request'
     strategy:
@@ -153,6 +177,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - *download-arrow
       - uses: ./.github/actions/setup-pixi
       - uses: ./.github/actions/setup-parquet
       - name: Verify native Parquet exported ABI
@@ -195,6 +220,7 @@ jobs:
           pixi run test-metal-cpu-compile
 
   answers:
+    needs: arrow-source
     strategy:
       fail-fast: false
       matrix:
@@ -208,6 +234,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - *download-arrow
       - uses: ./.github/actions/setup-pixi
       - uses: ./.github/actions/setup-parquet
       - name: Query answers (smoke scale)

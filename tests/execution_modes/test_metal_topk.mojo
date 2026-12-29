@@ -1,4 +1,4 @@
-"""Stable top-K over native signed integer and Float32 keys and independently chunked payloads."""
+"""Stable top-K over native numeric and temporal keys and independently chunked payloads."""
 # contract-group: execution.backends
 from std.testing import assert_equal, assert_true
 from dataframe import Column, DataFrame, LazyFrame, Series, StringColumn
@@ -492,3 +492,207 @@ def test_metal_filtered_topk_budget_replays_after_partial_ranking() raises:
             assert_equal(observed[].waits.load(), Int64(1))
             peak = Int(observed[].peak_reserved_bytes.load())
             assert_true(peak > 1)
+
+
+# requires: metal
+def test_metal_topk_native_order_for_snapshots_and_scans() raises:
+    from std.memory import bitcast
+    from dataframe import DataType, col
+    from dataframe_metal.resident import ResidentFrame
+    from dataframe_metal.topk_reduce import execute_topk
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var high = UInt64(1) << 63
+    var stamps = Series("k", Column[Int64]([99, -17, 0, 4, -17, 7, 3, 1, 2]))
+    var n1 = bitcast[DType.float64](UInt64(0x7FF8000000000010))
+    var n2 = bitcast[DType.float64](UInt64(0xFFF0000000000020))
+    var tiny = bitcast[DType.float64](UInt64(1))
+    var minus = bitcast[DType.float64](high)
+    var neg16 = bitcast[DType.float16](UInt16(0x8000))
+    var nan16 = bitcast[DType.float16](UInt16(0xFF80))
+    for key in [
+        Series("k", Column[Int8]([0, -128, 127, -1, 0, 127, 1, 5, -3])),
+        Series("k", Column[Int16]([0, -32768, 32767, -1, 0, -32768, 1, 5, -3])),
+        Series("k", Column[UInt8]([0, 128, 255, 0, 7, 255, 128, 127, 1])),
+        Series(
+            "k", Column[UInt16]([0, 32768, 65535, 0, 7, 65535, 32768, 32767, 1])
+        ),
+        Series(
+            "k", Column[UInt32]([0, UInt32.max, 2, 1, 0, 1, UInt32.max, 6, 17])
+        ),
+        Series(
+            "k",
+            Column[UInt64](
+                [0, high, high - 1, 0, UInt64.max, high, high + 1, 0, 1]
+            ),
+        ),
+        Series("k", Column[Float16]([1, nan16, -1, neg16, 0, 7, -1, 3, nan16])),
+        Series("k", Column[Float64]([1, n1, tiny, minus, 0, -tiny, n2, -1, 1])),
+        stamps.with_dtype(DataType.DATE),
+        stamps.with_dtype(DataType.datetime("ms", "UTC")),
+        stamps.with_dtype(DataType.duration("us")),
+    ]:
+        var data = key.slice(1, 8)
+        var id = Series("id", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7]))
+        var frame = DataFrame([data.copy(), id.copy()])
+        var chunked = DataFrame(
+            [
+                Series._from_chunks([data.slice(0, 3), data.slice(3, 5)]),
+                id.copy(),
+            ]
+        )
+        for mapped in [False, True]:
+            var table = ResidentFrame(frame, map_input=mapped)
+            for descending in [False, True]:
+                var expected = (
+                    frame.lazy()
+                    .sort("k", descending=descending, maintain_order=True)
+                    .head(7)
+                    .collect(engine="cpu")
+                )
+                var before = table.transfers()[0]
+                var ranked = table.topk("k", 7, descending=descending)
+                assert_equal(table.transfers()[0], before)
+                assert_true(ranked.equals(expected), key.dtype().name())
+                var q = _bounded(chunked, 7, descending, False, True)
+                assert_true(Bool(plan_topk(q)))
+                assert_true(execute_topk(q, mapped)[0].equals(expected))
+                var reduced = (
+                    frame.lazy()
+                    .filter(col("id") > 1)
+                    .sort("k", descending=descending, maintain_order=True)
+                    .head(1)
+                    .collect(engine="cpu")
+                )
+                assert_true(
+                    table.filter(col("id") > 1)
+                    .topk("k", 1, descending=descending)
+                    .equals(reduced)
+                )
+            if key.dtype() == DataType.FLOAT64:
+                var out = table.topk("k", 8).column("k").float64()
+                assert_equal(
+                    bitcast[DType.uint64](out._get(0)),
+                    bitcast[DType.uint64](n1),
+                )
+                assert_equal(
+                    bitcast[DType.uint64](out._get(1)),
+                    bitcast[DType.uint64](n2),
+                )
+                assert_equal(bitcast[DType.uint64](out._get(4)), high)
+
+
+# requires: metal
+def test_metal_resident_large_topk_keeps_original_tickets() raises:
+    from dataframe import col
+    from std.testing import assert_raises
+    from dataframe_metal.resident import ResidentFrame
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.topk_reduce import execute_topk
+
+    _ = require_metal()
+    var data = List[Float64]()
+    var mask = List[Bool]()
+    var ids = List[Int32]()
+    for row in range(4099):
+        data.append(Float64((row * 131) % 31) - 16.0)
+        mask.append(row % 17 != 0)
+        ids.append(Int32(row))
+    var frame = DataFrame(
+        [
+            Series("k", Column[Float64](data^, mask)),
+            Series("id", Column[Int32](ids^)),
+        ]
+    ).slice(3, 4093)
+    for mapped in [False, True]:
+        var base = ResidentFrame(frame, map_input=mapped)
+        var view = base.filter(col("id") > 80)
+        var live = base.memory_info().live_reserved
+        for k in [129, 512, 1024]:
+            for last in [False, True]:
+                var q = (
+                    frame.lazy()
+                    .filter(col("id") > 80)
+                    .sort(
+                        "k",
+                        descending=last,
+                        nulls_last=last,
+                        maintain_order=True,
+                    )
+                )
+                var expected = q.head(k).collect(engine="cpu")
+                var before = view.transfers()
+                var tickets = view.topk_indices(
+                    "k", k, descending=last, nulls_last=last
+                )
+                assert_true(frame.take(tickets).equals(expected))
+                assert_true(view.transfers()[0] - before[0] < 1024)
+                assert_equal(view.transfers()[1] - before[1], 4 * k)
+                assert_true(
+                    view.topk(
+                        "k", k, descending=last, nulls_last=last, columns=["id"]
+                    ).equals(expected.select(["id"]))
+                )
+                q._plan._nodes[2].set_sort_limit(k)
+                assert_true(execute_topk(q, mapped)[0].equals(expected))
+                assert_equal(base.memory_info().live_reserved, live)
+        with assert_raises(contains="1024"):
+            _ = view.topk_indices("k", 1025)
+        var few = base.filter(col("id") > 4070)
+        var kept = few.topk_indices("k", 1024)
+        assert_equal(len(kept), 25)
+    var limited = ResidentFrame(frame, memory_limit_bytes=60000)
+    var start = limited.transfers()
+    var memory = limited.memory_info().live_reserved
+    with assert_raises(contains="budget"):
+        _ = limited.topk_indices("k", 1024)
+    assert_equal(limited.memory_info().live_reserved, memory)
+    assert_equal(limited.transfers()[2], start[2])
+    assert_equal(len(limited.topk_indices("k", 1)), 1)
+
+
+# requires: metal
+def test_metal_filtered_double_topk_profile_uses_ranked_tickets() raises:
+    from dataframe import col
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var ranked_measures = DataFrame(
+        [
+            Series("id", Column[Int32]([0, 1, 2, 3, 4])),
+            Series("k", Column[Float64]([7, -0.0, 3.25, -2, 3.25])),
+        ]
+    )
+    # The lazy optimizer pushes K into SORT and retains a final host
+    # SLICE to apply any offset. Check placement of the ranking itself.
+    var ordered = (
+        ranked_measures.lazy()
+        .filter(col("id") > 0)
+        .sort("k", descending=True, maintain_order=True)
+    )
+    for offset in [0, 1]:
+        var query = ordered.head(2) if offset == 0 else ordered.slice(offset, 2)
+        var expected = query.collect(engine="cpu")
+        var automatic = query.profile(engine="auto")
+        assert_true(automatic[0].equals(expected))
+        for i in range(automatic[1].height()):
+            assert_equal(automatic[1].item(i, "gpu_launches").int64(), Int64(0))
+        var result, report = query.profile(accelerator=runtime)
+        assert_true(result.equals(expected))
+        var ranked = 0
+        for i in range(report.height()):
+            if report.item(i, "operator").string().startswith("TOP_K "):
+                assert_true(report.item(i, "result_used").bool())
+                assert_equal(report.item(i, "result_device").string(), "metal")
+                var submitted = report.item(i, "gpu_launches").int64()
+                assert_true(submitted > 0)
+                assert_equal(
+                    report.item(i, "gpu_completed_launches").int64(), submitted
+                )
+                assert_equal(
+                    report.item(i, "download_bytes").int64(),
+                    Int64(4 * (offset + 2)),
+                )
+                ranked += 1
+        assert_equal(ranked, 1)

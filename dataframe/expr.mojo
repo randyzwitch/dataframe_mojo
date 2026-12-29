@@ -558,10 +558,20 @@ comptime LIST_ITEM = 411
 # fraction (-1 when not given); min_count bit 0 with_replacement, bit 1
 # shuffle; text: the seed ("" for none).
 comptime LIST_SAMPLE = 412
+# A string tested against the same row of a second string expression
+# (right): integer 0 starts_with, 1 ends_with, 2 contains as text, 3
+# contains as a regular expression (invalid raises), 4 likewise with null
+# for an invalid pattern (strict=False).
+comptime STR_MATCH_ROWS = 413
+# `replace` whose value is the same row of a second string expression
+# (right). text: pattern; integer: how many matches to replace (-1 every
+# one); min_count: 1 when the pattern is literal.
+comptime STR_REPLACE_ROWS = 414
 
 # List element transforms (list_transforms.mojo). Each reads one list input
 # in `left`; LIST_CONCAT also reads `right`, where a non-list operand counts
-# as a one-element list per row.
+# as a one-element list per row. LIST_CONCAT with integer 1 (from `list`)
+# makes its last operand one element even when that operand is a list.
 # LIST_UNIQUE: integer 1 keeps first-occurrence order.
 comptime LIST_UNIQUE = 310
 comptime LIST_N_UNIQUE = 311
@@ -730,6 +740,10 @@ comptime SAMPLE_PERMUTATION = 16
 comptime RLE_ID = 403
 comptime PEAK_MAX = 404
 comptime PEAK_MIN = 405
+# A function over frames bounded by values of the sorted key `right`
+# (window_range.mojo): text the function, text2 the two edges joined by
+# ";", integer a position (nth), min_count bit 0 a descending key.
+comptime RANGE_FRAME = 415
 
 
 def is_value_reduction(op: Int) -> Bool:
@@ -1106,6 +1120,7 @@ def is_window(op: Int) -> Bool:
         or op == EWM_BY
         or is_distinct_flag(op)
         or (op >= RLE_ID and op <= PEAK_MIN)
+        or op == RANGE_FRAME
         or is_sequence(op)
     )
 
@@ -2458,6 +2473,29 @@ struct Expr(Copyable):
         """Whether each value is a local minimum, less than both its
         neighbours; see `peak_max` for the ends, NaN and nulls."""
         return self._window(PEAK_MIN)
+
+    def _range_frame(
+        self,
+        key: Self,
+        function: String,
+        first: String,
+        last: String,
+        descending: Bool,
+        position: Int = 0,
+    ) -> Self:
+        """`function` of this expression over each row's frame: the rows
+        whose `key` lies between the edges `first` and `last` measured from
+        the row's own key (see window_range.mojo for the edges and
+        functions). The rows must be in order of `key` within each
+        partition, nulls together at one end, as the SQL window frames
+        that use this arrange."""
+        var result = self._binary(key, RANGE_FRAME)
+        ref node = result._nodes[len(result._nodes) - 1]
+        node.text = function
+        node.text2 = first + ";" + last
+        node.integer = Int64(position)
+        node.min_count = Int(descending)
+        return result^
 
     def repeat_by(self, by: Self) -> Self:
         """Each value repeated `by` times as a list (a null value gives a
@@ -4357,14 +4395,20 @@ struct Expr(Copyable):
         raise Error("mode: keep must be 'all' or 'any', got " + keep)
 
     def value_counts(
-        self, sort: Bool = False, name: String = "", normalize: Bool = False
+        self,
+        sort: Bool = False,
+        parallel: Bool = False,
+        name: String = "",
+        normalize: Bool = False,
     ) -> Self:
         """Each distinct value (null included) with its count, as a struct of
         the value (named after this expression) and `name` ("count", or
         "proportion" when normalize gives Float64 shares; counts are UInt32).
         Ascending by value with null last, or by count descending (ties by
         value) when sort. select() returns one row per value; group_by()
-        .agg() returns a list per group. Not available in over()."""
+        .agg() returns a list per group. Not available in over().
+        `parallel` changes nothing: the engine decides how to split the
+        counting across threads from the data, not from this flag."""
         var count_name = name
         if count_name.byte_length() == 0:
             count_name = "proportion" if normalize else "count"
@@ -5647,6 +5691,25 @@ struct StrNamespace(Copyable):
     def ends_with(self, suffix: String) -> Expr:
         return self._op(STR_ENDS_WITH, suffix)
 
+    def _rows(self, other: Expr, op: Int, integer: Int64) -> Expr:
+        """A string operation whose argument is the same row of `other`."""
+        var nodes = self._expr._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, other._nodes, offset)
+        nodes.append(_node(op, offset - 1, len(nodes) - 1, integer=integer))
+        return Expr(nodes^, self._expr._name)
+
+    def starts_with(self, prefix: Expr) -> Expr:
+        """Whether each string starts with the same row of `prefix`, a
+        string expression (a column, or `lit` for one value). A null on
+        either side gives null."""
+        return self._rows(prefix, STR_MATCH_ROWS, 0)
+
+    def ends_with(self, suffix: Expr) -> Expr:
+        """Whether each string ends with the same row of `suffix`; see
+        `starts_with(Expr)`."""
+        return self._rows(suffix, STR_MATCH_ROWS, 1)
+
     def contains(
         self, pattern: String, literal: Bool = False, strict: Bool = True
     ) -> Expr:
@@ -5656,6 +5719,20 @@ struct StrNamespace(Copyable):
         if literal:
             return self._op(STR_CONTAINS, pattern, 0)
         return self._op(STR_CONTAINS, pattern, Int64(1) if strict else Int64(2))
+
+    def contains(
+        self, pattern: Expr, literal: Bool = False, strict: Bool = True
+    ) -> Expr:
+        """Whether each string matches the same row of `pattern`, a string
+        expression read as a regular expression (with `literal`, as text).
+        A null on either side gives null. An invalid pattern raises when
+        `strict`, or gives null for that row otherwise. Each distinct
+        pattern is compiled once."""
+        return self._rows(
+            pattern,
+            STR_MATCH_ROWS,
+            Int64(2) if literal else (Int64(3) if strict else Int64(4)),
+        )
 
     def extract(self, pattern: String, group_index: Int = 1) -> Expr:
         """Capture group `group_index` of the first match (0 is the whole
@@ -5705,6 +5782,40 @@ struct StrNamespace(Copyable):
         return self._op(
             STR_REPLACE, pattern, -1, 1 if literal else 0, text2=value
         )
+
+    def replace(
+        self, pattern: String, value: Expr, literal: Bool = False, n: Int = 1
+    ) -> Expr:
+        """Replace the first `n` matches of the pattern with the same row
+        of `value`, a string expression; a null on either side gives null.
+        The pattern and `$` references in each value follow
+        `replace(String, String)`."""
+        return self._replace_rows(pattern, value, literal, n)
+
+    def replace_all(
+        self, pattern: String, value: Expr, literal: Bool = False
+    ) -> Expr:
+        """Replace every non-overlapping match with the same row of
+        `value`, as `replace(String, Expr)`."""
+        return self._replace_rows(pattern, value, literal, -1)
+
+    def _replace_rows(
+        self, pattern: String, value: Expr, literal: Bool, n: Int
+    ) -> Expr:
+        var nodes = self._expr._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, value._nodes, offset)
+        nodes.append(
+            _node(
+                STR_REPLACE_ROWS,
+                offset - 1,
+                len(nodes) - 1,
+                text=pattern,
+                integer=Int64(n),
+                min_count=1 if literal else 0,
+            )
+        )
+        return Expr(nodes^, self._expr._name)
 
     def slice(self, offset: Int, length: Int = -1) -> Expr:
         """Code points [offset, offset + length); a negative offset counts
@@ -6499,15 +6610,55 @@ def concat_list(exprs: List[Expr]) raises -> Expr:
     makes the row null."""
     if len(exprs) == 0:
         raise Error("concat_list requires at least one expression")
+    return _list_chain(exprs, False)
+
+
+def list(exprs: List[Expr]) raises -> Expr:
+    """One list per row holding each expression's value as one element, in
+    order, named after the first expression. Unlike concat_list, a list
+    value is not spliced in: it becomes one element, so list inputs give a
+    list of lists. A null value is a null element, so no row is null.
+    Element types widen to one common type, as in concat_list."""
+    if len(exprs) == 0:
+        raise Error("list requires at least one expression")
+    return _list_chain(exprs, True)
+
+
+def list(*exprs: Expr) raises -> Expr:
+    """`list` with the expressions as separate arguments."""
+    return list(variadic_exprs(exprs))
+
+
+def list(*names: String) raises -> Expr:
+    """`list` of the named columns."""
+    return list(variadic_cols(names))
+
+
+def _list_chain(exprs: List[Expr], whole: Bool) raises -> Expr:
+    """A left-deep chain of LIST_CONCAT nodes over exprs. The first node
+    turns the first operand into a list; each later node appends the next
+    operand to the list built so far. With `whole` (integer 1 on every
+    node) the newest operand is always one element, even when it is a list,
+    which is what `list` needs; without it a list operand is spliced, which
+    is what `concat_list` needs. The left operand of a later node is the
+    chain's own list, so it is always spliced."""
     var result = exprs[0].copy()
-    if len(exprs) == 1:
+    var nodes = result._nodes.copy()
+    if whole or len(exprs) == 1:
         # One operand still has to come out as a list.
-        var nodes = result._nodes.copy()
-        nodes.append(_node(LIST_CONCAT, len(nodes) - 1))
-        return Expr(nodes^, result._name)
+        nodes.append(_node(LIST_CONCAT, len(nodes) - 1, integer=Int64(whole)))
     for i in range(1, len(exprs)):
-        result = result.list().concat(exprs[i])
-    return result^
+        var offset = len(nodes)
+        _append_shifted(nodes, exprs[i]._nodes, offset)
+        nodes.append(
+            _node(
+                LIST_CONCAT,
+                offset - 1,
+                len(nodes) - 1,
+                integer=Int64(whole),
+            )
+        )
+    return Expr(nodes^, result._name)
 
 
 def conjuncts(expr: Expr) -> List[Expr]:

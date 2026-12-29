@@ -65,8 +65,11 @@ until the last consumer command completes. A host address alone cannot
 provide that contract.
 
 The optional [consumer check](../../scripts/check_dlpack.py) uses NumPy 2.x
-to read a shared slice and packed C and F matrices. It counts releases on
-the last view and when a consumer declines a capsule. On macOS, run
+to read a shared slice, a forced copy, packed C and F matrices and an empty
+two-column matrix. It checks both null policies on a slice containing a
+valid NaN. Two simultaneous exports survive destruction of their producer.
+Each is released exactly once after its last view dies. The check also
+covers an unclaimed capsule and a dtype rejected by NumPy. On macOS, run
 
 ```sh
 mkdir -p build
