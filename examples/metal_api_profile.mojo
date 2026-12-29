@@ -2096,6 +2096,17 @@ def check_partitions() raises -> Int:
             ["g"], keep="first", order_by=["x", "t"], maintain_order=True
         ),
     )
+    var counters = DataFrame([Series("x", Column[UInt32]([1, 2, 3, 4, 5]))])
+    var small_counts = DataFrame([Series("x", Column[Int8]([1, 2, 3, 4, 5]))])
+    fails += check("counter_skew", counters.lazy().select(x.skew()))
+    fails += check(
+        "counter_rolling_kurtosis",
+        counters.lazy().select(x.rolling_kurtosis(3, center=True)),
+    )
+    fails += check("small_kurtosis", small_counts.lazy().select(x.kurtosis()))
+    fails += check(
+        "small_rolling_skew", small_counts.lazy().select(x.rolling_skew(3))
+    )
     fails += check("integer_skew", times.lazy().select(x.skew()))
     fails += check("integer_kurtosis", times.lazy().select(x.kurtosis()))
     fails += check(

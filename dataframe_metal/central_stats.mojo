@@ -1,7 +1,7 @@
 """Direct higher moments with exact integer tile sums and a Float64 merge."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.aggregation.scalar_states import MomentState
+from dataframe.aggregation.scalar_states import MomentState, MOMENT_BAND_ONE
 from dataframe.expr import (
     COL,
     SKEW,
@@ -13,13 +13,23 @@ from dataframe.expr import (
     rolling_options,
 )
 from dataframe.lazy import SCAN_FRAME, SELECT
-from .accelerator.gpu.central_stats import TILE, WORDS, central_int32
+from .accelerator.gpu.central_stats import TILE, WORDS, central_integer
 from .accelerator.gpu.query_scope import Scope, checked_mul, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .row_filter_plan import _physical_predicate_buffers
+from .row_rolling_plan import _native_input
 from .row_selection_layout import row_scan_frame
+
+
+comptime _INPUTS: Array[DType, 6] = [
+    DType.int8,
+    DType.uint8,
+    DType.int16,
+    DType.uint16,
+    DType.int32,
+    DType.uint32,
+]
 
 
 @fieldwise_init
@@ -61,15 +71,16 @@ def plan_central(region: LazyFrame) raises -> Optional[CentralPlan]:
     if tree[0].text not in frame.columns():
         return None
     var source = frame.column(tree[0].text)
-    if source.dtype() != DataType.INT32:
+    var supported = False
+    comptime for i in range(len(_INPUTS)):
+        comptime D = _INPUTS[i]
+        if source.dtype() == DataType.of(D):
+            supported = _native_input[D](source)
+    if not supported:
         return None
-    for part in source.chunks():
-        if len(part) and not _physical_predicate_buffers(part):
-            return None
     if moving:
         if (
-            source.n_chunks() > 1
-            or agg.integer < 1
+            agg.integer < 1
             or agg.integer > TILE
             or agg.floating < -1
             or agg.floating > Float64(agg.integer)
@@ -120,6 +131,8 @@ def _combine(
         if not words[pos]:
             continue
         var tile = MomentState()
+        # Integer power sums use the original scale.
+        tile.band = MOMENT_BAND_ONE
         tile.count = words[pos]
         if not state.count:
             anchor = words[pos + 1]
@@ -137,6 +150,59 @@ def _combine(
         state.merge(tile)
 
 
+def _central_tiles[
+    D: DType
+](
+    scope: Scope,
+    chunk: Series,
+    zero_copy: Bool,
+    plan: CentralPlan,
+    first: Int,
+    tiles: Int,
+    began: Int,
+    mut times: HandoffTimings,
+    mut words: List[Int64],
+) raises:
+    var ctx = scope.context()
+    var started = began
+    var input = _place[D](scope, chunk, zero_copy)
+    var mask = input.validity()
+    var bits = mask.take() if mask else ctx.enqueue_create_buffer[DType.uint8](
+        1
+    )
+    var output = ctx.enqueue_create_buffer[DType.int64](tiles * WORDS)
+    times.upload_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    try:
+        ctx.enqueue_function[central_integer[D]](
+            input.values(),
+            Int64(input.value_offset),
+            bits,
+            Int64(input.validity_bit_offset),
+            UInt32(input.has_validity()),
+            UInt32(len(chunk)),
+            UInt32(tiles),
+            UInt32(first),
+            UInt32(plan.width),
+            UInt32(plan.before),
+            output,
+            grid_dim=(tiles + 63) // 64,
+            block_dim=64,
+        )
+        scope.record_launches()
+        scope.enqueue_download(ctx, output, words.unsafe_ptr())
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (input^, bits^, output^)
+        raise error^
+    times.kernel_ns += Int(perf_counter_ns()) - started
+    _ = (input^, bits^, output^)
+
+
 def execute_central(
     region: LazyFrame, zero_copy: Bool = True
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -145,7 +211,9 @@ def execute_central(
     else:
         var offered = plan_central(region)
         if not offered:
-            raise Error("Metal moments require one direct Int32 column")
+            raise Error(
+                "Metal moments require an integer column of at most 32 bits"
+            )
         var plan = offered.take()
         var source = row_scan_frame(region, 0).column(plan.source)
         var times = HandoffTimings()
@@ -159,7 +227,7 @@ def execute_central(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
-        var ctx = scope.context()
+        _ = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
         var info = scope.info()
         var window = 65536
@@ -177,7 +245,11 @@ def execute_central(
                         1, (info[2] - 12 * plan.width - 4) // (12 + 16 * WORDS)
                     ),
                 )
-        for part in source.chunks():
+        # A window can straddle two physical chunks. Slice the logical
+        # series first and upload only the overlapping spans. Global
+        # moments can still reduce each chunk independently.
+        var parts = [source.copy()] if plan.width else source.chunks()
+        for part in parts:
             for start in range(0, len(part), window):
                 started = Int(perf_counter_ns())
                 var end = min(start + window, len(part))
@@ -194,44 +266,21 @@ def execute_central(
                 var reserved = _NativeReservation(
                     scope, 2 * size + 1, owned=size + 1, staging=size
                 )
-                var input = _place[DType.int32](scope, chunk, zero_copy)
-                var mask = input.validity()
-                var bits = mask.take() if mask else ctx.enqueue_create_buffer[
-                    DType.uint8
-                ](1)
-                var output = ctx.enqueue_create_buffer[DType.int64](
-                    tiles * WORDS
-                )
                 var words = List[Int64](length=tiles * WORDS, fill=0)
-                times.upload_ns += Int(perf_counter_ns()) - started
-                started = Int(perf_counter_ns())
-                try:
-                    ctx.enqueue_function[central_int32](
-                        input.values(),
-                        Int64(input.value_offset),
-                        bits,
-                        Int64(input.validity_bit_offset),
-                        UInt32(input.has_validity()),
-                        UInt32(len(chunk)),
-                        UInt32(tiles),
-                        UInt32(start - left),
-                        UInt32(plan.width),
-                        UInt32(plan.before),
-                        output,
-                        grid_dim=(tiles + 63) // 64,
-                        block_dim=64,
-                    )
-                    scope.record_launches()
-                    scope.enqueue_download(ctx, output, words.unsafe_ptr())
-                    scope.synchronize()
-                except error:
-                    try:
-                        scope.synchronize()
-                    except:
-                        pass
-                    _ = (input^, bits^, output^, words^, reserved^)
-                    raise error^
-                times.kernel_ns += Int(perf_counter_ns()) - started
+                comptime for i in range(len(_INPUTS)):
+                    comptime D = _INPUTS[i]
+                    if source.dtype() == DataType.of(D):
+                        _central_tiles[D](
+                            scope,
+                            chunk,
+                            zero_copy and info[2] < 0,
+                            plan,
+                            start - left,
+                            tiles,
+                            started,
+                            times,
+                            words,
+                        )
                 started = Int(perf_counter_ns())
                 if plan.width:
                     for pos in range(0, len(words), WORDS):
@@ -249,7 +298,7 @@ def execute_central(
                 else:
                     _combine(state, anchor, words)
                 times.finish_ns += Int(perf_counter_ns()) - started
-                _ = (input^, bits^, output^, reserved^)
+                _ = reserved^
         started = Int(perf_counter_ns())
         if not plan.width:
             var answer = state.skew(plan.bias) if plan.skew else state.kurtosis(

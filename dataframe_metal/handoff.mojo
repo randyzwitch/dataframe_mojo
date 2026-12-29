@@ -662,9 +662,18 @@ def region_key(region: LazyFrame) raises -> String:
         return key^
     var central = plan_central(region)
     if central:
+        var central_type = (
+            row_scan_frame(region, 0).column(central.value().source).dtype()
+        )
+        var central_key = (
+            String("int32") if central_type
+            == DataType.INT32 else central_type.name()
+        )
         if central.value().width:
             return (
-                String("central_rolling:v1:int32:")
+                String("central_rolling:v1:")
+                + central_key
+                + ":"
                 + ("skew:" if central.value().skew else "kurtosis:")
                 + String(central.value().width)
                 + ":"
@@ -672,8 +681,11 @@ def region_key(region: LazyFrame) raises -> String:
                 + ":"
                 + String(central.value().needed)
             )
-        return String("central:v1:int32:") + (
-            "skew" if central.value().skew else "kurtosis"
+        return (
+            String("central:v1:")
+            + central_key
+            + ":"
+            + ("skew" if central.value().skew else "kurtosis")
         )
     var histogram = plan_histogram(region)
     if histogram:

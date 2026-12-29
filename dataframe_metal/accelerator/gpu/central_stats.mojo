@@ -1,6 +1,7 @@
-"""Bounded centered power sums of Int32 values, without device Float64."""
+"""Bounded centered power sums of integers through 32 bits, without device Float64."""
 from max.gpu import global_idx
 from std.memory import Pointer
+from std.sys import size_of
 
 comptime TILE = 128
 comptime WORDS = 14
@@ -18,8 +19,10 @@ def _present(
     return (bits[unsafe_offset=bit // 8] & (UInt8(1) << UInt8(bit % 8))) != 0
 
 
-def central_int32(
-    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+def central_integer[
+    D: DType
+](
+    values: Pointer[Scalar[D], UntrackedOrigin[mut=False]],
     value_offset: Int64,
     bits: Pointer[UInt8, UntrackedOrigin[mut=False]],
     bit_offset: Int64,
@@ -31,6 +34,11 @@ def central_int32(
     before: UInt32,
     output: Pointer[Int64, MutUntrackedOrigin],
 ):
+    # The full range spans at most 2^32 - 1 for every admitted type.
+    # The sum of 128 UInt32 values stays below 2^39 before centering.
+    comptime assert (
+        D.is_integral() and D != DType.bool and size_of[Scalar[D]]() <= 4
+    )
     var lane = global_idx.x
     if lane >= Int(outputs):
         return
