@@ -3880,10 +3880,22 @@ Text operations: the `Expr.str()` methods over this series.
   See `Expr.str().strip_chars_start`.
 - `def strip_chars_end(self, characters: String = "") -> Series`
   See `Expr.str().strip_chars_end`.
+- `def starts_with(self, prefix: Expr) -> Series`
+  See `Expr.str().starts_with(Expr)`; `prefix` is written against this series' name.
+- `def starts_with(self, prefix: Series) -> Series`
+  Whether each string starts with `prefix`'s string at the same position; see `Expr.str().starts_with(Expr)`.
 - `def starts_with(self, prefix: String) -> Series`
   See `Expr.str().starts_with`.
+- `def ends_with(self, suffix: Expr) -> Series`
+  See `Expr.str().ends_with(Expr)`.
+- `def ends_with(self, suffix: Series) -> Series`
+  Whether each string ends with `suffix`'s string at the same position; see `Expr.str().ends_with(Expr)`.
 - `def ends_with(self, suffix: String) -> Series`
   See `Expr.str().ends_with`.
+- `def contains(self, pattern: Expr, literal: Bool = False, strict: Bool = True) -> Series`
+  See `Expr.str().contains(Expr)`.
+- `def contains(self, pattern: Series, literal: Bool = False, strict: Bool = True) -> Series`
+  Whether each string matches `pattern`'s string at the same position; see `Expr.str().contains(Expr)`.
 - `def contains(self, pattern: String, literal: Bool = False, strict: Bool = True) -> Series`
   See `Expr.str().contains`.
 - `def extract(self, pattern: String, group_index: Int = Int(1)) -> Series`
@@ -3896,8 +3908,16 @@ Text operations: the `Expr.str()` methods over this series.
   See `Expr.str().extract_all`.
 - `def like(self, pattern: String) -> Series`
   See `Expr.str().like`.
+- `def replace(self, pattern: String, value: Expr, literal: Bool = False, n: Int = Int(1)) -> Series`
+  See `Expr.str().replace(String, Expr)`.
+- `def replace(self, pattern: String, value: Series, literal: Bool = False, n: Int = Int(1)) -> Series`
+  Replace the first `n` matches with `value`'s string at the same position; see `Expr.str().replace(String, Expr)`.
 - `def replace(self, pattern: String, value: String, literal: Bool = False, n: Int = Int(1)) -> Series`
   See `Expr.str().replace`.
+- `def replace_all(self, pattern: String, value: Expr, literal: Bool = False) -> Series`
+  See `Expr.str().replace_all(String, Expr)`.
+- `def replace_all(self, pattern: String, value: Series, literal: Bool = False) -> Series`
+  Replace every match with `value`'s string at the same position; see `Expr.str().replace_all(String, Expr)`.
 - `def replace_all(self, pattern: String, value: String, literal: Bool = False) -> Series`
   See `Expr.str().replace_all`.
 - `def slice(self, offset: Int, length: Int = Int(-1)) -> Series`
@@ -4092,8 +4112,14 @@ is searched as a substring.
   Strip characters from both ends; empty means ASCII whitespace.
 - `def strip_chars_start(self, characters: String = "") -> Expr`
 - `def strip_chars_end(self, characters: String = "") -> Expr`
+- `def starts_with(self, prefix: Expr) -> Expr`
+  Whether each string starts with the same row of `prefix`, a string expression (a column, or `lit` for one value). A null on either side gives null.
 - `def starts_with(self, prefix: String) -> Expr`
+- `def ends_with(self, suffix: Expr) -> Expr`
+  Whether each string ends with the same row of `suffix`; see `starts_with(Expr)`.
 - `def ends_with(self, suffix: String) -> Expr`
+- `def contains(self, pattern: Expr, literal: Bool = False, strict: Bool = True) -> Expr`
+  Whether each string matches the same row of `pattern`, a string expression read as a regular expression (with `literal`, as text). A null on either side gives null. An invalid pattern raises when `strict`, or gives null for that row otherwise. Each distinct pattern is compiled once.
 - `def contains(self, pattern: String, literal: Bool = False, strict: Bool = True) -> Expr`
   Whether the regular expression matches anywhere in the string (with `literal`, whether the text occurs). An invalid pattern raises when `strict`, or gives null otherwise.
 - `def extract(self, pattern: String, group_index: Int = Int(1)) -> Expr`
@@ -4106,8 +4132,12 @@ is searched as a substring.
   Every non-overlapping match, as a list of strings.
 - `def like(self, pattern: String) -> Expr`
   SQL LIKE: '%' matches any run of characters (including none) and '_' exactly one; every other character matches itself. There is no escape character. `like("%special%requests%")` is SQL's `LIKE '%special%requests%'`.
+- `def replace(self, pattern: String, value: Expr, literal: Bool = False, n: Int = Int(1)) -> Expr`
+  Replace the first `n` matches of the pattern with the same row of `value`, a string expression; a null on either side gives null. The pattern and `$` references in each value follow `replace(String, String)`.
 - `def replace(self, pattern: String, value: String, literal: Bool = False, n: Int = Int(1)) -> Expr`
   Replace the first `n` matches of the pattern. `value` may refer to capture groups as `$1`, `${1}`, `$name` or `${name}` (`$$` is a dollar sign), unless the pattern is literal. A pattern without ASCII punctuation is treated as literal. A regex `n` above 1 is not supported.
+- `def replace_all(self, pattern: String, value: Expr, literal: Bool = False) -> Expr`
+  Replace every non-overlapping match with the same row of `value`, as `replace(String, Expr)`.
 - `def replace_all(self, pattern: String, value: String, literal: Bool = False) -> Expr`
   Replace every non-overlapping match, as `replace`.
 - `def slice(self, offset: Int, length: Int = Int(-1)) -> Expr`

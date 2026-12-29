@@ -75,6 +75,73 @@ struct SeriesStr(Copyable):
             col(self._series.name()).str().contains(pattern, literal, strict)
         )
 
+    def _paired(self, other: Series, expr: Expr) raises -> Series:
+        """Evaluate `expr`, written over this series' name and `__right`,
+        with `other` as `__right`: rows pair by position."""
+        if len(self._series) != len(other):
+            raise Error(
+                "Series lengths differ: "
+                + String(len(self._series))
+                + " and "
+                + String(len(other))
+            )
+        var frame = DataFrame([self._series.copy(), other.rename("__right")])
+        var name = self._series.name()
+        return frame._select_exprs([expr.alias(name)]).column(name)
+
+    def starts_with(self, prefix: Expr) raises -> Series:
+        """See `Expr.str().starts_with(Expr)`; `prefix` is written against
+        this series' name."""
+        return self._series.apply(
+            col(self._series.name()).str().starts_with(prefix)
+        )
+
+    def starts_with(self, prefix: Series) raises -> Series:
+        """Whether each string starts with `prefix`'s string at the same
+        position; see `Expr.str().starts_with(Expr)`."""
+        return self._paired(
+            prefix, col(self._series.name()).str().starts_with(col("__right"))
+        )
+
+    def ends_with(self, suffix: Expr) raises -> Series:
+        """See `Expr.str().ends_with(Expr)`."""
+        return self._series.apply(
+            col(self._series.name()).str().ends_with(suffix)
+        )
+
+    def ends_with(self, suffix: Series) raises -> Series:
+        """Whether each string ends with `suffix`'s string at the same
+        position; see `Expr.str().ends_with(Expr)`."""
+        return self._paired(
+            suffix, col(self._series.name()).str().ends_with(col("__right"))
+        )
+
+    def contains(
+        self,
+        pattern: Expr,
+        literal: Bool = False,
+        strict: Bool = True,
+    ) raises -> Series:
+        """See `Expr.str().contains(Expr)`."""
+        return self._series.apply(
+            col(self._series.name()).str().contains(pattern, literal, strict)
+        )
+
+    def contains(
+        self,
+        pattern: Series,
+        literal: Bool = False,
+        strict: Bool = True,
+    ) raises -> Series:
+        """Whether each string matches `pattern`'s string at the same
+        position; see `Expr.str().contains(Expr)`."""
+        return self._paired(
+            pattern,
+            col(self._series.name())
+            .str()
+            .contains(col("__right"), literal, strict),
+        )
+
     def extract(self, pattern: String, group_index: Int = 1) raises -> Series:
         """See `Expr.str().extract`."""
         return self._series.apply(
@@ -122,6 +189,60 @@ struct SeriesStr(Copyable):
         """See `Expr.str().replace_all`."""
         return self._series.apply(
             col(self._series.name()).str().replace_all(pattern, value, literal)
+        )
+
+    def replace(
+        self,
+        pattern: String,
+        value: Expr,
+        literal: Bool = False,
+        n: Int = 1,
+    ) raises -> Series:
+        """See `Expr.str().replace(String, Expr)`."""
+        return self._series.apply(
+            col(self._series.name()).str().replace(pattern, value, literal, n)
+        )
+
+    def replace(
+        self,
+        pattern: String,
+        value: Series,
+        literal: Bool = False,
+        n: Int = 1,
+    ) raises -> Series:
+        """Replace the first `n` matches with `value`'s string at the same
+        position; see `Expr.str().replace(String, Expr)`."""
+        return self._paired(
+            value,
+            col(self._series.name())
+            .str()
+            .replace(pattern, col("__right"), literal, n),
+        )
+
+    def replace_all(
+        self,
+        pattern: String,
+        value: Expr,
+        literal: Bool = False,
+    ) raises -> Series:
+        """See `Expr.str().replace_all(String, Expr)`."""
+        return self._series.apply(
+            col(self._series.name()).str().replace_all(pattern, value, literal)
+        )
+
+    def replace_all(
+        self,
+        pattern: String,
+        value: Series,
+        literal: Bool = False,
+    ) raises -> Series:
+        """Replace every match with `value`'s string at the same position;
+        see `Expr.str().replace_all(String, Expr)`."""
+        return self._paired(
+            value,
+            col(self._series.name())
+            .str()
+            .replace_all(pattern, col("__right"), literal),
         )
 
     def slice(self, offset: Int, length: Int = -1) raises -> Series:
