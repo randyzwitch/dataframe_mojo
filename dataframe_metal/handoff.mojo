@@ -577,6 +577,13 @@ def region_key(region: LazyFrame) raises -> String:
         return String("join_text:v1")
     var length = plan_text_length(region)
     if length:
+        if length.value().fill == "base64":
+            return (
+                String("base64:v1:")
+                + String(length.value().op)
+                + ":"
+                + String(length.value().index)
+            )
         if length.value().composes():
             return String("utf8_compose:v2")
         if length.value().expanded_case:

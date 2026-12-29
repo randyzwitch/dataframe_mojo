@@ -1474,6 +1474,22 @@ def check_partitions() raises -> Int:
         "base64",
         text.lazy().select(s.encode("base64")),
     )
+    var encoded_rows = DataFrame(
+        [Series("s", StringColumn(["AA==", " Zm9v\n", "!", "", "/w=="]))]
+    )
+    var encoded_bytes = DataFrame(
+        [encoded_rows.column("s").with_dtype(DataType.BINARY)]
+    )
+    fails += check(
+        "text_unbase64",
+        encoded_rows.lazy().select(s.decode("base64", strict=False)),
+    )
+    fails += check(
+        "binary_unbase64",
+        encoded_bytes.lazy().select(
+            col("s").bin().decode("base64", strict=False)
+        ),
+    )
     fails += check("array_dot", array_seq.lazy().select(x.arr().dot(x)))
     var arr_f32 = DataFrame(
         [array_seq.column("x").cast(DataType.array(DataType.FLOAT32, 3))]

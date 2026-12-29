@@ -36,6 +36,7 @@ from .accelerator.gpu.text_trim import text_trim_bounds
 from .accelerator.gpu.text_padding import padding_descriptors
 from .text_escape import compact_escape
 from .accelerator.gpu.base64_encode import base64_rows
+from .accelerator.gpu.base64_decode import decode_base64_rows
 from .accelerator.gpu.text_case import case_utf8
 from .accelerator.gpu.text_escape import (
     escape_bytes,
@@ -73,6 +74,7 @@ from .text_windows import (
     TEXT_CASE_WINDOW,
     UNICODE_UPPER_WINDOW,
     BASE64_WINDOW,
+    BASE64_DECODE_WINDOW,
     HEX_ENCODE_WINDOW,
     HEX_DECODE_WINDOW,
     text_output_bytes,
@@ -387,12 +389,7 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
     if root.op in [STR_SLICE, BIN_SLICE] and root.min_count < -1:
         return None
     if root.op in [STR_ENCODE, STR_DECODE, BIN_ENCODE, BIN_DECODE] and (
-        (
-            root.text != "hex"
-            and not (
-                root.op in [STR_ENCODE, BIN_ENCODE] and root.text == "base64"
-            )
-        )
+        root.text not in ["hex", "base64"]
         or (root.integer != 0 and root.integer != 1)
     ):
         return None
@@ -505,7 +502,13 @@ def plan_text_length(region: LazyFrame) raises -> Optional[TextLengthPlan]:
         root.min_count == 1,
         root.min_count,
         root.text.copy() if root.op
-        in [STR_PAD, STR_ENCODE, BIN_ENCODE] else String(),
+        in [
+            STR_PAD,
+            STR_ENCODE,
+            BIN_ENCODE,
+            STR_DECODE,
+            BIN_DECODE,
+        ] else String(),
         False,
     )
 
@@ -538,6 +541,36 @@ def _decoded_hex(
     return Series(plan.output, result^.finish()).with_dtype(DataType.BINARY)
 
 
+def _decoded_base64(
+    column: StringColumn,
+    plan: TextLengthPlan,
+    data: List[UInt8],
+    lengths: List[Int64],
+) raises -> Series:
+    var offsets = column.unsafe_offsets().unsafe_offset(
+        column.validity_offset()
+    )
+    var result = StringBuilder(len(column), len(data))
+    for row in range(len(column)):
+        if not column._valid(row):
+            result.append_null()
+            continue
+        var count = Int(lengths[row])
+        if count == -1:
+            if plan.index == 1:
+                raise data_fault(
+                    "invalid `base64` encoding found; try setting `strict=False` to ignore"
+                )
+            result.append_null()
+            continue
+        var left = 3 * (Int(offsets[unsafe_offset=row] - offsets[]) // 4)
+        if count < 0 or left < 0 or left > len(data) - count:
+            raise Error("Invalid Base64 row bounds")
+        result._bytes.extend(Span(data)[left : left + count])
+        _end_row(result)
+    return Series(plan.output, result^.finish()).with_dtype(DataType.BINARY)
+
+
 def _byte_projection(
     mode: Int,
     scope: Scope,
@@ -558,6 +591,8 @@ def _byte_projection(
     var offsets_bytes = checked_mul(rows + 1, 8)
     var staging = text_output_bytes(rows, count, mode)
     var extra = offsets_bytes if mode == BASE64_WINDOW else 0
+    if mode == BASE64_DECODE_WINDOW:
+        extra = checked_mul(rows, 8)
     var device = checked_add(
         checked_add(offsets_bytes, extra),
         checked_add(buffer_bytes, max(1, staging)),
@@ -587,6 +622,8 @@ def _byte_projection(
             result_offsets.append(result_offsets[row] + ((width + 2) // 3) * 4)
         if result_offsets[rows] > Int64(staging):
             raise Error("Invalid Base64 output size")
+    elif mode == BASE64_DECODE_WINDOW:
+        result_offsets.resize(rows, fill=0)
     elif mode != HEX_DECODE_WINDOW:
         result_offsets.reserve(rows + 1)
         var scale = Int64(
@@ -607,11 +644,18 @@ def _byte_projection(
             )
             ctx.enqueue_copy(input_starts, source_offsets)
             ctx.enqueue_copy(output_starts, result_offsets.unsafe_ptr())
+        elif mode == BASE64_DECODE_WINDOW:
+            var input_starts = starts.create_sub_buffer[DType.int64](
+                0, rows + 1
+            )
+            ctx.enqueue_copy(input_starts, source_offsets)
         else:
             ctx.enqueue_copy(starts, source_offsets)
         if count:
             ctx.enqueue_copy(data, column.unsafe_bytes().unsafe_offset(first))
-        scope.record_upload(offsets_bytes + extra + count)
+        scope.record_upload(
+            offsets_bytes + (extra if mode == BASE64_WINDOW else 0) + count
+        )
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         if plan.op == STR_REVERSE:
@@ -666,6 +710,19 @@ def _byte_projection(
                 grid_dim=max(1, (count + 255) // 256),
                 block_dim=256,
             )
+        elif mode == BASE64_DECODE_WINDOW:
+            ctx.enqueue_memset(output, UInt8(0))
+            ctx.enqueue_function[decode_base64_rows](
+                starts,
+                data,
+                UInt32(rows),
+                Int64(count),
+                output,
+                grid_dim=(rows + 255) // 256,
+                block_dim=256,
+            )
+            var sizes = starts.create_sub_buffer[DType.int64](rows + 1, rows)
+            scope.enqueue_download(ctx, sizes, result_offsets.unsafe_ptr())
         elif mode == BASE64_WINDOW:
             ctx.enqueue_memset(output, UInt8(0))
             ctx.enqueue_function[base64_rows](
@@ -724,6 +781,10 @@ def _byte_projection(
     _ = (starts^, data^, output^, reservation^)
     times.kernel_ns += Int(perf_counter_ns()) - started
     started = Int(perf_counter_ns())
+    if mode == BASE64_DECODE_WINDOW:
+        var decoded = _decoded_base64(column, plan, host_bytes, result_offsets)
+        times.finish_ns += Int(perf_counter_ns()) - started
+        return decoded^
     if mode == HEX_DECODE_WINDOW:
         var decoded = _decoded_hex(column, plan, host_bytes, count)
         times.finish_ns += Int(perf_counter_ns()) - started
@@ -1077,7 +1138,9 @@ def execute_text_length(
     elif plan.op in [STR_ENCODE, BIN_ENCODE, STR_ESCAPE_REGEX, STR_NORMALIZE]:
         mode = BASE64_WINDOW if plan.fill == "base64" else HEX_ENCODE_WINDOW
     elif plan.op in [STR_DECODE, BIN_DECODE]:
-        mode = HEX_DECODE_WINDOW
+        mode = (
+            BASE64_DECODE_WINDOW if plan.fill == "base64" else HEX_DECODE_WINDOW
+        )
     for part in source.chunks():
         windows.append(
             text_windows(part._data[StringColumn], available, mode, expansion)
@@ -1091,6 +1154,7 @@ def execute_text_length(
                 HEX_ENCODE_WINDOW,
                 HEX_DECODE_WINDOW,
                 BASE64_WINDOW,
+                BASE64_DECODE_WINDOW,
             ]:
                 var portion = part._data[StringColumn].slice(
                     window.start, window.rows
