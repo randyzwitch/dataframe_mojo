@@ -1046,8 +1046,15 @@ def region_key(region: LazyFrame) raises -> String:
         )
     var clock = plan_clock_ewm(region)
     if clock:
-        return String(
-            "ewm_sum_by_f32:v1" if clock.value().summed else "ewm_mean_by_f32:v1"
+        return (
+            String(
+                "ewm_sum_by_f32:v2:" if clock.value().summed else "ewm_mean_by_f32:v2:"
+            )
+            + row_scan_frame(region, 0)
+            .column(clock.value().index)
+            .dtype()
+            .name()
+            + (":sort" if clock.value().order else ":ordered")
         )
     var weighted = plan_ewm(region)
     if weighted:

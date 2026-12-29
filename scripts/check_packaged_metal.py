@@ -37,6 +37,14 @@ def contracts():
         raise ValueError("No guarded calibration contracts were found")
     # Exercise budget handling and replay with the same packaged provider.
     cases.update({
+        "test_metal_clock_ewm":
+            "tests.execution_modes.test_metal_clock_ewm",
+        "test_metal_clock_ewm_declines":
+            "tests.execution_modes.test_metal_clock_ewm",
+        "test_metal_clock_ewm_timestamp_order_and_chunks":
+            "tests.execution_modes.test_metal_clock_ewm",
+        "test_metal_clock_ewm_shuffled_dates_and_close_ticks":
+            "tests.execution_modes.test_metal_clock_ewm",
         "test_metal_asof_mixed_group_index_and_stable_duplicates":
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_asof_nullable_clock_and_group_boundaries":
