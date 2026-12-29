@@ -315,6 +315,22 @@ automatic launches. The [reporter](../../scripts/metal_profile_report.py)
 checks every named case in `build/placement-package/metal-api.log`.
 The local hardware suite includes this step.
 
+For a broader check after combining branches, include all contracts in
+the `execution.*` groups. This covers backend behavior, lifecycle, execution
+modes and reporting across test directories. Run on an Apple silicon Mac
+with the native Parquet reader available.
+
+```sh
+pixi run --locked prepare-native
+DATAFRAME_THREADS=4 pixi run --locked python scripts/check_packaged_metal.py --execution
+```
+
+Each contract runs serially in its own process against the same provider
+build. CSV and IPC tests write to a temporary directory under the package
+build. The strict public profiles run once after the contracts pass.
+The selected contract count includes CPU behavior and fallback checks.
+Use the public profile report for device and launch counts.
+
 On Apple silicon, run the device probe, package build, repeated capture and
 holdout placement audit together:
 
