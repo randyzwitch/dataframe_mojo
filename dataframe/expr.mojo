@@ -558,6 +558,15 @@ comptime LIST_ITEM = 411
 # fraction (-1 when not given); min_count bit 0 with_replacement, bit 1
 # shuffle; text: the seed ("" for none).
 comptime LIST_SAMPLE = 412
+# A string tested against the same row of a second string expression
+# (right): integer 0 starts_with, 1 ends_with, 2 contains as text, 3
+# contains as a regular expression (invalid raises), 4 likewise with null
+# for an invalid pattern (strict=False).
+comptime STR_MATCH_ROWS = 413
+# `replace` whose value is the same row of a second string expression
+# (right). text: pattern; integer: how many matches to replace (-1 every
+# one); min_count: 1 when the pattern is literal.
+comptime STR_REPLACE_ROWS = 414
 
 # List element transforms (list_transforms.mojo). Each reads one list input
 # in `left`; LIST_CONCAT also reads `right`, where a non-list operand counts
@@ -5647,6 +5656,25 @@ struct StrNamespace(Copyable):
     def ends_with(self, suffix: String) -> Expr:
         return self._op(STR_ENDS_WITH, suffix)
 
+    def _rows(self, other: Expr, op: Int, integer: Int64) -> Expr:
+        """A string operation whose argument is the same row of `other`."""
+        var nodes = self._expr._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, other._nodes, offset)
+        nodes.append(_node(op, offset - 1, len(nodes) - 1, integer=integer))
+        return Expr(nodes^, self._expr._name)
+
+    def starts_with(self, prefix: Expr) -> Expr:
+        """Whether each string starts with the same row of `prefix`, a
+        string expression (a column, or `lit` for one value). A null on
+        either side gives null."""
+        return self._rows(prefix, STR_MATCH_ROWS, 0)
+
+    def ends_with(self, suffix: Expr) -> Expr:
+        """Whether each string ends with the same row of `suffix`; see
+        `starts_with(Expr)`."""
+        return self._rows(suffix, STR_MATCH_ROWS, 1)
+
     def contains(
         self, pattern: String, literal: Bool = False, strict: Bool = True
     ) -> Expr:
@@ -5656,6 +5684,20 @@ struct StrNamespace(Copyable):
         if literal:
             return self._op(STR_CONTAINS, pattern, 0)
         return self._op(STR_CONTAINS, pattern, Int64(1) if strict else Int64(2))
+
+    def contains(
+        self, pattern: Expr, literal: Bool = False, strict: Bool = True
+    ) -> Expr:
+        """Whether each string matches the same row of `pattern`, a string
+        expression read as a regular expression (with `literal`, as text).
+        A null on either side gives null. An invalid pattern raises when
+        `strict`, or gives null for that row otherwise. Each distinct
+        pattern is compiled once."""
+        return self._rows(
+            pattern,
+            STR_MATCH_ROWS,
+            Int64(2) if literal else (Int64(3) if strict else Int64(4)),
+        )
 
     def extract(self, pattern: String, group_index: Int = 1) -> Expr:
         """Capture group `group_index` of the first match (0 is the whole
@@ -5705,6 +5747,40 @@ struct StrNamespace(Copyable):
         return self._op(
             STR_REPLACE, pattern, -1, 1 if literal else 0, text2=value
         )
+
+    def replace(
+        self, pattern: String, value: Expr, literal: Bool = False, n: Int = 1
+    ) -> Expr:
+        """Replace the first `n` matches of the pattern with the same row
+        of `value`, a string expression; a null on either side gives null.
+        The pattern and `$` references in each value follow
+        `replace(String, String)`."""
+        return self._replace_rows(pattern, value, literal, n)
+
+    def replace_all(
+        self, pattern: String, value: Expr, literal: Bool = False
+    ) -> Expr:
+        """Replace every non-overlapping match with the same row of
+        `value`, as `replace(String, Expr)`."""
+        return self._replace_rows(pattern, value, literal, -1)
+
+    def _replace_rows(
+        self, pattern: String, value: Expr, literal: Bool, n: Int
+    ) -> Expr:
+        var nodes = self._expr._nodes.copy()
+        var offset = len(nodes)
+        _append_shifted(nodes, value._nodes, offset)
+        nodes.append(
+            _node(
+                STR_REPLACE_ROWS,
+                offset - 1,
+                len(nodes) - 1,
+                text=pattern,
+                integer=Int64(n),
+                min_count=1 if literal else 0,
+            )
+        )
+        return Expr(nodes^, self._expr._name)
 
     def slice(self, offset: Int, length: Int = -1) -> Expr:
         """Code points [offset, offset + length); a negative offset counts
