@@ -441,6 +441,12 @@ ROUTES = {
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
+    if key[0] == "StrNamespace" and key[1] in {
+        "starts_with", "ends_with", "contains", "replace", "replace_all",
+    } and ": Expr" in signature:
+        # STR_MATCH_ROWS and STR_REPLACE_ROWS take their second operand
+        # from an expression. The literal/program kernels use one constant.
+        return "Host"
     if route == "RowIndex" and "order_by:" in signature:
         return "RowPosition"
     if route == "Replace" and "String" in signature:
