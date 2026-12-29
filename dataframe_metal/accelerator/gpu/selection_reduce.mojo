@@ -6,6 +6,7 @@ from .multi_reduce import Bytes
 from .filter_sum import BLOCK_SIZE, _valid
 from .float_predicate import _ordered
 from .exact_float_state import ExactFloatState
+from .moment_squares import IntegerMoments, SquareBins
 
 # Per segment: first block, block count, row count, source offset, selection
 # offset (MAX: a range, MAX-1: a constant), and the first output partial.
@@ -15,7 +16,11 @@ comptime SELECTION_STATE_WORDS = 7
 
 
 def selection_partials[
-    dtype: DType, sum_values: Bool, extrema: Bool, masked: Bool = False
+    dtype: DType,
+    sum_values: Bool,
+    extrema: Bool,
+    masked: Bool = False,
+    moments: Bool = False,
 ](
     values: Bytes,
     validity: Bytes,
@@ -59,14 +64,20 @@ def selection_partials[
     var minimum = Int64.max
     var maximum = Int64.min
     var flags = UInt32(0)
+    comptime assert not moments or (masked and sum_values)
     var exact = ExactFloatState[True, 1]()
+    var integers = IntegerMoments[1]()
+    var squares = SquareBins[1]()
     while row < count:
         var source = base + row
         var valid = True
         comptime if masked:
             # The preceding predicate kernel produced one flag per input
             # row. No position array or host selection is needed.
-            valid = selections[unsafe_offset=row] != 0
+            # A bounded scan without a filter has a range descriptor
+            # and no selection allocation beyond the placeholder.
+            if selection != UInt64.max:
+                valid = selections[unsafe_offset=row] != 0
             matches += UInt32(valid)
         else:
             if selection == UInt64.max - 1:
@@ -84,6 +95,8 @@ def selection_partials[
                     var raw = values.unsafe_bitcast[UInt32]()[
                         unsafe_offset=source
                     ]
+                    comptime if moments:
+                        squares.add[0](raw)
                     comptime if sum_values:
                         exact.add[0](bitcast[DType.float32](raw))
                     comptime if extrema:
@@ -106,6 +119,8 @@ def selection_partials[
                             unsafe_offset=source
                         ]
                     )
+                    comptime if moments:
+                        integers.add[0](value)
                     comptime if sum_values:
                         comptime if dtype == DType.int64:
                             high += value >> 32
@@ -126,6 +141,15 @@ def selection_partials[
     var special = block.sum[block_size=BLOCK_SIZE, broadcast=False](flags)
     comptime if dtype == DType.float32 and sum_values:
         exact.finish[0](output, bins, specials)
+    comptime if moments:
+        # Moment words follow the ordinary and selected-count planes.
+        # The masked launch processes one segment with zero partial base.
+        var blocks = Int(meta[unsafe_offset=1])
+        var tail = states.unsafe_offset(blocks * (SELECTION_STATE_WORDS + 1))
+        comptime if dtype == DType.float32:
+            squares.finish[0](output, tail, specials.unsafe_offset(6 * blocks))
+        else:
+            integers.finish[0](output, tail)
     comptime if masked:
         var matched = block.sum[block_size=BLOCK_SIZE, broadcast=False](matches)
         if thread_idx.x == 0:

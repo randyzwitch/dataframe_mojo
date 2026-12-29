@@ -226,7 +226,11 @@ def _merge_partials(
 
 
 def _launch[
-    D: DType, sums: Bool, extrema: Bool, masked: Bool = False
+    D: DType,
+    sums: Bool,
+    extrema: Bool,
+    masked: Bool = False,
+    moments: Bool = False,
 ](
     scope: Scope,
     view: NumericView,
@@ -238,7 +242,7 @@ def _launch[
     specials: DeviceBuffer[DType.uint32],
 ) raises:
     scope.context().enqueue_function[
-        selection_partials[D, sums, extrema, masked]
+        selection_partials[D, sums, extrema, masked, moments]
     ](
         view.values,
         view.bits,

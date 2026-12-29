@@ -25,11 +25,69 @@ values carry no weight. Results:
   moves (a row entering is inserted where it belongs and a row leaving is
   removed), so no window is sorted from scratch.
 """
-from std.math import isnan, sqrt, ceil
+from std.math import isfinite, isnan, sqrt, ceil
 from std.memory import Pointer
+from dataframe.aggregation.scalar_states import (
+    moment_band,
+    moment_scaled,
+    moment_unscaled,
+    squares_trusted,
+)
 from dataframe.storage.column import Column
 from .dtype import DataType
 from .series import Series
+
+
+@no_inline
+def _scaled_spread(
+    column: Column[Float64],
+    weights: List[Float64],
+    w0: Int,
+    b: Int,
+    e: Int,
+    nulls: Bool,
+    std: Bool,
+    direct: Float64,
+) -> Float64:
+    """The weighted variance (or its root) of window [b, e), for a window
+    whose squared deviations left Float64's range or vanished: the values
+    are brought to the scale of 1 by the power of two their largest
+    magnitude needs, and the result is taken back. `direct`, the value
+    computed without scaling, is right for a window of zeros and for one
+    holding NaN or infinity."""
+    var values = column._ptr()
+    var largest = Float64(0)
+    for k in range(b, e):
+        if nulls and not column._valid(k):
+            continue
+        var size = abs(values[unsafe_offset=k])
+        if not isfinite(size):
+            return direct
+        largest = max(largest, size)
+    if largest == 0:
+        return direct
+    var band = moment_band(largest)
+    var total = Float64(0)
+    var weight = Float64(0)
+    for k in range(b, e):
+        if nulls and not column._valid(k):
+            continue
+        var w = weights[w0 + k - b]
+        total += moment_scaled(values[unsafe_offset=k], band) * w
+        weight += w
+    var mean = total / weight
+    var squares = Float64(0)
+    for k in range(b, e):
+        if nulls and not column._valid(k):
+            continue
+        var d = moment_scaled(values[unsafe_offset=k], band) - mean
+        squares += weights[w0 + k - b] * d * d
+    var variance = squares / weight
+    if variance < 0:
+        variance = 0
+    if std:
+        return moment_unscaled(sqrt(variance), band, 1)
+    return moment_unscaled(variance, band, 2)
 
 
 comptime W_SUM = 0
@@ -212,6 +270,10 @@ def weighted_frames(
                 if variance < 0:
                     variance = 0
                 out[j] = sqrt(variance) if kind == W_STD else variance
+                if not squares_trusted(variance, mean):
+                    out[j] = _scaled_spread(
+                        column, weights, w0, b, e, nulls, kind == W_STD, out[j]
+                    )
             else:
                 pairs.clear()
                 var span = Float64(0)

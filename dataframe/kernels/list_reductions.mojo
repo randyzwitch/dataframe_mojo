@@ -8,6 +8,7 @@ writes its rows' results into shared output arrays.
 """
 from std.math import sqrt
 from std.memory import Pointer, unsafe_memcmp
+from dataframe.aggregation.scalar_states import VarState, squares_trusted
 from dataframe.dtype import DataType, NUMERIC_DTYPES
 from dataframe.expr import (
     LIST_ALL,
@@ -164,6 +165,16 @@ struct _MomentJob(Job):
                 sqrt(variance) if self.op == LIST_STD else variance
             )
             ok[unsafe_offset=i] = True
+            if not squares_trusted(squares, mean):
+                # The squares left Float64's range, or vanished: add the
+                # values again to a state that scales them.
+                var state = VarState()
+                for k in range(m):
+                    state.add(values[unsafe_offset=scratch[k]])
+                var scaled = state.std(
+                    self.ddof
+                ) if self.op == LIST_STD else state.variance(self.ddof)
+                out[unsafe_offset=i] = scaled.value()
 
 
 def _moments(lists: ListColumn, op: Int, ddof: Int) raises -> Series:
