@@ -2928,19 +2928,20 @@ def check_partitions() raises -> Int:
     var body_text = col("body").str()
     var part_text = col("part")
     fails += check(
-        "row_prefix_cpu",
+        "row_prefix",
         row_text.lazy().select(body_text.starts_with(part_text)),
-        False,
     )
     fails += check(
-        "row_suffix_cpu",
+        "row_suffix",
         row_text.lazy().select(body_text.ends_with(part_text)),
-        False,
     )
     fails += check(
-        "row_contains_cpu",
+        "row_contains",
         row_text.lazy().select(body_text.contains(part_text, literal=True)),
-        False,
+    )
+    fails += check(
+        "row_contains_filter",
+        row_text.lazy().filter(body_text.contains(part_text, literal=True)),
     )
     fails += check(
         "row_regex_cpu",
