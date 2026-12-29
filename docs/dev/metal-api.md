@@ -94,11 +94,18 @@ The tests linked below are representative contracts for each family.
 | Text, temporal and nested data | Dictionary-backed grouping and key paths, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, zoned datetime extraction, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
 | Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers and bounded device allocations | Device tensor exchange, spilling sort or join state and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
 
+For equality joins on ordinary String columns, the host assigns IDs by
+exact UTF-8 bytes across both inputs. Metal matches the IDs. Empty strings
+match each other, nulls never match and labels with different Unicode
+normalization forms remain distinct. Mixed plain and dictionary chunks
+use the same path. Automatic placement has no price for this encoding
+step. See [join memory limits](metal-memory.md#string-join-keys).
+
 For a semi or anti join, the keys can have different names and each
 pair must have the same supported dtype. An Int32 or Int64 key alone
 uses a bounded hash table. Other supported combinations use sorted
 membership. This includes tuples of native integers, floating-point
-numbers, Boolean columns and dictionary-backed strings. For example,
+numbers, Boolean columns and strings. For example,
 to keep just the observations for a known instrument and trading day,
 join on both columns.
 

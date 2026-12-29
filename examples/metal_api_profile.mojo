@@ -137,6 +137,7 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "tuple_semi",
             "tuple_anti",
             "signed_short_semi",
+            "plain_utf8_membership",
         ]:
             var by = expected.columns()
             var ordered = expected.sort(by)
@@ -522,6 +523,21 @@ def check_analytics() raises -> Int:
     fails += check("hour", tm.lazy().select(col("t").dt().hour()))
     var l = DataFrame([Series("k", Column[Int32]([1, 2, 3]))])
     var r = DataFrame([Series("k", Column[Int32]([2, 3, 4]))])
+    var words = DataFrame([Series("word", StringColumn(["é", "東京", "", "é"]))])
+    var lookup = DataFrame(
+        [
+            Series("word", StringColumn(["", "é"])),
+            Series("n", Column[Int32]([1, 2])),
+        ]
+    )
+    fails += check(
+        "plain_utf8_join",
+        words.lazy().join(lookup.lazy(), on=["word"], how="left"),
+    )
+    fails += check(
+        "plain_utf8_membership",
+        words.lazy().join(lookup.lazy(), on=["word"], how="semi"),
+    )
     var small_left = DataFrame(
         [
             Series("k", Column[Int8]([-128, -1, 0, 127])),

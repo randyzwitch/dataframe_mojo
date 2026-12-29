@@ -204,6 +204,10 @@ def contracts():
             "tests.execution_modes.test_metal_composed_fault_budget",
         "test_metal_adjudication_preserves_discarded_gpu_attempt":
             "tests.execution_modes.test_metal_reporting",
+        "test_metal_plain_text_membership_windows":
+            "tests.execution_modes.test_metal_semijoin",
+        "test_metal_plain_text_joins_share_ids_across_chunks":
+            "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_validation_empty_and_late_fanout_budget":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_equijoin_output_windows_split_duplicate_ranges":
