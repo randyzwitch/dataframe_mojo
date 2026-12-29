@@ -618,3 +618,103 @@ def test_metal_rolling_variance_carries_and_bounded_output() raises:
     assert_true(observation[].completed_launches.load() > 1)
     assert_true(observation[].peak_reserved_bytes.load() <= 4096)
     assert_true(result.equals(q.collect(engine="cpu")))
+
+
+# requires: metal
+def test_metal_rolling_float_tree_order_chunks_and_tiles() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+    from dataframe import DataType
+    from std.memory import bitcast
+
+    var runtime = require_metal()
+    var wide = List[Float64]()
+    var valid = List[Bool]()
+    for i in range(620):
+        # Nonassociative terms make a naive left fold or a prefix
+        # subtraction disagree with the CPU's 16-row segment tree.
+        var v = Float64((i % 13) - 7) / Float64(3)
+        if i % 29 == 2:
+            v = 1e25
+        if i % 29 == 8:
+            v = -1e25
+        if i % 41 == 9:
+            v = bitcast[DType.float64](UInt64(1))
+        wide.append(v)
+        valid.append(i % 11 != 7 and i >= 12)
+    var data = Series("d", Column[Float64](wide^, valid))
+    var d = Series._from_chunks(
+        [data.slice(3, 48), data.slice(51, 223), data.slice(274, 337)]
+    )
+    var f = d.cast(DataType.FLOAT32).rename("f")
+    var frame = DataFrame([d.copy(), f.copy()])
+    var outputs: List[Expr] = [
+        col("f").rolling_sum(16, 1).alias("s"),
+        col("d").rolling_mean(33, 8, center=True).alias("m"),
+        col("f").rolling_mean(128, 42, center=True).alias("mf"),
+        col("d").rolling_sum(255, 2).alias("sd"),
+        col("d").rolling_mean(7).alias("strict"),
+    ]
+    var q = frame.lazy().with_columns(outputs)
+    var plan = plan_row_rolling(q)
+    assert_true(Bool(plan))
+    assert_equal(row_rolling_layout_keys(q, plan.value())[0], String())
+    var expected = q.collect(engine="cpu")
+    assert_equal(expected.column("s").dtype(), DataType.FLOAT32)
+    assert_equal(expected.column("mf").dtype(), DataType.FLOAT64)
+    assert_true(expected.item(0, "s").is_null())
+    var direct = execute_row_rolling(q, False)
+    assert_equal(direct[0].columns(), expected.columns())
+    for name in expected.columns():
+        assert_true(
+            direct[0].select([name]).equals(expected.select([name])), name
+        )
+    assert_true(direct[0].equals(expected))
+    var result = q.profile(accelerator=MetalRuntime(memory_limit_bytes=12288))
+    assert_true(result[0].equals(expected))
+    var end = result[1].height() - 1
+    assert_equal(result[1].item(end, "result_device").string(), "metal")
+    assert_true(result[1].item(end, "peak_reserved_bytes").int64() <= 12288)
+    assert_true(result[1].item(end, "gpu_completed_launches").int64() > 10)
+    var limited = q.copy()
+    var observed = ArcPointer(DeviceObservation())
+    limited._plan._device_observation = observed
+    limited._plan._device_memory_limit = 8191
+    with assert_raises(contains="budget"):
+        _ = execute_row_rolling(limited)
+    assert_equal(observed[].launches.load(), Int64(0))
+    var empty = frame.clear().lazy().with_columns(outputs)
+    assert_true(
+        execute_row_rolling(empty)[0].equals(empty.collect(engine="cpu"))
+    )
+    for expr in [
+        col("d").rolling_sum(256),
+        col("d").rolling_mean(3, weights=[1, 2, 3]),
+        col("f").rolling_var(5),
+    ]:
+        assert_false(Bool(plan_row_rolling(frame.lazy().select(expr))))
+    var inf = Float64(1) / Float64(0)
+    var special = DataFrame(
+        [
+            Series(
+                "d",
+                Column[Float64](
+                    [0, -inf, inf, 1, Float64(FloatLiteral.nan), -0.0, 3]
+                ),
+            )
+        ]
+    )
+    var special_q = special.lazy().select_exprs(
+        [
+            col("d").rolling_mean(2, 1).alias("avg"),
+            col("d").rolling_sum(2, 1).alias("total"),
+        ]
+    )
+    var special_result = special_q.profile(accelerator=runtime)
+    assert_true(special_result[0].equals(special_q.collect(engine="cpu")))
+    assert_equal(
+        special_result[1]
+        .item(special_result[1].height() - 1, "result_device")
+        .string(),
+        "metal",
+    )

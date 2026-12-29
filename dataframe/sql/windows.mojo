@@ -9,6 +9,11 @@ together, whose groups are the rows that tie: the current row's peers.
 A frame is two edges. A sum or count over a frame is the difference of a
 running total read at its two edges, so it takes one pass whatever the
 frame's size.
+
+A frame whose edges are measured in key values (RANGE with an offset) or in
+groups of peers (GROUPS) is a different run of rows for each row, found by
+the engine's range frame (`Expr._range_frame`) from the sorted key: the
+ORDER BY value, or for GROUPS each row's peer group number.
 """
 from std.collections import Optional
 
@@ -60,6 +65,10 @@ struct WindowColumns(Copyable):
     """Each row's number in its partition, from 1."""
     var rows: String
     """The partition's row count."""
+    var order: List[String]
+    """The ORDER BY columns."""
+    var descending: List[Bool]
+    """Whether each ORDER BY column sorts from largest to smallest."""
 
 
 struct WindowSteps(Copyable):
@@ -68,15 +77,40 @@ struct WindowSteps(Copyable):
 
     var helpers: List[Expr]
     var stem: String
+    var breaks: List[Int]
+    """Where a helper starts that reads a helper before it: each stage is
+    added after the one before."""
 
     def __init__(out self, var stem: String):
         self.helpers = List[Expr]()
         self.stem = stem^
+        self.breaks = List[Int]()
 
     def column(mut self, value: Expr) -> Expr:
         var name = self.stem + "_" + String(len(self.helpers))
         self.helpers.append(value.alias(name))
         return col(name)
+
+    def later(mut self):
+        """Helpers from here on may read the ones before."""
+        if len(self.helpers) > 0:
+            self.breaks.append(len(self.helpers))
+
+    def stages(self) -> List[List[Expr]]:
+        """The helpers, in groups to add one after another."""
+        var out = List[List[Expr]]()
+        var at = 0
+        for i in range(len(self.breaks) + 1):
+            var stop = self.breaks[i] if i < len(self.breaks) else len(
+                self.helpers
+            )
+            if stop > at:
+                var stage = List[Expr](capacity=stop - at)
+                for k in range(at, stop):
+                    stage.append(self.helpers[k].copy())
+                out.append(stage^)
+            at = stop
+        return out^
 
 
 def _edge(
@@ -90,7 +124,8 @@ def _edge(
         # Without ORDER BY every row of the partition ties.
         return (PEER_EDGE if ordered else PARTITION_EDGE, 0)
     if kind == "range":
-        raise Error("RANGE frames with an offset are not supported yet")
+        # Measured in key values instead: KeyedFrame.
+        raise Error("a RANGE frame with an offset is a KeyedFrame")
     return (ROW_EDGE, -offset if bound == "preceding" else offset)
 
 
@@ -109,7 +144,8 @@ def window_frame(
         var last = PEER_EDGE if ordered else PARTITION_EDGE
         return WindowFrame(PARTITION_EDGE, 0, last, 0)
     if kind == "groups":
-        raise Error("GROUPS frames are not supported yet")
+        # Measured in groups of peers instead: KeyedFrame.
+        raise Error("a GROUPS frame is a KeyedFrame")
     if from_bound == "unbounded following":
         raise Error("a frame cannot start at UNBOUNDED FOLLOWING")
     if to_bound == "unbounded preceding":
@@ -515,11 +551,9 @@ def window_nth(
         raise Error("NTH_VALUE's position must be 1 or more")
     if frame.first == PEER_EDGE:
         # The frame's first row is then a different number of rows away for
-        # each row, and no fixed shift reaches the one wanted.
-        raise Error(
-            "NTH_VALUE over a RANGE frame that starts at the current row is"
-            " not supported yet"
-        )
+        # each row, and no fixed shift reaches the one wanted (`keyed_from`
+        # finds such frames).
+        raise Error("NTH_VALUE needs a frame that starts at a row offset")
     var found = value.implode().list().get(position - 1).over(columns.partition)
     var target = _number(position)
     if frame.first == ROW_EDGE:
@@ -628,3 +662,122 @@ def window_ranking(
         .then(place // (size + one) + one)
         .otherwise((place - boundary) // safe + extra + one)
     )
+
+
+@fieldwise_init
+struct KeyedFrame(Copyable):
+    """A frame whose edges are measured in values of `key`, within which
+    the rows of a partition are in order. Edges are written as
+    `Expr._range_frame` takes them: "u" for UNBOUNDED, else "-" (PRECEDING)
+    or "+" (FOLLOWING) and an amount, so CURRENT ROW is "+0"."""
+
+    var key: Expr
+    var first: String
+    var last: String
+    var descending: Bool
+
+
+def _over_keyed(
+    value: Expr,
+    function: String,
+    frame: KeyedFrame,
+    columns: WindowColumns,
+    position: Int = 0,
+) -> Expr:
+    return value._range_frame(
+        frame.key,
+        function,
+        frame.first,
+        frame.last,
+        frame.descending,
+        position,
+    ).over(columns.partition)
+
+
+def keyed_count(
+    value: Optional[Expr], frame: KeyedFrame, columns: WindowColumns
+) -> Expr:
+    """The frame's count of values that are not null, or of rows without
+    `value`."""
+    if value:
+        return _over_keyed(value.value(), "count", frame, columns)
+    return _over_keyed(frame.key, "count_rows", frame, columns)
+
+
+def keyed_sum(value: Expr, frame: KeyedFrame, columns: WindowColumns) -> Expr:
+    """The frame's sum, skipping nulls; null for a frame without values."""
+    return _over_keyed(value, "sum", frame, columns)
+
+
+def keyed_mean(value: Expr, frame: KeyedFrame, columns: WindowColumns) -> Expr:
+    return _over_keyed(value, "mean", frame, columns)
+
+
+def keyed_extreme(
+    value: Expr,
+    greatest: Bool,
+    dtype: DataType,
+    frame: KeyedFrame,
+    columns: WindowColumns,
+) -> Expr:
+    """The frame's least or greatest value, skipping nulls, with NaN ordered
+    above every number as `window_extreme` orders it."""
+    var function = String("max") if greatest else String("min")
+    if not dtype.is_float():
+        return _over_keyed(value, function, frame, columns)
+    var numbers = when(value.is_not_nan()).then(value).end()
+    var best = _over_keyed(numbers, function, frame, columns)
+    var nan_rows = when(value.is_nan()).then(lit(True)).end()
+    var has_nan = keyed_count(
+        Optional[Expr](nan_rows^), frame, columns
+    ) > _number(0)
+    var nan = lit(Float64(FloatLiteral.nan)).cast(dtype)
+    if greatest:
+        return when(has_nan).then(nan).otherwise(best)
+    return when(best.is_null() & has_nan).then(nan).otherwise(best)
+
+
+def keyed_value(
+    value: Expr,
+    function: String,
+    frame: KeyedFrame,
+    columns: WindowColumns,
+    position: Int = 0,
+) -> Expr:
+    """The value at a row of the frame: "first", "last" or "nth" (the
+    `position`th, from 1), or with "_valid" after the name the same among
+    the frame's values that are not null. Null where there is no such
+    row."""
+    return _over_keyed(value, function, frame, columns, position)
+
+
+def peer_groups(columns: WindowColumns, mut steps: WindowSteps) raises -> Expr:
+    """Each row's group of peers, numbered from 1 in its partition: a frame
+    edge n groups before the current row's is n below its number."""
+    var groups = window_ranking("dense_rank", 1, columns, steps)
+    steps.later()
+    return steps.column(groups)
+
+
+def keyed_from(
+    frame: WindowFrame, columns: WindowColumns, mut steps: WindowSteps
+) raises -> KeyedFrame:
+    """`frame` measured in row numbers, when an edge is a number of rows,
+    or else in groups of peers."""
+    var key: Expr
+    if frame.first == ROW_EDGE or frame.last == ROW_EDGE:
+        key = col(columns.row)
+    else:
+        key = peer_groups(columns, steps)
+    return KeyedFrame(
+        key^,
+        _keyed_edge(frame.first, frame.first_offset),
+        _keyed_edge(frame.last, frame.last_offset),
+        False,
+    )
+
+
+def _keyed_edge(kind: Int, offset: Int) -> String:
+    if kind == PARTITION_EDGE:
+        return "u"
+    return ("-" if offset < 0 else "+") + String(abs(offset))

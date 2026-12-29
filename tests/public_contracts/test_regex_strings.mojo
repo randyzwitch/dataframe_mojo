@@ -24,6 +24,7 @@ from dataframe import (
     export_arrow_series,
     import_arrow_series,
     all_horizontal,
+    lit,
 )
 from dataframe.storage.string_view import StringViewBuilder
 from tests.support.coverage_generators import offset_layout, chunk_layout
@@ -495,3 +496,211 @@ def test_literal_alternatives_on_nullable_string_layouts() raises:
         assert_frame(
             source.lazy().select_exprs(expressions).collect(), expected
         )
+
+
+def _row_source(layout: Int) raises -> DataFrame:
+    var frame = DataFrame(
+        [
+            _strings(
+                "s",
+                ["apple", "mango", "", "banana", "a.c", "abc", "xx"],
+                [True, True, False, True, True, True, True],
+            ),
+            _strings(
+                "p",
+                ["app", "go", "a", "", ".", "b.", "x"],
+                [True, True, True, False, True, True, True],
+            ),
+            _strings(
+                "v",
+                ["<$0>", "Z", "q", "w", "", "[$1]", "yy"],
+                [True, True, True, True, False, True, True],
+            ),
+        ]
+    )
+    if layout == 1:
+        return offset_layout(frame)
+    if layout == 2:
+        return chunk_layout(frame)
+    return frame^
+
+
+def _row_expressions() -> List[Expr]:
+    var s = col("s").str()
+    return [
+        s.starts_with(col("p")).alias("sw"),
+        s.ends_with(col("p")).alias("ew"),
+        s.contains(col("p")).alias("c"),
+        s.contains(col("p"), literal=True).alias("cl"),
+        s.starts_with(lit("a")).alias("sw_lit"),
+        lit("mango").str().ends_with(col("p")).alias("lit_ew"),
+        s.replace("a", col("v")).alias("r"),
+        s.replace_all("a", col("v")).alias("ra"),
+        s.replace("(a)", col("v")).alias("rg"),
+        s.replace_all("(a)", col("v")).alias("rga"),
+        s.replace_all("a", lit("_"), literal=True).alias("rl"),
+    ]
+
+
+def _row_expected() raises -> DataFrame:
+    var both: List[Bool] = [True, True, False, False, True, True, True]
+    var left: List[Bool] = [True, True, False, True, True, True, True]
+    var value: List[Bool] = [True, True, False, True, False, True, True]
+    return DataFrame(
+        [
+            Series(
+                "sw",
+                Column[Bool](
+                    [True, False, False, False, False, False, True], both
+                ),
+            ),
+            Series(
+                "ew",
+                Column[Bool](
+                    [False, True, False, False, False, False, True], both
+                ),
+            ),
+            Series(
+                "c",
+                Column[Bool](
+                    [True, True, False, False, True, True, True], both
+                ),
+            ),
+            Series(
+                "cl",
+                Column[Bool](
+                    [True, True, False, False, True, False, True], both
+                ),
+            ),
+            Series(
+                "sw_lit",
+                Column[Bool](
+                    [True, False, False, False, True, True, False], left
+                ),
+            ),
+            Series(
+                "lit_ew",
+                Column[Bool](
+                    [False, True, False, False, False, False, False],
+                    [True, True, True, False, True, True, True],
+                ),
+            ),
+            # A pattern without ASCII punctuation is text: `$0` stays.
+            _strings(
+                "r",
+                ["<$0>pple", "mZngo", "", "bwnana", "", "[$1]bc", "xx"],
+                value,
+            ),
+            _strings(
+                "ra",
+                ["<$0>pple", "mZngo", "", "bwnwnw", "", "[$1]bc", "xx"],
+                value,
+            ),
+            _strings(
+                "rg",
+                ["<a>pple", "mZngo", "", "bwnana", "", "[a]bc", "xx"],
+                value,
+            ),
+            _strings(
+                "rga",
+                ["<a>pple", "mZngo", "", "bwnwnw", "", "[a]bc", "xx"],
+                value,
+            ),
+            _strings(
+                "rl",
+                ["_pple", "m_ngo", "", "b_n_n_", "_.c", "_bc", "xx"],
+                left,
+            ),
+        ]
+    )
+
+
+def test_string_arguments_per_row_eager_and_lazy() raises:
+    var expected = _row_expected()
+    for layout in range(3):
+        var source = _row_source(layout)
+        for batch_size in [1, 3, 8192]:
+            assert_frame(
+                source.select_exprs(_row_expressions(), batch_size=batch_size),
+                expected,
+            )
+            assert_frame(
+                source.lazy()
+                .select_exprs(_row_expressions())
+                .collect(batch_size=batch_size),
+                expected,
+            )
+        assert_frame(
+            source.clear().select_exprs(_row_expressions()), expected.clear()
+        )
+        var kept = (
+            source.lazy().filter(col("s").str().starts_with(col("p"))).collect()
+        )
+        assert_equal(kept.height(), 2)
+        assert_equal(kept.item(1, "s").string(), "xx")
+        assert_equal(
+            source.filter(col("s").str().contains(col("p"))).height(), 5
+        )
+        var counted = (
+            source.lazy()
+            .select(
+                col("s").str().ends_with(col("p")).sum().alias("n"),
+            )
+            .collect()
+        )
+        assert_equal(counted.item(0, "n").uint32(), 2)
+
+
+def test_string_arguments_per_row_patterns_and_errors() raises:
+    var frame = DataFrame(
+        [
+            _strings("s", ["abc", "abc", "abc"], [True, True, True]),
+            _strings("p", ["a(", "b", "b"], [True, True, True]),
+        ]
+    )
+    var loose = frame.select(
+        col("s").str().contains(col("p"), strict=False).alias("c")
+    )
+    assert_true(loose.item(0, "c").is_null())
+    assert_true(loose.item(1, "c").bool())
+    with assert_raises():
+        _ = frame.select(col("s").str().contains(col("p")))
+    # Regex replacement of more than one match, an invalid pattern and a
+    # non-string argument raise before any row is read.
+    for source in [frame.copy(), frame.clear()]:
+        for invalid in [
+            col("s").str().replace("a.", col("p"), n=2),
+            col("s").str().replace_all("a(", col("p")),
+            col("s").str().starts_with(lit(1)),
+        ]:
+            with assert_raises():
+                _ = source.select(invalid)
+    # Plain-text patterns replace any number of matches.
+    var twice = DataFrame([_strings("s", ["aXaXa"], [True])]).select(
+        col("s").str().replace("a", lit("b"), n=2)
+    )
+    assert_equal(twice.item(0, "s").string(), "bXbXa")
+
+
+def test_series_string_arguments_pair_by_position() raises:
+    var s = _strings(
+        "s", ["apple", "mango", "", "a.c"], [True, True, False, True]
+    )
+    var p = _strings("p", ["app", "ngo", "x", "."], [True, True, True, True])
+    var v = _strings("v", ["A", "", "B", "-"], [True, False, True, True])
+    var sw = s.str().starts_with(p)
+    assert_true(sw[0].bool())
+    assert_true(not sw[1].bool())
+    assert_true(sw[2].is_null())
+    assert_true(s.str().ends_with(p)[1].bool())
+    assert_true(s.str().contains(p)[3].bool())
+    assert_true(s.str().contains(p, literal=True)[3].bool())
+    assert_true(s.str().starts_with(lit("ma"))[1].bool())
+    var r = s.str().replace("a", v)
+    assert_equal(r[0].string(), "Apple")
+    assert_true(r[1].is_null())
+    assert_equal(r.name(), "s")
+    assert_equal(s.str().replace_all("a", v)[3].string(), "-.c")
+    assert_equal(s.str().replace_all("a", lit("o"))[1].string(), "mongo")
+    with assert_raises():
+        _ = s.str().starts_with(p.head(2))

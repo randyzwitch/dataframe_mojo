@@ -36,7 +36,7 @@ from dataframe.frame import DataFrame
 from dataframe.kernels.gather import can_filter_aligned_chunks
 from dataframe.kernels.top_k import _pattern, top_rows_ranges
 from dataframe.parallel import Rounds, configured_workers, task_count
-from dataframe.series import Series
+from dataframe.series import ChunkMergeRound, Series
 from dataframe.storage.boolean import BoolColumn
 from dataframe.storage.column import Column
 
@@ -45,13 +45,16 @@ struct TopRowsInputs(Movable):
     """What the aggregate table's top-rows state reads for a
     top-k-per-partition predicate: the partition keys and the ranked
     value, cut into chunks at the same rows (`ends`, each chunk's end),
-    k, and whether the rank is descending."""
+    k, and whether the rank is descending. Columns not cut at the same
+    rows are read as one chunk each (`merge`, `ends` then the height), a
+    copy the sink makes as a round of its own."""
 
     var keys: List[Series]
     var value: Series
     var ends: List[Int]
     var k: Int
     var descending: Bool
+    var merge: Bool
 
     def __init__(
         out self,
@@ -60,12 +63,14 @@ struct TopRowsInputs(Movable):
         var ends: List[Int],
         k: Int,
         descending: Bool,
+        merge: Bool,
     ):
         self.keys = keys^
         self.value = value^
         self.ends = ends^
         self.k = k
         self.descending = descending
+        self.merge = merge
 
 
 def top_rows_inputs(
@@ -74,8 +79,8 @@ def top_rows_inputs(
     """The inputs of `expr` over `columns` when it is a top-k-per-partition
     predicate whose k best pairs fit inline in a group's state, its value
     a plain number and its keys columns with key words; None otherwise.
-    Columns cut at the same rows stay as they are; others are joined into
-    one chunk each."""
+    Columns cut at the same rows stay as they are; others are to be joined
+    into one chunk each (`TopRowsInputs.merge`)."""
     var bound: BoundExpr
     try:
         bound = bind(expr, columns)
@@ -108,15 +113,12 @@ def top_rows_inputs(
         read.append(columns[at].copy())
     read.append(value^)
     var ends = List[Int]()
+    var merge = False
     if can_filter_aligned_chunks(read):
         ends = read[0]._chunked.value()[].ends.copy()
     else:
-        try:
-            for c in range(len(read)):
-                if read[c].is_chunked():
-                    read[c] = read[c].rechunk()
-        except:
-            return None
+        for column in read:
+            merge = merge or column.is_chunked()
         ends.append(len(read[0]))
     var whole = read.pop()
     return TopRowsInputs(
@@ -125,6 +127,7 @@ def top_rows_inputs(
         ends^,
         found[2],
         nodes[nodes[found[1]].left].min_count == 1,
+        merge,
     )
 
 
@@ -205,11 +208,27 @@ def _gather_range(column: Series, rows: List[Int], start: Int) raises -> Series:
     ).take(local)
 
 
+def _table(found: TopRowsInputs) raises -> TopRowsRounds:
+    """The aggregate table's rounds over `found`."""
+    var workers = configured_workers()
+    return TopRowsRounds(
+        found.keys,
+        found.value,
+        found.k,
+        found.descending,
+        top_rows_ranges(found.ends, workers),
+        workers,
+    )
+
+
 # The filter's rounds after the table's: setting the kept rows' flags,
 # then gathering the flagged rows range by range.
 comptime _TABLE = 0
 comptime _FLAG_ROWS = 1
 comptime _GATHER_RANGES = 2
+# Before the table's rounds: the round that makes the keys and value one
+# chunk each, when they are not cut at the same rows.
+comptime _MERGE = 3
 
 
 struct TopRowsSink(Movable, Rounds):
@@ -228,6 +247,10 @@ struct TopRowsSink(Movable, Rounds):
     var keep: Bool
     var value: Series
     var rounds: List[TopRowsRounds]
+    # While the merge round runs: its columns (the keys, then the value)
+    # and the inputs the table is then made from.
+    var merging: ChunkMergeRound
+    var pending: List[TopRowsInputs]
     # While the filter's rounds run: the round (_FLAG_ROWS or
     # _GATHER_RANGES), its task count, the kept rows in the table's order,
     # a flag per input row, the gather's range bounds (`_gather_ranges`),
@@ -258,29 +281,30 @@ struct TopRowsSink(Movable, Rounds):
         var inputs = top_rows_inputs(exprs[at], input._columns)
         if not inputs:
             raise Error("not a top-k-per-partition predicate")
-        ref found = inputs.value()
+        var found = inputs.take()
         self.value = found.value.copy()
         self.rounds = List[TopRowsRounds]()
+        self.merging = ChunkMergeRound()
+        self.pending = List[TopRowsInputs]()
         var height = input.height()
+        self.stage = _TABLE
+        self.tasks = 0
         if found.k > 0 and height > 0:
-            var workers = configured_workers()
-            self.rounds.append(
-                TopRowsRounds(
-                    found.keys,
-                    found.value,
-                    found.k,
-                    found.descending,
-                    top_rows_ranges(found.ends, workers),
-                    workers,
-                )
-            )
+            if found.merge:
+                for key in found.keys:
+                    _ = self.merging.add(key)
+                _ = self.merging.add(found.value)
+                self.tasks = self.merging.tasks()
+            if self.tasks > 0:
+                self.stage = _MERGE
+                self.pending.append(found^)
+            else:
+                self.rounds.append(_table(found))
         self.input = input^
         self.exprs = exprs^
         self.select = select
         self.at = at
         self.keep = False
-        self.stage = _TABLE
-        self.tasks = 0
         self.rows = List[Int]()
         self.marks = List[UInt8]()
         self.bounds = List[Int]()
@@ -288,6 +312,21 @@ struct TopRowsSink(Movable, Rounds):
         self.result = DataFrame(List[Series]())
 
     def next_round(mut self) raises -> Int:
+        if self.stage == _MERGE:
+            if self.tasks > 0:
+                # The merge round first.
+                var tasks = self.tasks
+                self.tasks = 0
+                return tasks
+            var found = self.pending.pop()
+            var keys = len(found.keys)
+            for k in range(keys):
+                found.keys[k] = self.merging.take(k)
+            found.value = self.merging.take(keys)
+            self.merging = ChunkMergeRound()
+            self.value = found.value.copy()
+            self.rounds.append(_table(found))
+            self.stage = _TABLE
         if self.stage == _FLAG_ROWS:
             return self._start_gather()
         if self.stage == _GATHER_RANGES:
@@ -310,6 +349,9 @@ struct TopRowsSink(Movable, Rounds):
         return self.tasks
 
     def round_task(mut self, task: Int) raises:
+        if self.stage == _MERGE:
+            self.merging.run_task(task)
+            return
         if self.stage == _FLAG_ROWS:
             # A share of the kept rows; every row is kept once, so no other
             # task writes these bytes.

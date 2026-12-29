@@ -14,6 +14,7 @@ from pathlib import Path
 import api_docs as api
 
 OUT = api.ROOT / "build/metal-api-inventory.md"
+GUIDE = api.ROOT / "docs/dev/metal-api.md"
 
 # A rule names a provider route for some combinations of the call's arguments.
 # Keep these positive lists narrow. New lazy operations default to unverified.
@@ -271,7 +272,7 @@ DEFAULTS = {
 ROUTES = {
     "WidenConcat": "Single-column Int32 with Int64, in either order. Device widening for at most 1,048,576 rows, host concatenation. Same-type append stays on the host.",
     "FrameUnpack": "One struct column with physical Int32 fields. Metal intersects the parent and child masks. The host preserves surrounding columns.",
-    "TimeDecay": "Float32 values ordered by a sorted Date index with a fixed half-life. Host decay factors and a device recurrence.",
+    "TimeDecay": "Float32 with Date or Datetime clocks up to 16,384 rows. Stable Metal ordering when needed, fixed elapsed decay factors on the host, and device recurrence.",
     "Digest": "Int32 input up to 65,536 rows. Metal sorts batches of 800 valid values. Host t-digest compression, interpolation and rounding return Int32. Parallel CPU sketches may differ within the published rank bound.",
     "ListWidth": "Int32 lists with lengths matching the requested array width on valid rows. At most 1,048,576 output slots.",
     "ReplaceDate": "Replace one year, month or day on Date with an integer literal. Invalid dates and computed replacements decline.",
@@ -293,16 +294,16 @@ ROUTES = {
     "Predicate": "Inside a matched predicate program. Numeric types, literal bounds, null semantics and operand counts matter. Integer AND, OR and complement also allow direct projections. Default Int64 masks use the common integer type. A computed Float64 projection or standalone filter can end with one total-order comparison. Float64 inputs and computed expressions also support is_nan, is_not_nan, is_finite and is_infinite.",
     "Projection": "Approximate Float64 log, log(base), log10 and log1p with optional absolute value and negation on either side, native Float64 sqrt, including within the bounded arithmetic program, and Float32 sqrt, cbrt, guarded cotangent, exp, natural, binary or decimal log, log1p, hyperbolic and inverse hyperbolic functions, degrees, radians and inverse trig and range-checked sin, cos or tan in an eligible materialized projection. Explicit log bases must be distinct from one before conversion and in the positive normal Float32 range. Bases rounding to one retain CPU infinity and NaN behavior. Exceptional inputs can require checked CPU evaluation.",
     "Fused": "A value inside a supported aggregate or conditional. Selected single-source Float32 expressions also materialize. Direct Float64 column addition, subtraction, multiplication, division, negation, abs, sign, floor, ceil, truncate and zero-place round use integer bit operations on Metal. One Float64 expression can combine up to two columns with scalar literals within the 31-node and eight-value limits. Direct numeric casts between Int32, Int64 and Float32 have a separate projection route.",
-    "Reduction": "Compatible numeric outputs or native/dictionary groups. Direct counts can share the mixed-type validity scan. Direct Float64 summaries share extrema, positions, counts and totals across up to four inputs. Filtered and computed summaries support two Float64 columns and up to four distinct measures. Order-sensitive totals trigger CPU replay.",
+    "Reduction": "Compatible numeric outputs or native and dictionary groups. One or two plain UTF-8 keys can use host label encoding before the Metal group scan. Direct counts can share the mixed-type validity scan. Direct Float64 summaries share extrema, positions, counts and totals across up to four inputs. Filtered and computed summaries support two Float64 columns and up to four distinct measures. Order-sensitive totals trigger CPU replay.",
     "Logical": "Supported Boolean or validity counts. Direct mixed-type counts and filters on nullness can combine up to 16 validity inputs, including parent rows of nested columns. Up to 16 supported text, binary or native predicate results can feed that mask together. Float64 summaries distinguish selected rows, valid measures and null measures, including after a filter. Null policy and column representation matter.",
     "Ordered": "First/last and positions, including supported drop-null compositions and direct column ordering. Includes binary64 comparison and positions within filtered Float64 summaries.",
     "Distinct": "Exact distinct counts or a stable sort of eligible key columns for frame deduplication, unique values, first-appearance frequencies and all modes. One UTF-8 subset key supports first-occurrence frame deduplication in input order.",
     "Moments": "Native variance and standard deviation with CPU adjudication when required. Direct Int32, Int64 and Float32 measures can use bounded windows with mixed filters or a finite budget.",
     "Order": "Eligible numeric, temporal or Boolean ticket sort, direct payload selection on column keys, single-key min_by or max_by, or bounded filtered Top-K. Preserve the original row on ties. With a device limit, general sorts can merge runs of mixed, fragmented keys on the host.",
-    "Join": "Direct frame equality joins including same-width Int8 and Int16 keys, single-key and tuple semi/anti joins on supported native and dictionary keys, or an as-of search over supported integer or temporal keys with optional scalar groups, host indexing for unsorted or nullable inputs and Metal matching. See the shape matrix.",
+    "Join": "Direct frame equality joins including same-width Int8 and Int16 keys, single-key and tuple semi/anti joins on supported native, dictionary and plain UTF-8 keys with host label encoding for plain text, or an as-of search over supported integer or temporal keys with optional scalar groups, host indexing for unsorted or nullable inputs and Metal matching. See the shape matrix.",
     "GroupEdges": "Stable Metal ticket sort followed by host selection in group encounter order for direct group head and tail.",
     "Partition": "Stable GPU sort by partition and optional order keys. Host scatter for direct first, last, length, count and cumulative count windows.",
-    "Window": "Eligible integer rolling sums, means, short Int32 variances and standard deviations, unweighted native numeric extrema including floating-point, decimal and 128-bit integer values, prefixes and differences, numeric shifts with an optional scalar literal, nonzero null-skipping shifts on Int32, Int64 or Float32, frame mean fill on a selected Int32 column, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
+    "Window": "Eligible integer rolling sums and means, unweighted Float32 and Float64 sums and means up to 255 rows, short Int32 variances and standard deviations, unweighted native numeric extrema including floating-point, decimal and 128-bit integer values, prefixes and differences, numeric shifts with an optional scalar literal, nonzero null-skipping shifts on Int32, Int64 or Float32, frame mean fill on a selected Int32 column, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
     "Mask": "Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key.",
     "Buckets": "Fixed periods and positive calendar month truncation on Date or zone-free Datetime. Truncation floors, rounding moves ties forward and whole weeks align to Monday.",
     "Epoch": "Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant.",
@@ -318,7 +319,7 @@ ROUTES = {
     "Product": "Int32 or Int64 reductions. Metal run summaries are checked and merged on the host. Ambiguous signed boundaries or overflow require CPU replay.",
     "RunningProduct": "Int32 or Int64 to Int64, forward and reverse. Up to 65,536 rows per tile with ordered overflow checks.",
     "ReverseShift": "Bare integer on the left and an integer count column through 64 bits on the right. Int64 result. Explicit typed literals are excluded.",
-    "TimeRank": "Sorted clock and right or both closure. Numeric, Boolean and temporal values support average, min, max, dense and seeded random ranks. The CPU uses the device tie interval for seeded draws. Indexed dense ranks support at most 715,827,882 rows.",
+    "TimeRank": "Sorted Date or naive Datetime clock and right or both closure. Whole calendar months require Date. Numeric, Boolean and temporal values support average, min, max, dense and seeded random ranks. The CPU uses the device tie interval for seeded draws. Indexed dense ranks support at most 715,827,882 rows.",
     "ListCompact": "Direct List(Int32) child null removal. Device counts and stable scatter with host parent offsets. Native non-repeating storage only.",
     "ListShift": "Direct List(Int32) or Array(Int32) signed shifts. Sliced bitmaps are supported. Chunked, repeated or composed input is excluded.",
     "Like": "UTF-8 SQL LIKE on native offsets and bytes with patterns up to 128 bytes. Excludes views and dictionary storage.",
@@ -328,7 +329,7 @@ ROUTES = {
     "BuildDuration": "Direct Int32 fields and integer defaults with checked overflow. Host validates the full sum and device constructs ms, us or ns ticks in bounded batches.",
     "Branches": "Literal UTF-8 arms selected by a single Boolean column or an Int32 comparison to a literal.",
     "FrameFill": "Frame fill with one literal string on selected raw UTF-8 columns, including a selector resolving to supported columns.",
-    "RollingHigher": "One native Int32 column, up to 128 rows per centered or trailing window. GPU tile sums and Float64 host correction.",
+    "RollingHigher": "One signed or unsigned 8, 16 or 32-bit integer column, up to 128 rows per centered or trailing window across chunks. GPU tile sums and Float64 host correction.",
     "Unpivot": "Int32 index fields expanded by GPU, compatible numeric measures shared on host. At most 32 indices, 256 measures, 1,048,576 output rows and 64 MiB of index payload.",
     "CompactDistinct": "Int32 lists or arrays up to 64 children per row. Stable device compaction retains one null child and produces List(Int32).",
     "Coordinate": "Interpolate numeric values with a sorted non-null Int32 or Int64 axis. Device finds both neighbors and the host computes the Float64 result.",
@@ -337,7 +338,7 @@ ROUTES = {
     "TimeExpression": "Direct Int32 sum, mean or extremum projected over a sorted trailing temporal window, with the frame rolling limits.",
     "TimeFrame": "Trailing frame windows, ungrouped or host-partitioned by up to eight distinct non-null Int32 keys, over a sorted Date or naive Datetime. Up to 16 direct Int32 sums, means or extrema, 65,536 rows and 4,096 observations per window.",
     "Expand": "Direct explode projection for one list or array. At most 1,048,576 parents and as many physical Int32, Int64 or Float32 children. GPU span scan, ticket generation and typed gather.",
-    "Higher": "One Int32 column. Metal returns exact tile power sums. The host merges Float64 central moments and applies sample corrections. Rounding can differ from a sequential reduction.",
+    "Higher": "One signed or unsigned 8, 16 or 32-bit integer column. Metal returns exact tile power sums. The host merges Float64 central moments and applies sample corrections. Rounding can differ from a sequential reduction.",
     "Clock": "Direct Int32 fields and integer defaults, with host validity and range checks. Nanosecond Time or naive Datetime in ms, us or ns.",
     "RowPosition": "Stable Metal sort and host scatter for int_range(len()).over(order_by=...) and ordered frame row indexes. Requires unit step starting at zero and global mapping back to input order.",
     "Concat": "Two native UTF-8 columns. Host sizes output and handles validity. Metal assembles at most 64 MiB of output from up to one million rows.",
@@ -361,7 +362,7 @@ ROUTES = {
     "TextFill": "Direct UTF-8 literal null fill. Up to 1 MiB per literal and 64 MiB worst-case added bytes. Native storage and bounded copy windows.",
     "TextMapping": "Direct UTF-8 replacement with string output or strict Int64 codes, including literal defaults. At most 256 literal entries, 64 KiB of mapping bytes and 4 KiB per output. GPU matching with host assembly.",
     "FrameGather": "Frame columns of Int32, Int64 or Float32 gathered by Int32 or Int64 indices. Each source column and one index tile must fit.",
-    "TimeQuantile": "Fixed-duration median and quantile on a sorted Date or naive Datetime clock with native numeric values. Metal selects locally through 32 rows and uses the index for wider spans. Host interpolation follows the input precision.",
+    "TimeQuantile": "Median and quantile over fixed durations on sorted Date or naive Datetime clocks, or over whole calendar months on Date, with native numeric values. Metal selects locally through 32 rows and uses the index for wider spans. Host interpolation follows the input precision.",
     "Power": "Direct checked Int32 and Int64 powers. Same-width inputs or representable integer literals. Negative exponents and overflow require CPU diagnostics.",
     "ListSlice": "Contiguous List(Int32) children. The host computes output offsets, Metal selects child positions, values and validity. Positive steps must fit UInt32.",
     "ParseDate": "ISO Date with empty format. For strptime targeting Time or Datetime see ParseTime or ParseDatetime. Four through six year digits with an optional sign. Strict diagnostics use the CPU parser on the first failed row.",
@@ -374,7 +375,7 @@ ROUTES = {
     "Inequality": "A single inequality on matching Int32 or Int64 keys. The optimizer must produce a range join with ascending valid points. The host gathers matching payloads after the device finds boundaries.",
     "Histogram": "Direct Int32 histogram with one to 256 bins. Bounds and breakpoints are computed on the host. Counting uses integer thresholds and shared counters across windows.",
     "Intervals": "Direct Int32 input with up to 4,096 finite, increasing breaks. Device bin indices and CPU labels, ordered enums or breakpoint structs.",
-    "TimeWindow": "Sorted, non-null Date or naive Datetime clocks. Native numeric minima and maxima over fixed durations can use tiled segment trees. Int32 sums, means, variance and standard deviation support up to 65,536 rows and 4,096 rows per window, including a one-month sum on Date.",
+    "TimeWindow": "Sorted, non-null Date or naive Datetime clocks for fixed durations. Date also supports whole calendar months. Native numeric minima and maxima can use tiled segment trees. Int32 sums, means, variance and standard deviation support up to 65,536 rows and 4,096 rows per window.",
     "ChildReverse": "Reverse native contiguous Int32 list or array children, with rebased row boundaries and a device position search per output child.",
     "Observed": "Observed labels for a stable categorical or enum dictionary with up to 65,536 codes. Metal computes first positions, then the host orders and decodes present labels.",
     "Codes": "Comparison of categorical or enum physical codes with an Int64 literal. Reading the physical view alone is a host metadata operation.",
@@ -419,7 +420,7 @@ ROUTES = {
     "Runs": "Consecutive Int32 or Int64 runs. Metal finds the starts in overlapping windows. The host produces labels or length and first-value structs.",
     "Dot": "Two contiguous equal-width arrays of Int32 or Float32 elements with widths up to 4096. Checked product overflow or exceptional Float32 arithmetic can require CPU evaluation.",
     "Trim": "Direct trim of one UTF-8 affix or a set of code points at either or both ends. Literals up to 256 bytes, device bounds and host string assembly.",
-    "Hex": "Encode or decode hexadecimal text or bytes in bounded windows, including nullable or strict malformed-input behavior. Standard Base64 encoding is also supported. Base64 decoding stays on CPU.",
+    "Hex": "Encode or decode hexadecimal text or bytes in bounded windows, including nullable or strict malformed-input behavior. Standard padded Base64 uses bounded windows for encoding and decoding. Invalid input raises in strict mode or yields null.",
     "Preview": "One head, limit, slice, tail or gather_every after supported row filters. Device selection is windowed. Host ranks select the requested positions before payload gathering.",
     "Reverse": "Direct frame or column reversal with chunked native integers through 64 bits or Float16 and Float32. The device reverses values and validity in bounded windows.",
     "Replace": "For UTF-8 literals see TextMapping. An Int32 replace with at most 32 literal mappings. Strict replacement also needs a scalar literal default and explicit Int32 output.",
@@ -436,6 +437,12 @@ ROUTES = {
     "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
 }
+
+ROUTES["TimeWindow"] += (
+    " Floating sums and means also support unordered and chunked non-null clocks."
+    " The host orders timestamps and resolves calendar bounds. Metal reduces Float16,"
+    " Float32 or Float64 values in binary64 segment tree order."
+)
 
 
 def signature_route(key, route, signature):
@@ -513,11 +520,15 @@ def inventory(decl):
     return sorted(rows)
 
 
-def render(rows):
+def review_marker(rows):
     # Summary counts cannot detect changing an argument type or default
     # on an existing overload. Include the exact exported rows in --check.
     serialized = json.dumps(sorted(rows), separators=(",", ":")).encode("utf-8")
-    signature_digest = hashlib.sha256(serialized).hexdigest()
+    digest = hashlib.sha256(serialized).hexdigest()
+    return f"<!-- Ordered signature and route inventory SHA-256 {digest} -->"
+
+
+def render(rows):
     counts = Counter(row[2] for row in rows)
     grouped = defaultdict(Counter)
     for owner, name, route, _ in rows:
@@ -526,14 +537,14 @@ def render(rows):
     lines = [
         "# Metal routes across the public API",
         "",
-        f"<!-- Ordered signature and route inventory SHA-256 {signature_digest} -->",
+        review_marker(rows),
         "",
         "Generated by `scripts/metal_api.py` from the CPU package's `mojo doc` metadata.",
         f"Includes {names:,} qualified names and {len(rows):,} signatures or module aliases.",
         "A number in parentheses counts overloads in that route. A name may have several routes.",
         "An operation with a Metal route has a candidate shape. This does not certify every overload,",
         "dtype or execution. Counts below describe the inventory. They cannot predict GPU use.",
-        "See the [audit and verification guide](metal-api.md) and [API signatures](../api.md).",
+        "See the [audit and verification guide](../docs/dev/metal-api.md) and [API signatures](../docs/api.md).",
         "",
         "| Route | Signatures or aliases | Interpretation |",
         "|---|---:|---|",
@@ -550,11 +561,34 @@ def render(rows):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def check_review(rows, guide):
+    if review_marker(rows) not in guide.splitlines():
+        raise SystemExit(
+            "Public signatures or Metal routes changed. Review the generated "
+            "inventory and update the marker and counts in docs/dev/metal-api.md."
+        )
+    counts = Counter(row[2] for row in rows)
+    if counts["Unmatched"]:
+        raise SystemExit("Review unmatched operations in the Metal API inventory")
+    categories = {key: counts[key] for key in ("Eager", "Host", "Plan", "Dispatch")}
+    categories["Planning"] = categories.pop("Plan")
+    categories["Conditional"] = len(rows) - sum(categories.values())
+    names = len({(owner, name) for owner, name, _, _ in rows})
+    if f"{len(rows):,} signatures and aliases across {names:,} qualified names" not in " ".join(guide.split()):
+        raise SystemExit("Update the public API totals in docs/dev/metal-api.md")
+    for label, count in categories.items():
+        if f"| {label} | {count:,} |" not in guide:
+            raise SystemExit(f"Update the {label} count in docs/dev/metal-api.md")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("metadata", type=Path)
     parser.add_argument("--csv", type=Path, help="Also export one row per signature or alias")
-    parser.add_argument("--check", action="store_true")
+    parser.add_argument(
+        "--check", action="store_true",
+        help="Check the reviewed guide and any existing local inventory",
+    )
     args = parser.parse_args()
     rows = inventory(json.loads(args.metadata.read_text())["decl"])
     if args.csv:
@@ -564,7 +598,8 @@ def main():
             writer.writerows(rows)
     content = render(rows)
     if args.check:
-        if OUT.read_text() != content:
+        check_review(rows, GUIDE.read_text())
+        if OUT.exists() and OUT.read_text() != content:
             raise SystemExit("Regenerate build/metal-api-inventory.md with scripts/metal_api.py")
     else:
         OUT.parent.mkdir(parents=True, exist_ok=True)
