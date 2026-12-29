@@ -87,7 +87,12 @@ from dataframe.expr import (
     SUM,
     VAR,
 )
-from dataframe.aggregation.scalar_states import CoMomentState
+from dataframe.aggregation.scalar_states import (
+    CoMomentState,
+    MOMENT_BAND_ONE,
+    MOMENT_ONE_BELOW,
+    VarState,
+)
 from dataframe.aggregation.selected_rows import _canonical_int
 from dataframe.sequence import extreme_rows
 from dataframe.storage.allocation import huge_uninit, reserve_memory
@@ -225,7 +230,9 @@ comptime _K_INT_SUM = 3  # 128-bit total (two words), count
 comptime _K_FLOAT_SUM = 4  # total, count
 comptime _K_MIN = 5  # best, flags (1 seen, 2 NaN seen), zero row if floating
 comptime _K_MAX = 6
-comptime _K_MOMENTS = 7  # count, mean, m2 (Welford, as `VarState`)
+# count, mean, m2 (Welford, as `VarState`). The count word's top byte is the
+# state's band (`_MOMENT_BAND_SHIFT`); the count is the rest.
+comptime _K_MOMENTS = 7
 # Int64 total, count: an integer input of at most 32 bits over fewer than
 # 2^31 rows cannot overflow it.
 comptime _K_NARROW_SUM = 8
@@ -1345,16 +1352,26 @@ def _scatter[
             # Every integer as its value (an ordering key would shift a
             # UInt64 by 2^63 and lose its spread).
             var x = value.cast[DType.float64]()
-            var n = at[unsafe_offset=0] + 1
-            var mean = bitcast[DType.float64](at[unsafe_offset=1])
-            var delta = x - mean
-            mean += delta / Float64(n)
-            var m2 = bitcast[DType.float64](at[unsafe_offset=2]) + delta * (
-                x - mean
-            )
-            at[unsafe_offset=0] = n
-            at[unsafe_offset=1] = bitcast[DType.uint64](mean)
-            at[unsafe_offset=2] = bitcast[DType.uint64](m2)
+            var word = at[unsafe_offset=0]
+            # Values at the scale of 1 need no factor, and zero is itself
+            # at every scale; any other state, or a value too large for
+            # it, goes through `VarState.add`.
+            if (
+                word >> _MOMENT_BAND_SHIFT == UInt64(MOMENT_BAND_ONE)
+                and abs(x) < MOMENT_ONE_BELOW
+            ) or x == 0:
+                var n = (word & _MOMENT_COUNT_MASK) + 1
+                var mean = bitcast[DType.float64](at[unsafe_offset=1])
+                var delta = x - mean
+                mean += delta / Float64(n)
+                var m2 = bitcast[DType.float64](at[unsafe_offset=2]) + delta * (
+                    x - mean
+                )
+                at[unsafe_offset=0] = word + 1
+                at[unsafe_offset=1] = bitcast[DType.uint64](mean)
+                at[unsafe_offset=2] = bitcast[DType.uint64](m2)
+            else:
+                _moments_add_rescaling(at, x)
         else:
             comptime is_max = kind == _K_MAX
             var seen = at[unsafe_offset=1] & 1 != 0
@@ -1476,6 +1493,39 @@ def _load_floats(
                 ] = not nulls or validity.row_is_valid_unsafe(i)
             return
     raise Error("aggregate table: unsupported pair input")
+
+
+comptime _MOMENT_BAND_SHIFT: UInt64 = 56
+comptime _MOMENT_COUNT_MASK: UInt64 = (1 << 56) - 1
+
+
+def _moments_load(at: Pointer[UInt64, MutAnyOrigin]) -> VarState:
+    """The `VarState` a `_K_MOMENTS` slot holds."""
+    var word = at[unsafe_offset=0]
+    return VarState(
+        Int64(word & _MOMENT_COUNT_MASK),
+        bitcast[DType.float64](at[unsafe_offset=1]),
+        bitcast[DType.float64](at[unsafe_offset=2]),
+        Int64(word >> _MOMENT_BAND_SHIFT),
+    )
+
+
+def _moments_store(at: Pointer[UInt64, MutAnyOrigin], state: VarState):
+    at[unsafe_offset=0] = UInt64(state.count) | (
+        UInt64(state.band) << _MOMENT_BAND_SHIFT
+    )
+    at[unsafe_offset=1] = bitcast[DType.uint64](state.mean)
+    at[unsafe_offset=2] = bitcast[DType.uint64](state.m2)
+
+
+@no_inline
+def _moments_add_rescaling(at: Pointer[UInt64, MutAnyOrigin], value: Float64):
+    """One value into a `_K_MOMENTS` slot at whatever scale it needs: the
+    first value of a group, a value beyond the scale of 1, or any value of
+    a group already at another scale."""
+    var state = _moments_load(at)
+    state.add(value)
+    _moments_store(at, state)
 
 
 def _comoment_at(address: Int) -> Pointer[CoMomentState, MutAnyOrigin]:
@@ -1868,14 +1918,24 @@ def combine(slots: List[AggregateFunction], into: Int, other: Int) raises:
             )
             a[unsafe_offset=w + 1] += b[unsafe_offset=w + 1]
         elif kind == _K_MOMENTS:
-            var m = b[unsafe_offset=w]
+            var m = b[unsafe_offset=w] & _MOMENT_COUNT_MASK
             if m == 0:
                 continue
-            var n = a[unsafe_offset=w]
+            var n = a[unsafe_offset=w] & _MOMENT_COUNT_MASK
             if n == 0:
-                a[unsafe_offset=w] = m
+                a[unsafe_offset=w] = b[unsafe_offset=w]
                 a[unsafe_offset=w + 1] = b[unsafe_offset=w + 1]
                 a[unsafe_offset=w + 2] = b[unsafe_offset=w + 2]
+                continue
+            if (
+                a[unsafe_offset=w] >> _MOMENT_BAND_SHIFT
+                != b[unsafe_offset=w] >> _MOMENT_BAND_SHIFT
+            ):
+                # Different scales: the general merge brings both to the
+                # larger one.
+                var merged = _moments_load(_words_at(into + 8 * w))
+                merged.merge(_moments_load(_words_at(other + 8 * w)))
+                _moments_store(_words_at(into + 8 * w), merged)
                 continue
             var total = n + m
             var mean = bitcast[DType.float64](a[unsafe_offset=w + 1])
@@ -1886,7 +1946,7 @@ def combine(slots: List[AggregateFunction], into: Int, other: Int) raises:
                 + bitcast[DType.float64](b[unsafe_offset=w + 2])
                 + delta * delta * Float64(n) * Float64(m) / Float64(total)
             )
-            a[unsafe_offset=w] = total
+            a[unsafe_offset=w] += m
             a[unsafe_offset=w + 1] = bitcast[DType.uint64](mean)
             a[unsafe_offset=w + 2] = bitcast[DType.uint64](m2)
         else:
@@ -1978,13 +2038,7 @@ def _unload(
         elif kind == _K_COMOMENT:
             reducer.comoments[g] = _comoment_at(Int(at) + 8 * w)[].copy()
         elif kind == _K_MOMENTS:
-            reducer.moments[g].count = bitcast[DType.int64](at[unsafe_offset=w])
-            reducer.moments[g].mean = bitcast[DType.float64](
-                at[unsafe_offset=w + 1]
-            )
-            reducer.moments[g].m2 = bitcast[DType.float64](
-                at[unsafe_offset=w + 2]
-            )
+            reducer.moments[g] = _moments_load(_words_at(Int(at) + 8 * w))
         else:
             var flags = at[unsafe_offset=w + 1]
             reducer.seen[g] = flags & 1 != 0

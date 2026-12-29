@@ -4,7 +4,7 @@ At most Int.max Int64 inputs fit exactly in a signed 128-bit accumulator.
 This allows arbitrary partitions and merge trees without intermediate overflow.
 """
 from std.collections import Optional
-from std.math import sqrt
+from std.math import isfinite, sqrt
 
 from dataframe.checked import OVERFLOW
 
@@ -102,23 +102,129 @@ struct LogicState(Copyable):
         return True
 
 
-@fieldwise_init
+# A variance or moment state holds its values times a power of two, so that
+# squares and fourth powers of very large or very small inputs neither
+# overflow nor vanish. The power is set by the largest magnitude seen, which
+# falls in one of seven bands of 400 binary orders each; band 3 holds
+# magnitudes from 2^-190 up to 2^210 and its factor is 1, and each band above
+# or below it scales by another 2^-400 or 2^400. The largest scaled value is
+# then between 2^-190 and 2^210. Two different values near it differ by at
+# least 2^-53 of it, so a fourth power stays above 2^-972, and 2^63 rows of
+# fourth powers stay below 2^903. Factors are powers of two, so scaling
+# rounds nothing that counts beside the largest value.
+comptime MOMENT_BAND_ONE: Int64 = 3
+comptime _BAND_TOP: Int64 = 6
+comptime _BAND_DOWN = Float64(2.0) ** -400
+comptime _BAND_UP = Float64(2.0) ** 400
+# Magnitudes below this are in a band under MOMENT_BAND_ONE.
+comptime MOMENT_ONE_FROM = Float64(2.0) ** -190
+# Magnitudes from this up are in a band over MOMENT_BAND_ONE.
+comptime MOMENT_ONE_BELOW = Float64(2.0) ** 210
+
+
+def moment_band(value: Float64) -> Int64:
+    """The band a value of this magnitude needs. Zero needs the lowest, and
+    so do NaN and infinity: no factor makes them finite."""
+    if not isfinite(value):
+        return 0
+    var size = abs(value)
+    if size < MOMENT_ONE_FROM:
+        if size >= Float64(2.0) ** -590:
+            return 2
+        return 1 if size >= Float64(2.0) ** -990 else 0
+    if size < MOMENT_ONE_BELOW:
+        return MOMENT_BAND_ONE
+    if size < Float64(2.0) ** 610:
+        return 4
+    if size < Float64(2.0) ** 1010:
+        return 5
+    return _BAND_TOP
+
+
+def moment_scaled(value: Float64, band: Int64) -> Float64:
+    """`value` times the factor of `band`."""
+    var scaled = value
+    for _ in range(Int(abs(band - MOMENT_BAND_ONE))):
+        scaled *= _BAND_DOWN if band > MOMENT_BAND_ONE else _BAND_UP
+    return scaled
+
+
+def moment_unscaled(value: Float64, band: Int64, power: Int) -> Float64:
+    """A result of dimension values^power, computed from values scaled for
+    `band`, in the units of the values themselves."""
+    var result = value
+    for _ in range(Int(abs(band - MOMENT_BAND_ONE)) * power):
+        result *= _BAND_UP if band > MOMENT_BAND_ONE else _BAND_DOWN
+    return result
+
+
+@always_inline
+def squares_trusted(squares: Float64, centre: Float64) -> Bool:
+    """Whether a sum of squared deviations from `centre`, computed on the
+    values as they are, can be used: nothing overflowed and no square that
+    matters vanished. False for NaN, and for a zero sum around a centre too
+    small to tell equal values from squares that all vanished; the caller
+    then computes again on scaled values (`VarState.add`)."""
+    var size = abs(centre)
+    if not (size < MOMENT_ONE_BELOW):
+        return False
+    if squares == 0:
+        return size >= MOMENT_ONE_FROM
+    return squares >= Float64(2.0) ** -500 and squares <= Float64(2.0) ** 430
+
+
 struct VarState(Copyable):
     """Welford running moments; `merge` uses Chan's parallel update.
 
     Merging partitions in any order gives results equal up to rounding.
-    """
+    `mean` and `m2` are of the values times the factor of `band` (above);
+    `variance` and `std` account for it. Every field zero is the empty
+    state."""
 
     var count: Int64
     var mean: Float64
     var m2: Float64
+    var band: Int64
 
     def __init__(out self):
         self.count = 0
         self.mean = 0
         self.m2 = 0
+        self.band = 0
 
+    def __init__(
+        out self, count: Int64, mean: Float64, m2: Float64, band: Int64
+    ):
+        self.count = count
+        self.mean = mean
+        self.m2 = m2
+        self.band = band
+
+    def _raise_band(mut self, band: Int64):
+        """Bring the state to at least `band`. What this rounds away is too
+        small to count beside the value that needs it."""
+        while self.band < band:
+            self.mean *= _BAND_DOWN
+            self.m2 = self.m2 * _BAND_DOWN * _BAND_DOWN
+            self.band += 1
+
+    @always_inline
     def add(mut self, value: Float64):
+        # Zero is itself at every scale, so it never needs the slow route.
+        if (
+            self.band == MOMENT_BAND_ONE and abs(value) < MOMENT_ONE_BELOW
+        ) or value == 0:
+            self._add_scaled(value)
+        else:
+            self._add_rescaling(value)
+
+    @no_inline
+    def _add_rescaling(mut self, value: Float64):
+        self._raise_band(moment_band(value))
+        self._add_scaled(moment_scaled(value, self.band))
+
+    @always_inline
+    def _add_scaled(mut self, value: Float64):
         self.count += 1
         var delta = value - self.mean
         self.mean += delta / Float64(self.count)
@@ -130,12 +236,15 @@ struct VarState(Copyable):
         if self.count == 0:
             self = other.copy()
             return
-        var total = self.count + other.count
-        var delta = other.mean - self.mean
-        var weight = Float64(other.count) / Float64(total)
+        var added = other.copy()
+        self._raise_band(added.band)
+        added._raise_band(self.band)
+        var total = self.count + added.count
+        var delta = added.mean - self.mean
+        var weight = Float64(added.count) / Float64(total)
         self.mean += delta * weight
-        self.m2 += other.m2 + delta * delta * Float64(self.count) * Float64(
-            other.count
+        self.m2 += added.m2 + delta * delta * Float64(self.count) * Float64(
+            added.count
         ) / Float64(total)
         self.count = total
 
@@ -143,14 +252,27 @@ struct VarState(Copyable):
         """Null when fewer than ddof + 1 values were seen."""
         if self.count - Int64(ddof) <= 0:
             return None
-        return self.m2 / Float64(self.count - Int64(ddof))
+        return moment_unscaled(
+            self.m2 / Float64(self.count - Int64(ddof)), self.band, 2
+        )
+
+    def std(self, ddof: Int) -> Optional[Float64]:
+        """The root of `variance`, taken before the scale is undone: it is
+        in range whenever the values are, where the variance may not be."""
+        if self.count - Int64(ddof) <= 0:
+            return None
+        return moment_unscaled(
+            sqrt(self.m2 / Float64(self.count - Int64(ddof))), self.band, 1
+        )
 
 
 struct MomentState(Copyable):
     """Running central moments up to the fourth, for skew and kurtosis.
 
     `add` is Terriberry's online update and `merge` Pébay's pairwise
-    combination, so partitions merge in any order up to rounding.
+    combination, so partitions merge in any order up to rounding. The mean
+    and moments are of the values times the factor of `band` (above), which
+    skewness and kurtosis do not depend on.
     """
 
     var count: Int64
@@ -158,6 +280,7 @@ struct MomentState(Copyable):
     var m2: Float64
     var m3: Float64
     var m4: Float64
+    var band: Int64
 
     def __init__(out self):
         self.count = 0
@@ -165,6 +288,19 @@ struct MomentState(Copyable):
         self.m2 = 0
         self.m3 = 0
         self.m4 = 0
+        self.band = 0
+
+    def _raise_band(mut self, band: Int64):
+        """Bring the state to at least `band`. What this rounds away is too
+        small to count beside the value that needs it."""
+        while self.band < band:
+            self.mean *= _BAND_DOWN
+            self.m2 = self.m2 * _BAND_DOWN * _BAND_DOWN
+            self.m3 = self.m3 * _BAND_DOWN * _BAND_DOWN * _BAND_DOWN
+            self.m4 = (
+                self.m4 * _BAND_DOWN * _BAND_DOWN * _BAND_DOWN * _BAND_DOWN
+            )
+            self.band += 1
 
     # Mojo lets LLVM fuse a float multiply and add into one FMA, and an
     # inlined copy of this update fuses its many products differently in
@@ -172,10 +308,18 @@ struct MomentState(Copyable):
     # compiled body gives every caller the same rounding.
     @no_inline
     def add(mut self, value: Float64):
+        var x = value
+        # Zero is itself at every scale.
+        if not (
+            (self.band == MOMENT_BAND_ONE and abs(x) < MOMENT_ONE_BELOW)
+            or x == 0
+        ):
+            self._raise_band(moment_band(x))
+            x = moment_scaled(x, self.band)
         var before = Float64(self.count)
         self.count += 1
         var n = Float64(self.count)
-        var delta = value - self.mean
+        var delta = x - self.mean
         var delta_n = delta / n
         var delta_n2 = delta_n * delta_n
         var term = delta * delta_n * before
@@ -194,30 +338,33 @@ struct MomentState(Copyable):
         if self.count == 0:
             self = other.copy()
             return
+        var added = other.copy()
+        self._raise_band(added.band)
+        added._raise_band(self.band)
         var a = Float64(self.count)
-        var b = Float64(other.count)
+        var b = Float64(added.count)
         var n = a + b
-        var delta = other.mean - self.mean
+        var delta = added.mean - self.mean
         var delta2 = delta * delta
-        var m2 = self.m2 + other.m2 + delta2 * a * b / n
+        var m2 = self.m2 + added.m2 + delta2 * a * b / n
         var m3 = (
             self.m3
-            + other.m3
+            + added.m3
             + delta2 * delta * a * b * (a - b) / (n * n)
-            + 3 * delta * (a * other.m2 - b * self.m2) / n
+            + 3 * delta * (a * added.m2 - b * self.m2) / n
         )
         var m4 = (
             self.m4
-            + other.m4
+            + added.m4
             + delta2 * delta2 * a * b * (a * a - a * b + b * b) / (n * n * n)
-            + 6 * delta2 * (a * a * other.m2 + b * b * self.m2) / (n * n)
-            + 4 * delta * (a * other.m3 - b * self.m3) / n
+            + 6 * delta2 * (a * a * added.m2 + b * b * self.m2) / (n * n)
+            + 4 * delta * (a * added.m3 - b * self.m3) / n
         )
         self.mean += delta * b / n
         self.m2 = m2
         self.m3 = m3
         self.m4 = m4
-        self.count += other.count
+        self.count += added.count
 
     def skew(self, bias: Bool) -> Optional[Float64]:
         """Sample skewness: null with no values, or with fewer than three
