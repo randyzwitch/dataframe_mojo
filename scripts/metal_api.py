@@ -438,6 +438,12 @@ ROUTES = {
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
 }
 
+ROUTES["TimeWindow"] += (
+    " Floating sums and means also support unordered and chunked non-null clocks."
+    " The host orders timestamps and resolves calendar bounds. Metal reduces Float16,"
+    " Float32 or Float64 values in binary64 segment tree order."
+)
+
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""

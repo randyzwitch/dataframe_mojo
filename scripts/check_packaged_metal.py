@@ -85,6 +85,10 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_short_window_order_tiles_seed_and_cutoff":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_float_clock_ties_nulls_and_source_order":
+            "tests.execution_modes.test_metal_float_clock",
+        "test_metal_float_clock_tree_levels_and_late_budget":
+            "tests.execution_modes.test_metal_float_clock",
         "test_metal_short_clock_order_tiles_and_duplicates":
             "tests.execution_modes.test_metal_rolling_by",
         "run_walkthrough": "apple_metal",
