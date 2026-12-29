@@ -452,6 +452,22 @@ already has a start and end in the match table. Each group adds one byte
 to the uploaded program. The host expands templates into the final string
 column. A replacement can increase that column beyond the input size.
 
+## Floating-point rolling sums and means
+
+For an unweighted trailing or centered window of up to 255 rows, the
+host packs Float32 or Float64 values and validity flags into pairs of
+64-bit words. Metal adds binary64 values in software and returns a sum
+and a count. It combines complete 16-row groups before the left and
+right edges, preserving CPU segment tree order across chunk boundaries.
+At 256 rows a second tree level is possible, so larger windows stay on
+the CPU. The host applies the minimum count, divides for a Float64 mean
+or converts a sum to its result type. This route has no automatic price.
+
+A batch covers at most 65,536 output rows and reads up to one window
+minus one extra input row on its edges. Each input and output row costs
+32 bytes including the matching host staging buffer. A memory limit
+reduces the batch width. The final host columns scale with the frame.
+
 ## Rolling extrema
 
 The [segment tree](../../dataframe_metal/accelerator/gpu/extrema_tree.mojo)
