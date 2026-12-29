@@ -194,6 +194,10 @@ def contracts():
             "tests.execution_modes.test_metal_list_concat",
         "test_metal_list_concat_empty_and_declines":
             "tests.execution_modes.test_metal_list_concat",
+        "test_metal_row_text_independent_slices_and_nulls":
+            "tests.execution_modes.test_metal_row_text",
+        "test_metal_row_text_preflights_late_pairs":
+            "tests.execution_modes.test_metal_row_text",
         "test_metal_regex_match_lists":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_match_window_budget":
