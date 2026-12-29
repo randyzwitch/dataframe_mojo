@@ -996,6 +996,8 @@ def _operator_region_key(region: LazyFrame) raises -> String:
             + String(joined.value().separator.byte_length())
         )
     if plan_list_concat(region):
+        if len(region._plan._nodes[1].exprs[0]._nodes)==4:
+            return String("list_pair_int32:v1")
         return String("list_concat_int32:v1")
     var reversed_list = plan_list_reverse(region)
     if reversed_list:
