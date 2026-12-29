@@ -570,7 +570,8 @@ comptime STR_REPLACE_ROWS = 414
 
 # List element transforms (list_transforms.mojo). Each reads one list input
 # in `left`; LIST_CONCAT also reads `right`, where a non-list operand counts
-# as a one-element list per row.
+# as a one-element list per row. LIST_CONCAT with integer 1 (from `list`)
+# makes its last operand one element even when that operand is a list.
 # LIST_UNIQUE: integer 1 keeps first-occurrence order.
 comptime LIST_UNIQUE = 310
 comptime LIST_N_UNIQUE = 311
@@ -739,6 +740,10 @@ comptime SAMPLE_PERMUTATION = 16
 comptime RLE_ID = 403
 comptime PEAK_MAX = 404
 comptime PEAK_MIN = 405
+# A function over frames bounded by values of the sorted key `right`
+# (window_range.mojo): text the function, text2 the two edges joined by
+# ";", integer a position (nth), min_count bit 0 a descending key.
+comptime RANGE_FRAME = 415
 
 
 def is_value_reduction(op: Int) -> Bool:
@@ -1115,6 +1120,7 @@ def is_window(op: Int) -> Bool:
         or op == EWM_BY
         or is_distinct_flag(op)
         or (op >= RLE_ID and op <= PEAK_MIN)
+        or op == RANGE_FRAME
         or is_sequence(op)
     )
 
@@ -2467,6 +2473,29 @@ struct Expr(Copyable):
         """Whether each value is a local minimum, less than both its
         neighbours; see `peak_max` for the ends, NaN and nulls."""
         return self._window(PEAK_MIN)
+
+    def _range_frame(
+        self,
+        key: Self,
+        function: String,
+        first: String,
+        last: String,
+        descending: Bool,
+        position: Int = 0,
+    ) -> Self:
+        """`function` of this expression over each row's frame: the rows
+        whose `key` lies between the edges `first` and `last` measured from
+        the row's own key (see window_range.mojo for the edges and
+        functions). The rows must be in order of `key` within each
+        partition, nulls together at one end, as the SQL window frames
+        that use this arrange."""
+        var result = self._binary(key, RANGE_FRAME)
+        ref node = result._nodes[len(result._nodes) - 1]
+        node.text = function
+        node.text2 = first + ";" + last
+        node.integer = Int64(position)
+        node.min_count = Int(descending)
+        return result^
 
     def repeat_by(self, by: Self) -> Self:
         """Each value repeated `by` times as a list (a null value gives a
@@ -4366,14 +4395,20 @@ struct Expr(Copyable):
         raise Error("mode: keep must be 'all' or 'any', got " + keep)
 
     def value_counts(
-        self, sort: Bool = False, name: String = "", normalize: Bool = False
+        self,
+        sort: Bool = False,
+        parallel: Bool = False,
+        name: String = "",
+        normalize: Bool = False,
     ) -> Self:
         """Each distinct value (null included) with its count, as a struct of
         the value (named after this expression) and `name` ("count", or
         "proportion" when normalize gives Float64 shares; counts are UInt32).
         Ascending by value with null last, or by count descending (ties by
         value) when sort. select() returns one row per value; group_by()
-        .agg() returns a list per group. Not available in over()."""
+        .agg() returns a list per group. Not available in over().
+        `parallel` changes nothing: the engine decides how to split the
+        counting across threads from the data, not from this flag."""
         var count_name = name
         if count_name.byte_length() == 0:
             count_name = "proportion" if normalize else "count"
@@ -6575,15 +6610,55 @@ def concat_list(exprs: List[Expr]) raises -> Expr:
     makes the row null."""
     if len(exprs) == 0:
         raise Error("concat_list requires at least one expression")
+    return _list_chain(exprs, False)
+
+
+def list(exprs: List[Expr]) raises -> Expr:
+    """One list per row holding each expression's value as one element, in
+    order, named after the first expression. Unlike concat_list, a list
+    value is not spliced in: it becomes one element, so list inputs give a
+    list of lists. A null value is a null element, so no row is null.
+    Element types widen to one common type, as in concat_list."""
+    if len(exprs) == 0:
+        raise Error("list requires at least one expression")
+    return _list_chain(exprs, True)
+
+
+def list(*exprs: Expr) raises -> Expr:
+    """`list` with the expressions as separate arguments."""
+    return list(variadic_exprs(exprs))
+
+
+def list(*names: String) raises -> Expr:
+    """`list` of the named columns."""
+    return list(variadic_cols(names))
+
+
+def _list_chain(exprs: List[Expr], whole: Bool) raises -> Expr:
+    """A left-deep chain of LIST_CONCAT nodes over exprs. The first node
+    turns the first operand into a list; each later node appends the next
+    operand to the list built so far. With `whole` (integer 1 on every
+    node) the newest operand is always one element, even when it is a list,
+    which is what `list` needs; without it a list operand is spliced, which
+    is what `concat_list` needs. The left operand of a later node is the
+    chain's own list, so it is always spliced."""
     var result = exprs[0].copy()
-    if len(exprs) == 1:
+    var nodes = result._nodes.copy()
+    if whole or len(exprs) == 1:
         # One operand still has to come out as a list.
-        var nodes = result._nodes.copy()
-        nodes.append(_node(LIST_CONCAT, len(nodes) - 1))
-        return Expr(nodes^, result._name)
+        nodes.append(_node(LIST_CONCAT, len(nodes) - 1, integer=Int64(whole)))
     for i in range(1, len(exprs)):
-        result = result.list().concat(exprs[i])
-    return result^
+        var offset = len(nodes)
+        _append_shifted(nodes, exprs[i]._nodes, offset)
+        nodes.append(
+            _node(
+                LIST_CONCAT,
+                offset - 1,
+                len(nodes) - 1,
+                integer=Int64(whole),
+            )
+        )
+    return Expr(nodes^, result._name)
 
 
 def conjuncts(expr: Expr) -> List[Expr]:

@@ -121,6 +121,7 @@ from .expr import (
     OVER_MAPPING_MASK,
     INTERPOLATE_BY,
     EWM_BY,
+    RANGE_FRAME,
     ROLLING_AGG,
     is_rolling_by,
     is_dt_op,
@@ -204,6 +205,7 @@ from .categorical import (
 )
 from .binding import BoundExpr, bind, op_name, ROWS, AGGREGATE, SCALAR
 from .window import window_op, interpolate_by_op, rolling_by_op, ewm_by_op
+from .window_range import range_frame_op
 from dataframe.kernels.fusion import fused
 from dataframe.kernels.temporal import dt_op, temporal_binary
 from dataframe.storage.boolean import BoolColumn
@@ -781,7 +783,9 @@ def _eval[
             )
         if is_list_set(node.op):
             return list_set(operands, bound.dtypes[index], node.op)
-        return list_concat(operands, bound.dtypes[index])
+        return list_concat(
+            operands, bound.dtypes[index], whole_last=node.integer == 1
+        )
     if node.op == LIST_EVAL:
         var value = list_eval(left, node, bound.dtypes[index])
         return decode(value) if value.dtype().is_categorical() else value^
@@ -6007,6 +6011,19 @@ def _evaluate_prepared[
                     states[node_index] = interpolate_by_op(
                         input, by, window_groups
                     )
+            elif node.op == RANGE_FRAME:
+                var key = _full[width](
+                    bound,
+                    prepared_columns,
+                    states,
+                    node.right,
+                    height,
+                    batch_size,
+                    row_mode,
+                )
+                states[node_index] = range_frame_op(
+                    node, input, key, window_groups
+                )
             elif node.op == ROLLING_AGG:
                 states[node_index] = rolling_agg(node, input, window_groups)
             else:

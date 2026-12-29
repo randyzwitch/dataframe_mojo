@@ -1,10 +1,12 @@
 """Stable bounded ranking workspace for single-buffer device snapshots."""
 from max.gpu.host import DeviceBuffer
+from std.sys import size_of
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.topk import TOPK_LANES, merge_topk_runs, select_topk_runs
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .topk_reduce import _groups
+from .topk_plan import MAX_TOPK
+from .topk_reduce import _groups, _tile_width
 
 
 struct RankBuffers(Movable):
@@ -19,9 +21,9 @@ struct RankBuffers(Movable):
     var _k: Int
 
     def __init__(out self, scope: Scope, rows: Int, k: Int) raises:
-        if not 1 <= k <= TOPK_LANES or rows < k or rows >= Int(Int32.max):
+        if not 1 <= k <= MAX_TOPK or rows < k or rows >= Int(Int32.max):
             raise Error("Invalid resident ranking dimensions")
-        var entries = _groups(rows, TOPK_LANES) * k
+        var entries = _groups(rows, _tile_width(k)) * k
         var reservation = _NativeReservation(scope, entries * 24)
         var ctx = scope.context()
         self.keys = ctx.enqueue_create_buffer[DType.uint64](entries)
@@ -68,24 +70,29 @@ struct RankBuffers(Movable):
             )
             # The merge output is unused during selection and stands in for
             # the ignored mask argument when no filter was requested.
-            ctx.enqueue_function[select_topk_runs[D, TOPK_LANES]](
-                values,
-                bits,
-                selected.value() if selected else self._other_ids,
-                UInt64(0),
-                UInt32(bit_offset),
-                UInt32(0),
-                UInt32(self._rows),
-                flags,
-                UInt32(groups),
-                UInt32(k),
-                UInt32(0),
-                self.keys,
-                self.ids,
-                grid_dim=groups,
-                block_dim=TOPK_LANES,
+            var raw = values.create_sub_buffer[DType.uint8](
+                0, len(values) * size_of[Scalar[D]]()
             )
-            scope.record_launches()
+            comptime for width in [1, TOPK_LANES, MAX_TOPK]:
+                if _tile_width(k) == width:
+                    ctx.enqueue_function[select_topk_runs[D, width]](
+                        raw,
+                        bits,
+                        selected.value() if selected else self._other_ids,
+                        UInt64(0),
+                        UInt32(bit_offset),
+                        UInt32(0),
+                        UInt32(self._rows),
+                        flags,
+                        UInt32(groups),
+                        UInt32(k),
+                        UInt32(0),
+                        self.keys,
+                        self.ids,
+                        grid_dim=groups,
+                        block_dim=TOPK_LANES,
+                    )
+                    scope.record_launches()
             while groups > 1:
                 var merged = (groups + 1) // 2
                 ctx.enqueue_function[merge_topk_runs](

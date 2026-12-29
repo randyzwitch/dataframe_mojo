@@ -137,6 +137,7 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             "tuple_semi",
             "tuple_anti",
             "signed_short_semi",
+            "plain_utf8_membership",
         ]:
             var by = expected.columns()
             var ordered = expected.sort(by)
@@ -522,6 +523,21 @@ def check_analytics() raises -> Int:
     fails += check("hour", tm.lazy().select(col("t").dt().hour()))
     var l = DataFrame([Series("k", Column[Int32]([1, 2, 3]))])
     var r = DataFrame([Series("k", Column[Int32]([2, 3, 4]))])
+    var words = DataFrame([Series("word", StringColumn(["é", "東京", "", "é"]))])
+    var lookup = DataFrame(
+        [
+            Series("word", StringColumn(["", "é"])),
+            Series("n", Column[Int32]([1, 2])),
+        ]
+    )
+    fails += check(
+        "plain_utf8_join",
+        words.lazy().join(lookup.lazy(), on=["word"], how="left"),
+    )
+    fails += check(
+        "plain_utf8_membership",
+        words.lazy().join(lookup.lazy(), on=["word"], how="semi"),
+    )
     var small_left = DataFrame(
         [
             Series("k", Column[Int8]([-128, -1, 0, 127])),
@@ -1433,6 +1449,25 @@ def check_partitions() raises -> Int:
     fails += check("array_sd", array_seq.lazy().select(x.arr().std()))
     fails += check("frame_cardinality", times.lazy().n_unique())
     fails += check("key_cardinality", times.lazy().n_unique(["g", "t"]))
+    var labels_by_market = DataFrame(
+        [
+            Series("city", StringColumn(["東京", "Paris", "東京", "", "Paris"])),
+            Series("bucket", StringColumn(["a", "b", "a", "b", "a"])),
+            times.column("x"),
+        ]
+    )
+    fails += check(
+        "plain_group_total",
+        labels_by_market.lazy()
+        .group_by("city", maintain_order=True)
+        .agg([x.sum()]),
+    )
+    fails += check(
+        "plain_group_pairs",
+        labels_by_market.lazy()
+        .group_by(["city", "bucket"], maintain_order=True)
+        .agg([x.sum().alias("total"), x.count().alias("n")]),
+    )
     var grouped = DataFrame([times.column("g"), times.column("x")])
     fails += check(
         "group_median",
@@ -1473,6 +1508,22 @@ def check_partitions() raises -> Int:
     fails += check(
         "base64",
         text.lazy().select(s.encode("base64")),
+    )
+    var encoded_rows = DataFrame(
+        [Series("s", StringColumn(["AA==", " Zm9v\n", "!", "", "/w=="]))]
+    )
+    var encoded_bytes = DataFrame(
+        [encoded_rows.column("s").with_dtype(DataType.BINARY)]
+    )
+    fails += check(
+        "text_unbase64",
+        encoded_rows.lazy().select(s.decode("base64", strict=False)),
+    )
+    fails += check(
+        "binary_unbase64",
+        encoded_bytes.lazy().select(
+            col("s").bin().decode("base64", strict=False)
+        ),
     )
     fails += check("array_dot", array_seq.lazy().select(x.arr().dot(x)))
     var arr_f32 = DataFrame(
@@ -1658,6 +1709,24 @@ def check_partitions() raises -> Int:
         "seeded_clock_rank",
         observations.lazy().select(
             x.rolling_rank_by("t", "2d", "random", seed=42)
+        ),
+    )
+    fails += check(
+        "double_time_sum",
+        quotes_window.lazy().select(x.rolling_sum_by("t", "2d", "both", 0)),
+    )
+    fails += check(
+        "double_time_mean",
+        quotes_window.lazy().select(x.rolling_mean_by("t", "1mo", "right", 1)),
+    )
+    var mixed_clock = quotes_window.take([3, 0, 2, 1, 4])
+    fails += check(
+        "unordered_time_features",
+        mixed_clock.lazy().with_columns(
+            [
+                x.rolling_mean_by("t", "2d").alias("avg"),
+                x.rolling_sum_by("t", "2d").alias("total"),
+            ]
         ),
     )
     fails += check(
@@ -2129,6 +2198,17 @@ def check_partitions() raises -> Int:
         times.lazy().unique(
             ["g"], keep="first", order_by=["x", "t"], maintain_order=True
         ),
+    )
+    var counters = DataFrame([Series("x", Column[UInt32]([1, 2, 3, 4, 5]))])
+    var small_counts = DataFrame([Series("x", Column[Int8]([1, 2, 3, 4, 5]))])
+    fails += check("counter_skew", counters.lazy().select(x.skew()))
+    fails += check(
+        "counter_rolling_kurtosis",
+        counters.lazy().select(x.rolling_kurtosis(3, center=True)),
+    )
+    fails += check("small_kurtosis", small_counts.lazy().select(x.kurtosis()))
+    fails += check(
+        "small_rolling_skew", small_counts.lazy().select(x.rolling_skew(3))
     )
     fails += check("integer_skew", times.lazy().select(x.skew()))
     fails += check("integer_kurtosis", times.lazy().select(x.kurtosis()))
@@ -2618,6 +2698,23 @@ def check_partitions() raises -> Int:
     fails += check(
         "dated_sum", dated_vec.lazy().select(x.ewm_sum_by(col("t"), "2d"))
     )
+    var event_clock = DataFrame(
+        [
+            vec.column("x"),
+            Series(
+                "t",
+                Column[Int64](
+                    [1730615400000, 1730611800000, 1730611800000, 1730617200000]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+        ]
+    )
+    fails += check(
+        "event_mean", event_clock.lazy().select(x.ewm_mean_by("t", "1h"))
+    )
+    fails += check(
+        "event_sum", event_clock.lazy().select(x.ewm_sum_by(col("t"), "1h"))
+    )
     fails += check(
         "replace_day",
         grid.lazy().select(col("day").dt().replace(day=lit(Int64(7)))),
@@ -3085,6 +3182,28 @@ def check_public_forms() raises -> Int:
     )
     fails += check("api_row_sum", rows.select(x.rolling_sum(3, 1)))
     fails += check("api_row_mean", rows.select(x.rolling_mean(3, 1)))
+    var readings = DataFrame(
+        [
+            Series(
+                "f",
+                Column[Float32](
+                    [2, 1, 4, 5, 3], [True, False, True, True, True]
+                ),
+            ),
+            Series("d", Column[Float64]([1e22, 1, -1e22, 3, 2])),
+        ]
+    )
+    fails += check(
+        "rolling_float_sum_alias",
+        readings.lazy().select(col("f").rolling_sum(3, 1).alias("total")),
+    )
+    fails += check(
+        "rolling_float_mean",
+        readings.lazy().select(col("f").rolling_mean(4, 2, center=True)),
+    )
+    fails += check(
+        "rolling_double_sum", readings.lazy().select(col("d").rolling_sum(3, 1))
+    )
     fails += check("api_horizontal_max", rows.select(max_horizontal(x, y)))
     var flags = DataFrame(
         [

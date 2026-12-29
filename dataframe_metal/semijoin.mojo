@@ -28,8 +28,8 @@ from .accelerator.gpu.semijoin import (
 )
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
-from .equijoin_inputs import JoinInputs, _encode_join_windows
-from .equijoin_plan import _key_supported
+from .equijoin_inputs import JoinInputs, _JoinLabels, _encode_join_windows
+from .equijoin_plan import _key_supported, needs_join_labels
 from .ticket_sort import sort_tickets, ticket_capacity
 from .row_selection import compact_row_flags, gather_row_tickets
 from .row_selection_layout import (
@@ -248,11 +248,23 @@ def _sorted_membership(
         var fields = len(plan.probe_keys)
         var planes = checked_mul(2, fields)
         var capacity = ticket_capacity(b, b)
-        # Translate dictionary domains across both complete inputs. For
-        # native keys only, keep a single sorted build and tile the probe.
+        # A pair of dictionary-backed columns needs a complete translation
+        # table. For plain text, intern only the build and look up each
+        # probe window independently in that fixed domain.
+        var labels = List[Optional[_JoinLabels]]()
+        var complete = False
+        for k in range(fields):
+            if plan.dtypes[k] == DataType.STRING:
+                if needs_join_labels(
+                    probe.column(plan.probe_keys[k])
+                ) or needs_join_labels(build.column(plan.build_keys[k])):
+                    labels.append(Optional(_JoinLabels()))
+                    continue
+                complete = True
+            labels.append(None)
         var limit = scope.info()[2]
         var width = p
-        if DataType.STRING not in plan.dtypes:
+        if not complete:
             width = min(p, 262144)
             if limit >= 0:
                 # Each field needs two code planes and at most eight
@@ -277,9 +289,15 @@ def _sorted_membership(
         var empty = ctx.enqueue_create_buffer[DType.uint8](1)
         var inputs = JoinInputs()
         for k in range(fields):
+            var left = probe.column(plan.probe_keys[k]).slice(0, width)
+            var right = build.column(plan.build_keys[k])
+            if labels[k]:
+                ref domain = labels[k].value()
+                right = domain.encode(right)
+                left = domain.encode(left, probe_only=True)
             inputs.bind_pair(
-                probe.column(plan.probe_keys[k]).slice(0, width),
-                build.column(plan.build_keys[k]),
+                left,
+                right,
                 k,
                 scope,
                 mapped,
@@ -328,8 +346,15 @@ def _sorted_membership(
                     started = Int(perf_counter_ns())
                     inputs = JoinInputs()
                     for k in range(fields):
+                        var part = probe.column(plan.probe_keys[k]).slice(
+                            base, n
+                        )
+                        if labels[k]:
+                            part = (
+                                labels[k].value().encode(part, probe_only=True)
+                            )
                         inputs._bind(
-                            probe.column(plan.probe_keys[k]).slice(base, n),
+                            part,
                             k,
                             False,
                             0,
