@@ -13,6 +13,7 @@ from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.target import METAL_SIMD32
 from std.memory import ArcPointer
 from .resident_text import ResidentText
+from .resident_double import resident_double_plan, resident_doubles
 from .resident_counts import (
     direct_count,
     separate_counts,
@@ -634,6 +635,24 @@ struct ResidentFrame(Movable):
     ) raises -> DataFrame:
         """Compute one row of ordinary summaries and grouped pairs of measures."""
         var filtered = Bool(self._filters) or Bool(predicate)
+        var doubles = resident_double_plan(self._schema, expressions)
+        if doubles:
+            var selection = Optional[ResidentPredicate]()
+            if filtered:
+                var filters = self._filters.copy()
+                if predicate:
+                    filters.append(predicate.value().copy())
+                selection = resident_predicate(self._schema, filters)
+                if not selection:
+                    raise Error("Unsupported resident Float64 filter")
+            return resident_doubles(
+                self._scope,
+                self._columns,
+                self._text,
+                self._rows,
+                doubles.value(),
+                selection,
+            )
         var counts = separate_counts(self._schema, expressions, filtered)
         if filtered:
             var predicates = self._filters.copy()
