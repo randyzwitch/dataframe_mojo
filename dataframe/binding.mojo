@@ -15,6 +15,7 @@ from .expr import (
     RLE_ID,
     PEAK_MAX,
     PEAK_MIN,
+    RANGE_FRAME,
     NAN_MAX,
     NAN_MIN,
     ENTROPY,
@@ -576,6 +577,8 @@ def op_name(op: Int) -> String:
         return "peak_max"
     if op == PEAK_MIN:
         return "peak_min"
+    if op == RANGE_FRAME:
+        return "range_frame"
     if op == IS_DUPLICATED:
         return "is_duplicated"
     if op == ROLLING_SKEW:
@@ -2685,6 +2688,19 @@ def _bind(
                         + input.name()
                     )
                 dtype = DataType.BOOL
+            if node.op == RANGE_FRAME:
+                if (
+                    node.right < 0
+                    or node.right >= i
+                    or shapes[node.right] != ROWS
+                ):
+                    raise Error("a range frame needs a row-valued key")
+                if node.text == "count" or node.text == "count_rows":
+                    dtype = DataType.INT64
+                elif node.text == "sum":
+                    dtype = input.sum_type()
+                elif node.text == "mean":
+                    dtype = DataType.FLOAT64
             if node.op == INTERPOLATE_BY:
                 if node.right < 0 or node.right >= i:
                     raise Error("Invalid interpolate_by input")

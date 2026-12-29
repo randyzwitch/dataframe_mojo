@@ -49,9 +49,37 @@ def _table() raises -> DataFrame:
     )
 
 
+def _days() raises -> DataFrame:
+    """Dates a month apart around a leap day, timestamps hours apart, and a
+    null of each."""
+    var valid: List[Bool] = [True, True, True, False, True]
+    return DataFrame(
+        [
+            Series("id", Column[Int64]([1, 2, 3, 4, 5])),
+            Series(
+                "d", Column[Int64]([19753, 19782, 19783, 0, 19813], valid)
+            ).with_dtype(DataType.DATE),
+            Series(
+                "ts",
+                Column[Int64](
+                    [
+                        1706695200000000,
+                        1706778000000000,
+                        1706824800000000,
+                        0,
+                        1706954400000000,
+                    ],
+                    valid,
+                ),
+            ).with_dtype(DataType.datetime("us")),
+        ]
+    )
+
+
 def _frames() raises -> Dict[String, DataFrame]:
     var frames = Dict[String, DataFrame]()
     frames["t"] = _table()
+    frames["e"] = _days()
     return frames^
 
 
@@ -714,18 +742,115 @@ def test_window_errors_name_the_place() raises:
     _fails("SELECT ntile(0) OVER (ORDER BY id) FROM t", 8, "1 or more buckets")
 
 
+def test_range_frames_with_offsets() raises:
+    # A null key's frame is its peers; other keys never reach it.
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY v RANGE BETWEEN 5 PRECEDING AND 5"
+        " FOLLOWING) AS s, count(*) OVER (ORDER BY v RANGE BETWEEN 5"
+        " PRECEDING AND 5 FOLLOWING) AS c, avg(v) OVER (ORDER BY v RANGE"
+        " BETWEEN 3 FOLLOWING AND 10 FOLLOWING) AS a FROM t ORDER BY id",
+        "id,s,c,a / 1,22,3,20.0 / 2,40,2, / 3,40,2, / 4,,1, / 5,22,3,10.0 /"
+        " 6,22,3,10.0",
+    )
+    # Descending, PRECEDING means larger keys; an offset may be a fraction.
+    _gives(
+        "SELECT id, min(f) OVER (PARTITION BY g ORDER BY v DESC RANGE BETWEEN"
+        " 10 PRECEDING AND CURRENT ROW) AS m, max(f) OVER (ORDER BY f RANGE"
+        " BETWEEN 1.5 PRECEDING AND 0.5 PRECEDING) AS x FROM t ORDER BY id",
+        "id,m,x / 1,1.5,0.5 / 2,2.5, / 3,2.5,1.5 / 4,4.0,3.0 / 5,0.5, /"
+        " 6,3.0,2.5",
+    )
+    _gives(
+        "SELECT id, nth_value(v, 2) OVER (ORDER BY v RANGE BETWEEN CURRENT"
+        " ROW AND UNBOUNDED FOLLOWING) AS n, nth_value(f, 2 IGNORE NULLS) OVER"
+        " (ORDER BY id) AS m, first_value(f IGNORE NULLS) OVER (ORDER BY v"
+        " RANGE BETWEEN 10 PRECEDING AND 10 FOLLOWING) AS fv FROM t ORDER BY"
+        " id",
+        "id,n,m,fv / 1,20,,0.5 / 2,20,,1.5 / 3,20,2.5,1.5 / 4,,2.5,4.0 /"
+        " 5,7,2.5,0.5 / 6,10,2.5,0.5",
+    )
+
+
+def test_range_frame_edges_overflow_as_their_key_would() raises:
+    var found = String("no error")
+    try:
+        _ = sql(
+            "SELECT sum(v) OVER (ORDER BY v RANGE BETWEEN 2147483647 FOLLOWING"
+            " AND UNBOUNDED FOLLOWING) FROM t",
+            _frames(),
+        ).collect()
+    except error:
+        found = String(error)
+    assert_true("the frame edge 5 + 2147483647 is outside" in found, found)
+
+
+def test_range_frames_over_dates() raises:
+    # A month before March 31 is February 29; a number is days.
+    _gives(
+        "SELECT id, count(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL 1 MONTH"
+        " PRECEDING AND CURRENT ROW) AS c, sum(id) OVER (ORDER BY d RANGE"
+        " BETWEEN 1 PRECEDING AND 30 FOLLOWING) AS s, sum(id) OVER (ORDER BY"
+        " ts DESC RANGE BETWEEN INTERVAL 13 HOUR PRECEDING AND CURRENT ROW)"
+        " AS t FROM e ORDER BY id",
+        "id,c,s,t / 1,1,6,1 / 2,2,5,5 / 3,2,10,3 / 4,1,4,4 / 5,3,5,5",
+    )
+    var lazy = sql(
+        "SELECT id, sum(id) OVER (ORDER BY d RANGE BETWEEN INTERVAL 1 MONTH"
+        " PRECEDING AND CURRENT ROW) AS s FROM e ORDER BY id",
+        _frames(),
+    )
+    assert_equal(
+        to_csv_string(lazy.collect()), "id,s\n1,1\n2,3\n3,5\n4,4\n5,10\n"
+    )
+
+
+def test_groups_frames() raises:
+    # Rows whose ORDER BY is null are one group like any other.
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY g GROUPS BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW) AS s, count(v) OVER (ORDER BY g, v GROUPS BETWEEN"
+        " CURRENT ROW AND 1 FOLLOWING) AS c FROM t ORDER BY id",
+        "id,s,c / 1,50,3 / 2,50,3 / 3,50,3 / 4,55,1 / 5,55,1 / 6,12,1",
+    )
+
+
 def test_window_forms_not_supported_yet_are_named() raises:
     _fails(
-        "SELECT sum(v) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND"
+        "SELECT sum(v) OVER (ORDER BY id, v RANGE BETWEEN 1 PRECEDING AND"
         " CURRENT ROW) FROM t",
         20,
-        "RANGE frames with an offset are not supported yet",
+        "needs exactly one ORDER BY expression",
     )
     _fails(
-        "SELECT sum(v) OVER (ORDER BY id GROUPS BETWEEN 1 PRECEDING AND"
+        "SELECT sum(v) OVER (ORDER BY g RANGE BETWEEN 1 PRECEDING AND"
         " CURRENT ROW) FROM t",
-        20,
-        "GROUPS frames are not supported yet",
+        30,
+        "needs a number, date or timestamp to order by",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY v RANGE BETWEEN INTERVAL 1 DAY"
+        " PRECEDING AND CURRENT ROW) FROM t",
+        46,
+        "an INTERVAL frame offset needs a date or timestamp",
+    )
+    _fails(
+        "SELECT sum(id) OVER (ORDER BY ts RANGE BETWEEN 1 PRECEDING AND"
+        " CURRENT ROW) FROM e",
+        48,
+        "a RANGE frame over timestamps needs INTERVAL offsets",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY v RANGE BETWEEN v PRECEDING AND"
+        " CURRENT ROW) FROM t",
+        46,
+        "a RANGE frame offset other than a number or INTERVAL literal is"
+        " not supported yet",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY v GROUPS BETWEEN 1.5 PRECEDING AND"
+        " CURRENT ROW) FROM t",
+        47,
+        "a frame's offset must be a whole number",
     )
     _fails(
         "SELECT median(v) OVER (ORDER BY id) FROM t",
@@ -742,18 +867,6 @@ def test_window_forms_not_supported_yet_are_named() raises:
         " PRECEDING) FROM t",
         8,
         "MEDIAN over a frame that is part of the partition is not supported",
-    )
-    _fails(
-        "SELECT nth_value(v, 2) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW"
-        " AND UNBOUNDED FOLLOWING) FROM t",
-        8,
-        "NTH_VALUE over a RANGE frame that starts at the current row is not"
-        " supported yet",
-    )
-    _fails(
-        "SELECT nth_value(v, 2 IGNORE NULLS) OVER (ORDER BY id) FROM t",
-        8,
-        "NTH_VALUE with IGNORE NULLS is not supported yet",
     )
     _fails(
         "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"

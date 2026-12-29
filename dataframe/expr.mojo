@@ -730,6 +730,10 @@ comptime SAMPLE_PERMUTATION = 16
 comptime RLE_ID = 403
 comptime PEAK_MAX = 404
 comptime PEAK_MIN = 405
+# A function over frames bounded by values of the sorted key `right`
+# (window_range.mojo): text the function, text2 the two edges joined by
+# ";", integer a position (nth), min_count bit 0 a descending key.
+comptime RANGE_FRAME = 413
 
 
 def is_value_reduction(op: Int) -> Bool:
@@ -1106,6 +1110,7 @@ def is_window(op: Int) -> Bool:
         or op == EWM_BY
         or is_distinct_flag(op)
         or (op >= RLE_ID and op <= PEAK_MIN)
+        or op == RANGE_FRAME
         or is_sequence(op)
     )
 
@@ -2458,6 +2463,29 @@ struct Expr(Copyable):
         """Whether each value is a local minimum, less than both its
         neighbours; see `peak_max` for the ends, NaN and nulls."""
         return self._window(PEAK_MIN)
+
+    def _range_frame(
+        self,
+        key: Self,
+        function: String,
+        first: String,
+        last: String,
+        descending: Bool,
+        position: Int = 0,
+    ) -> Self:
+        """`function` of this expression over each row's frame: the rows
+        whose `key` lies between the edges `first` and `last` measured from
+        the row's own key (see window_range.mojo for the edges and
+        functions). The rows must be in order of `key` within each
+        partition, nulls together at one end, as the SQL window frames
+        that use this arrange."""
+        var result = self._binary(key, RANGE_FRAME)
+        ref node = result._nodes[len(result._nodes) - 1]
+        node.text = function
+        node.text2 = first + ";" + last
+        node.integer = Int64(position)
+        node.min_count = Int(descending)
+        return result^
 
     def repeat_by(self, by: Self) -> Self:
         """Each value repeated `by` times as a list (a null value gives a
