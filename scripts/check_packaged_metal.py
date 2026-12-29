@@ -102,6 +102,10 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":
             "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_resident_double_reductions_packed_windows":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_metal_resident_double_reductions_sensitive_totals":
+            "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_chain_shared_mask_reordered_fields_and_exact_partials":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_chain_programs_nulls_declines_and_empty":
