@@ -3220,6 +3220,25 @@ def check_validity() raises -> Int:
         "pair_chained",
         pairs.lazy().filter(~b).filter(col("x") > 1).select_exprs(stats),
     )
+    var moments: List[Expr] = [
+        col("x").var(0).alias("population"),
+        col("x").std(0).alias("spread"),
+        col("y").var(1).alias("sample"),
+        col("x").sum().alias("total"),
+    ]
+    fails += check(
+        "moment_text",
+        pairs.lazy()
+        .filter(col("item").str().contains("^(aa|bb)$"))
+        .select_exprs(moments),
+    )
+    fails += check(
+        "moment_mixed",
+        pairs.lazy().filter(prefix | (col("x") == 5)).select_exprs(moments),
+    )
+    fails += check(
+        "moment_wide_null", pairs.lazy().filter(~b).select_exprs(moments)
+    )
     return fails
 
 

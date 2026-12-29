@@ -119,13 +119,35 @@ def finish_global_moments_math(
         (scan.integers.copy(), scan.floating.copy(), scan.counts.copy()),
         scan.extrema,
     )
-    var columns = List[Series]()
-    var sources = moment_output_sources(plan.outputs)
-    var cached = List[Optional[Float64]](
-        length=len(plan.outputs), fill=Optional[Float64]()
+    var is_float = List[Bool]()
+    for field in bundle.fields:
+        is_float.append(field.dtype == DataType.FLOAT32)
+    return finish_moment_outputs(
+        plan.outputs,
+        ordinary,
+        scan.moment_data,
+        scan.counts,
+        is_float,
+        cpu_compatible,
     )
-    for i in range(len(plan.outputs)):
-        ref output = plan.outputs[i]
+
+
+def finish_moment_outputs(
+    outputs: List[MomentOutput],
+    ordinary: DataFrame,
+    moment_data: List[List[Int128]],
+    counts: List[Int],
+    is_float: List[Bool],
+    cpu_compatible: Bool,
+) raises -> DataFrame:
+    """Center once, after all blocks and input windows have been merged."""
+    var columns = List[Series]()
+    var sources = moment_output_sources(outputs)
+    var cached = List[Optional[Float64]](
+        length=len(outputs), fill=Optional[Float64]()
+    )
+    for i in range(len(outputs)):
+        ref output = outputs[i]
         if output.op != VAR and output.op != STD:
             columns.append(ordinary.column(output.name).copy())
             continue
@@ -136,14 +158,12 @@ def finish_global_moments_math(
             var field = output.field
             if (
                 field < 0
-                or field >= len(scan.moment_data)
-                or len(scan.moment_data[field]) != 28
+                or field >= len(moment_data)
+                or len(moment_data[field]) != 28
             ):
                 raise Error("Metal moment result does not match its schema")
-            ref data = scan.moment_data[field]
-            var floating = (
-                plan.selected.bundle.fields[field].dtype == DataType.FLOAT32
-            )
+            ref data = moment_data[field]
+            var floating = is_float[field]
             var sums = List[Int128]()
             var squares = List[Int128]()
             for bin in range(9 if floating else 2):
@@ -153,7 +173,7 @@ def finish_global_moments_math(
             answer = finish_variance(
                 sums,
                 squares,
-                scan.counts[field],
+                counts[field],
                 Int(output.parameter),
                 -149 if floating else 0,
                 False,
@@ -162,13 +182,13 @@ def finish_global_moments_math(
             if cpu_compatible and answer:
                 require_cpu_moment_compatibility(
                     sums,
-                    scan.counts[field],
+                    counts[field],
                     Int(output.parameter),
                     -149 if floating else 0,
                     answer.value(),
                 )
                 if answer.value() != 0:
-                    require_cpu_moment_precision(squares, scan.counts[field])
+                    require_cpu_moment_precision(squares, counts[field])
             cached[i] = answer.copy()
         if answer and output.op == STD:
             answer = sqrt(answer.value())
