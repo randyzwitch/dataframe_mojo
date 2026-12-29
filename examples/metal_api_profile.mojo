@@ -2999,6 +2999,28 @@ def check_public_forms() raises -> Int:
     )
     fails += check("api_row_sum", rows.select(x.rolling_sum(3, 1)))
     fails += check("api_row_mean", rows.select(x.rolling_mean(3, 1)))
+    var readings = DataFrame(
+        [
+            Series(
+                "f",
+                Column[Float32](
+                    [2, 1, 4, 5, 3], [True, False, True, True, True]
+                ),
+            ),
+            Series("d", Column[Float64]([1e22, 1, -1e22, 3, 2])),
+        ]
+    )
+    fails += check(
+        "rolling_float_sum_alias",
+        readings.lazy().select(col("f").rolling_sum(3, 1).alias("total")),
+    )
+    fails += check(
+        "rolling_float_mean",
+        readings.lazy().select(col("f").rolling_mean(4, 2, center=True)),
+    )
+    fails += check(
+        "rolling_double_sum", readings.lazy().select(col("d").rolling_sum(3, 1))
+    )
     fails += check("api_horizontal_max", rows.select(max_horizontal(x, y)))
     var flags = DataFrame(
         [
