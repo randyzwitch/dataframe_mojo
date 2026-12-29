@@ -220,6 +220,12 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_validation_empty_and_late_fanout_budget":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_filtered_double_topk_profile_uses_ranked_tickets":
+            "tests.execution_modes.test_metal_topk",
+        "test_metal_topk_native_order_for_snapshots_and_scans":
+            "tests.execution_modes.test_metal_topk",
+        "test_metal_resident_large_topk_keeps_original_tickets":
+            "tests.execution_modes.test_metal_topk",
         "test_metal_equijoin_output_windows_split_duplicate_ranges":
             "tests.execution_modes.test_metal_equijoin_pairs",
         "test_metal_filtered_topk_budget_replays_after_partial_ranking":

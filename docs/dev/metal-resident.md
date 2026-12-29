@@ -189,7 +189,7 @@ because the snapshot has no host execution fallback.
 
 A filtered collection can compare a temporal column with a literal
 of exactly the same type, including unit and time zone. Float64 payloads
-retain their original bits. Arithmetic summaries and Top-K keys still use Int32, Int64
+retain their original bits. General arithmetic summaries use Int32, Int64
 or Float32. Direct row and validity counts work across snapshot types. Project just the columns you need before constructing it. Pass one expression or
 a list to `select` for a one-row result. Give each output a distinct name.
 A single scan can summarize up to four distinct numeric values using
@@ -310,11 +310,18 @@ General summaries upload query metadata and read partials for host finishing.
 They reuse the device columns. If precision checks require CPU evaluation,
 the snapshot raises an error. Use the original frame for CPU evaluation.
 
-`topk_indices` accepts an Int32, Int64 or Float32 key and a limit
-from 1 through 128. It defaults to descending order and nulls first.
+`topk_indices` accepts a signed or unsigned integer through 64 bits,
+Float16, Float32, Float64, Date, Datetime, Duration or Time. Temporal keys
+use their stored ticks. The limit ranges from 1 through 1,024. It defaults to descending order and nulls first.
 Set `descending=False` or `nulls_last=True` as needed. Equal keys keep
-their original order. Float32 NaNs rank above numbers, while positive and
+their original order. Floating-point NaNs rank above numbers, while positive and
 negative zero tie. The indices refer to the complete snapshot.
+
+Ranking reserves 24 bytes per candidate across two sets of runs. Each
+group keeps up to K candidates, capped by the snapshot length. There are
+at most 128 groups, one per 128 rows for K up to 128 or per 1,024 rows
+for larger K. Budget separately for the filter mask, index readback and
+any projected fields.
 
 Use `snapshot.topk("score", 10, columns=["id", "when"])` to retrieve
 the winning rows in rank order. Filter and sort keys can stay out of the
