@@ -104,7 +104,11 @@ from dataframe.kernels.wide_bits import (
 from dataframe.series import Series
 from dataframe.text.bytes import _Bytes
 from dataframe.storage.string import StringColumn
-from dataframe.vector.column_data_collection import append_raw, raw_series
+from dataframe.vector.column_data_collection import (
+    RawValues,
+    append_raw,
+    raw_series,
+)
 from dataframe.vector.types import (
     PHYSICAL_BOOL,
     PHYSICAL_INT128,
@@ -2011,11 +2015,11 @@ struct _OrderedBuffer(Movable):
     var key_batches: List[Series]
     var keys: Optional[Series]
     # Rows taken straight from vectors (`add_vector`): fixed-width values
-    # appended as raw bytes of their storage type, a packed validity bitmap
+    # appended in a list of their storage type, a packed validity bitmap
     # (empty while every row is valid), and their count. They follow every
     # batch, in input order; a batch added after them moves them into a
     # batch of their own first.
-    var raw: List[UInt8]
+    var raw: RawValues
     var raw_bits: List[UInt8]
     var raw_physical: Int
     var raw_rows: Int
@@ -2035,7 +2039,7 @@ struct _OrderedBuffer(Movable):
         self.keys = None
         self.starts = List[Int]()
         self.rows = List[Int]()
-        self.raw = List[UInt8]()
+        self.raw = RawValues()
         self.raw_bits = List[UInt8]()
         self.raw_physical = 0
         self.raw_rows = 0
@@ -2056,8 +2060,8 @@ struct _OrderedBuffer(Movable):
         ordinal 0 when `ordinals` is empty) and sequence number
         `first + k`, copied straight from the vector: values of a
         fixed-width number type that is `dtype`'s storage (`storage`) are
-        appended as raw bytes through the vector's selection, the only copy
-        they need. False, taking nothing, for any other vector (strings,
+        appended in that type through the vector's selection, the only
+        copy they need. False, taking nothing, for any other vector (strings,
         Booleans, categorical codes, nested values): the caller adds those
         as a column (`add`)."""
         var size = physical_size(format.physical)
@@ -2118,16 +2122,15 @@ struct _OrderedBuffer(Movable):
         """The rows taken from vectors as one batch, after every other."""
         if self.raw_rows == 0:
             return
+        var bits = List[UInt8]()
+        swap(bits, self.raw_bits)
         self.batches.append(
             raw_series(
-                self.raw,
-                self.raw_bits,
-                self.raw_physical,
+                self.raw.take(),
+                bits^,
                 Series.full_null("", self.raw_type, 0),
             )
         )
-        self.raw = List[UInt8]()
-        self.raw_bits = List[UInt8]()
         self.raw_rows = 0
 
     def add(
