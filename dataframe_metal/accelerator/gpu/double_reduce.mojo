@@ -13,8 +13,10 @@ comptime ROWS_PER_PARTIAL = 128
 comptime NONFINITE = 4095
 comptime TOTAL = UInt32(1)
 comptime EXTREMA = UInt32(2)
-# The resident filter supplies one bit per row instead of a byte.
+# The resident filter can supply a packed bit or a UInt32 per row.
+# The latter shares the numeric summary grid's existing selection.
 comptime PACKED_SELECTION = UInt32(8)
+comptime WORD_SELECTION = UInt32(16)
 
 
 @always_inline
@@ -109,6 +111,11 @@ def _partials(
         if predicate & 4 and not keep[unsafe_offset=at]:
             continue
         if predicate & PACKED_SELECTION and not _valid(keep, 0, at):
+            continue
+        if (
+            predicate & WORD_SELECTION
+            and not keep.unsafe_bitcast[UInt32]()[unsafe_offset=at]
+        ):
             continue
         var missing = UInt32(0)
         if (predicate | measure) & 1 and not _valid(left, left_offset, at):

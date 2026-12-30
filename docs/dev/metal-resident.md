@@ -121,8 +121,9 @@ serve as numeric ranking keys or arithmetic operands.
 
 A single `select` can summarize up to four Float64 columns with direct
 `sum`, `mean`, `min`, `max`, `nan_min`, `nan_max`, `arg_min`, `arg_max`,
-`count`, `len` and `null_count` expressions. Use a separate select for
-other measurement types. Positions refer to the filtered result and
+`count`, `len` and `null_count` expressions. These can share one result with
+Int32, Int64 and Float32 summaries, supported covariance and correlation
+pairs, and direct counts on any snapshot field. Positions refer to the filtered result and
 include selected null rows. Equal extrema keep the first position.
 
 ```mojo
@@ -132,8 +133,21 @@ var stats = snapshot.filter(col("units") > 0).select(
 )
 ```
 
-Metal shares a packed selection across fields and sends back partial
-results for at most 128 rows each. The largest partial uses five
+For example, a single call can return both a price and a unit count.
+
+```mojo
+var report = snapshot.filter(col("units") > 0).select([
+    price.mean().alias("mean_price"),
+    col("units").sum().alias("units_sold"),
+    price.null_count().alias("missing_prices"),
+])
+```
+
+Metal computes each selection once per window. Float64 fields, direct
+counts and pairs can share a packed selection. If the query also needs
+the ordinary numeric grid, each consumer reads the same UInt32 flags.
+The window budget covers the selection and the largest sequential
+consumer. Float64 returns partial results for at most 128 rows each. The largest partial uses five
 64-bit words on the device and five on the host. Windows shrink to fit
 the remaining budget. No measurement column is downloaded.
 
