@@ -2514,3 +2514,146 @@ def test_metal_resident_windowed_float_proof() raises:
     assert_equal(
         view.select(col("f").count()).item(0, "f").int64(), Int64(8193)
     )
+
+
+# requires: metal
+def test_metal_resident_sum_minimum_scratch() raises:
+    var a = List[Int32]()
+    var b = List[Int64]()
+    var f = List[Float32]()
+    var valid = List[Bool]()
+    for i in range(1030):
+        a.append(Int32(i % 23 - 9))
+        b.append(Int64(i % 17 - 8) * 4294967297)
+        f.append(Float32(i % 11 - 4) * 0.25)
+        valid.append(i % 11 != 0)
+    var frame = DataFrame(
+        [
+            Series("x", Column[Int32](a^, valid)),
+            Series("y", Column[Int64](b^, valid)),
+            Series("f", Column[Float32](f^, valid)),
+        ]
+    ).slice(3, 1025)
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    for name in ["x", "y", "f"]:
+        var width = 12 if name == "f" else 20
+        var limit = live + 2 * width + 1
+        var limited = ResidentFrame(frame, memory_limit_bytes=limit)
+        var x = col(name)
+        var keep = x > 0
+        if name == "f":
+            keep = x > 0.0
+        var measure = x.sum(min_count=300).alias("total")
+        var before = limited.transfers()
+        var actual = limited.select(measure, predicate=keep.copy())
+        var expected = (
+            frame.lazy().filter(keep).select(measure).collect(engine="cpu")
+        )
+        assert_true(actual.equals(expected), name)
+        assert_true(not actual.item(0, "total").is_null())
+        var after = limited.transfers()
+        assert_equal(after[0], before[0])
+        assert_equal(after[1] - before[1], 5 * width)
+        assert_equal(after[2] - before[2], 5)
+        assert_true(
+            limited.select(x.sum(min_count=1026)).item(0, name).is_null()
+        )
+        assert_true(
+            limited.select(x.sum()).equals(
+                frame.lazy().select(x.sum()).collect(engine="cpu")
+            )
+        )
+        assert_equal(limited.memory_info().live_reserved, live)
+        assert_true(limited.memory_info().peak_reserved <= limit)
+        var tiny = ResidentFrame(frame, memory_limit_bytes=limit - 1)
+        var launches = tiny.transfers()[2]
+        with assert_raises(contains="budget"):
+            _ = tiny.select(measure)
+        assert_equal(tiny.transfers()[2], launches)
+        assert_equal(tiny.memory_info().live_reserved, live)
+    var wide = List[Int64](length=257, fill=0)
+    wide[0] = Int64.max
+    wide[256] = 1
+    var overflow = ResidentFrame(
+        DataFrame([Series("b", Column[Int64](wide^))]),
+        memory_limit_bytes=257 * 8 + 41,
+    )
+    with assert_raises(contains="overflow"):
+        _ = overflow.select(col("b").sum())
+    assert_equal(
+        overflow.select(col("b").sum(), predicate=col("b") < 2)
+        .item(0, "b")
+        .int64(),
+        Int64(1),
+    )
+
+
+# requires: metal
+def test_metal_resident_numeric_grid_windows() raises:
+    var values = List[Int32]()
+    var floats = List[Float32]()
+    var valid = List[Bool]()
+    var keys = List[Int64]()
+    for i in range(8200):
+        values.append(Int32(i % 23 - 9))
+        floats.append(Float32(i % 11 - 4) * 0.25)
+        valid.append(i % 7 != 1)
+        keys.append(Int64(i % 29 - 11))
+    var frame = DataFrame(
+        [
+            Series("x", Column[Int32](values^, valid)),
+            Series("f", Column[Float32](floats^, valid)),
+            Series("k", Column[Int64](keys^)),
+        ]
+    ).slice(5, 8193)
+    var x = col("x")
+    var f = col("f")
+    var keep = col("k") > 0
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    var limited = ResidentFrame(frame, memory_limit_bytes=live + 8192)
+    from dataframe import Expr
+
+    var fields: List[Expr] = [
+        x.sum().alias("sum"),
+        x.min().alias("min"),
+        f.mean().alias("avg"),
+        f.max().alias("max"),
+    ]
+    for moments in range(2):
+        if moments:
+            fields.append(x.var(1).alias("var"))
+        for filtered in [False, True]:
+            var expected = frame.lazy()
+            if filtered:
+                expected = expected.filter(keep)
+            var reference = expected.select_exprs(fields).collect(engine="cpu")
+            var before = limited.transfers()
+            var got = limited.filter(keep).select(
+                fields
+            ) if filtered else limited.select(fields)
+            assert_true(limited.transfers()[2] - before[2] > 1)
+            assert_equal(got.columns(), reference.columns())
+            for name in got.columns():
+                if name == "var":
+                    assert_true(
+                        abs(
+                            got.item(0, name).float64()
+                            - reference.item(0, name).float64()
+                        )
+                        < 1e-10
+                    )
+                else:
+                    assert_true(
+                        got.column(name).equals(reference.column(name)), name
+                    )
+            assert_equal(limited.memory_info().live_reserved, live)
+            assert_true(limited.memory_info().peak_reserved <= live + 8192)
+    var none = limited.filter(col("k") > 100).select(fields)
+    assert_true(none.item(0, "max").is_null())
+    assert_true(none.item(0, "var").is_null())
+    var small = ResidentFrame(frame, memory_limit_bytes=live + 128)
+    var launches = small.transfers()[2]
+    with assert_raises(contains="budget"):
+        _ = small.filter(keep).select(fields)
+    assert_equal(small.transfers()[2], launches)
+    assert_equal(small.memory_info().live_reserved, live)

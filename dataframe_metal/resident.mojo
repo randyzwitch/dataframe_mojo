@@ -58,6 +58,7 @@ from .moment_reduce import moment_masks, finish_global_moments_math
 from .predicate_plan import plan_predicates, PredicateComposition
 from .accelerator.gpu.query_scope import Scope, ScopeMemory
 from .accelerator.gpu.reduction_inputs import HandoffTimings, _partials
+from .accelerator.gpu.filter_sum import BLOCK_SIZE
 from .accelerator.gpu.typed_storage import (
     NativeColumn,
     NativeColumnAny,
@@ -628,6 +629,11 @@ struct ResidentFrame(Movable):
             for name in bundle.inputs:
                 if name in self._columns:
                     views[name] = self._columns[name].view(start, rows)
+            # A predicate on a different column can be the only user of
+            # that input. It must move to the same slice as the measures.
+            ref key = bundle.predicate.filter_column
+            if not selection and key not in views and key in self._columns:
+                views[key] = self._columns[key].view(start, rows)
         return _scan[
             True,
             True,
@@ -1076,6 +1082,57 @@ struct ResidentFrame(Movable):
             columns.append(outputs[expression._name].copy())
         return DataFrame(columns^)
 
+    def _ordinary_scan[
+        moments: Bool
+    ](
+        self,
+        binding: PredicateComposition,
+        mask: UInt32 = 0,
+        proof: UInt32 = UInt32.max,
+        selection: Optional[DeviceBuffer[DType.uint32]] = None,
+    ) raises -> ComposedScan:
+        # A numeric predicate can execute inside the field grid. Keep it
+        # fused when the full grid would exceed the remaining reservation.
+        var live, _, budget = self._scope.info()
+        if (
+            not self._rows
+            or selection
+            or budget < 0
+            or resident_scan_bytes(
+                binding.bundle, binding.program, moments, self._rows
+            )
+            <= budget - live
+        ):
+            return self._summary_scan[moments](binding, mask, proof, selection)
+        var low = 1
+        var high = self._rows
+        _ = self._scope.check(
+            resident_scan_bytes(binding.bundle, binding.program, moments, 1)
+        )
+        while low < high:
+            var mid = low + (high - low + 1) // 2
+            if (
+                resident_scan_bytes(
+                    binding.bundle, binding.program, moments, mid
+                )
+                <= budget - live
+            ):
+                low = mid
+            else:
+                high = mid - 1
+        var carry = Optional[ComposedScan]()
+        for start in range(0, self._rows, low):
+            var part = self._summary_scan[moments](
+                binding,
+                mask,
+                proof,
+                start=start,
+                rows=min(low, self._rows - start),
+                carry=carry^,
+            )
+            carry = part^
+        return carry.take()
+
     def _ordinary_summaries(
         self,
         var region: LazyFrame,
@@ -1129,7 +1186,7 @@ struct ResidentFrame(Movable):
         if moments:
             ref plan = moments.value()
             var masks = moment_masks(plan)
-            var scan = self._summary_scan[True](
+            var scan = self._ordinary_scan[True](
                 plan.selected, masks[0], masks[1], selection
             )
             result = finish_global_moments_math(plan, scan, cpu_compatible=True)
@@ -1138,7 +1195,7 @@ struct ResidentFrame(Movable):
             if not matched:
                 raise Error("Unsupported resident summary")
             ref plan = matched.value()
-            var scan = self._summary_scan[False](plan, selection=selection)
+            var scan = self._ordinary_scan[False](plan, selection=selection)
             result = finish_composition(
                 plan.bundle,
                 (
@@ -1184,44 +1241,68 @@ struct ResidentFrame(Movable):
             return _sum_frame(plan, 0, 0, 0)
         # Launchers use two partial arrays, one count array and a dummy bitmap.
         # Keep both device and host copies charged until the final wait.
-        var parts = _partials(owner.length)
-        var bytes = parts * (12 if plan.dtype == DataType.FLOAT32 else 20)
-        var scratch = _NativeReservation(
-            self._scope, 2 * bytes + 1, staging=bytes
-        )
-        var timings = HandoffTimings()
+        var width = 12 if plan.dtype == DataType.FLOAT32 else 20
+        var live, _, budget = self._scope.info()
+        var window = owner.length
+        if (
+            budget >= 0
+            and 2 * width * _partials(owner.length) + 1 > budget - live
+        ):
+            _ = self._scope.check(2 * width + 1)
+            window = ((budget - live - 1) // (2 * width)) * BLOCK_SIZE
+        # Merge in the accumulator type. Only the final total is subject
+        # to min_count and the Int64 result range check.
         var total = Int128(0)
         var floating = Float64(0)
-        var count: Int
-        if plan.dtype == DataType.FLOAT32:
-            var result = _resident_float32_sum(
-                plan,
-                [owner._storage[NativeColumn[DType.float32]].copy()],
-                self._scope,
-                timings,
+        var count = 0
+        for start in range(0, owner.length, window):
+            var rows = min(window, owner.length - start)
+            var bytes = _partials(rows) * width
+            var scratch = _NativeReservation(
+                self._scope, 2 * bytes + 1, staging=bytes
             )
-            floating = result[0]
-            count = result[1]
-        else:
-            var result: Tuple[Int128, Int]
-            if plan.dtype == DataType.INT32:
-                result = _resident_integer_sum[DType.int32](
+            var timings = HandoffTimings()
+            if plan.dtype == DataType.FLOAT32:
+                var result = _resident_float32_sum(
                     plan,
-                    [owner._storage[NativeColumn[DType.int32]].copy()],
+                    [
+                        owner._storage[NativeColumn[DType.float32]].view(
+                            start, rows
+                        )
+                    ],
                     self._scope,
                     timings,
                 )
+                floating += result[0]
+                count += result[1]
             else:
-                result = _resident_integer_sum[DType.int64](
-                    plan,
-                    [owner._storage[NativeColumn[DType.int64]].copy()],
-                    self._scope,
-                    timings,
-                )
-            total = result[0]
-            count = result[1]
-        self._scope.record_download(bytes)
-        _ = scratch^
+                var result: Tuple[Int128, Int]
+                if plan.dtype == DataType.INT32:
+                    result = _resident_integer_sum[DType.int32](
+                        plan,
+                        [
+                            owner._storage[NativeColumn[DType.int32]].view(
+                                start, rows
+                            )
+                        ],
+                        self._scope,
+                        timings,
+                    )
+                else:
+                    result = _resident_integer_sum[DType.int64](
+                        plan,
+                        [
+                            owner._storage[NativeColumn[DType.int64]].view(
+                                start, rows
+                            )
+                        ],
+                        self._scope,
+                        timings,
+                    )
+                total += result[0]
+                count += result[1]
+            self._scope.record_download(bytes)
+            _ = scratch^
         return _sum_frame(plan, total, floating, count)
 
     def topk_indices(

@@ -177,6 +177,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_resident_mixed_summary_windows":
             "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_sum_minimum_scratch":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_numeric_grid_windows":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_windowed_float_proof":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_packed_pair_windows":
