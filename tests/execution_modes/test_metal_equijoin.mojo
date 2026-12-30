@@ -1261,3 +1261,87 @@ def test_metal_plain_text_joins_share_ids_across_chunks() raises:
     assert_equal(domain.remaining, 0)
     with assert_raises(contains="lookup budget"):
         _ = domain.encode(source.slice(3, 1))
+
+
+# requires: metal
+def test_metal_join_streams_payload_pages() raises:
+    _ = require_metal()
+    var keys = List[Int32]()
+    var valid = List[Bool]()
+    var right_keys = List[Int32]()
+    var other_valid = List[Bool]()
+    var ids = List[Int32]()
+    var labels = List[String]()
+    for i in range(271):
+        keys.append(Int32(7 if i % 53 else 11))
+        right_keys.append(Int32(7 if i % 47 else 13))
+        valid.append(i % 89 != 0)
+        other_valid.append(i % 97 != 0)
+        ids.append(Int32(i))
+        labels.append(String("é-") + String(i))
+    var left = DataFrame(
+        [
+            _cut[DType.int32]("k", keys, valid, 73),
+            Series("a", Column[Int32](ids.copy())),
+        ]
+    )
+    var right = DataFrame(
+        [
+            _cut[DType.int32]("rk", right_keys, other_valid, 119),
+            Series("b", Column[Int32](ids^)),
+            Series("label", StringColumn(labels^, other_valid)),
+        ]
+    )
+    for how in ["inner", "left", "right", "full"]:
+        for coalesce in [True, False]:
+            var q = left.lazy().join(
+                right.lazy(),
+                left_on=["k"],
+                right_on=["rk"],
+                how=how,
+                coalesce=coalesce,
+            )
+            var full = execute_equijoin(q, False)[0].copy()
+            var expected = q.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+            assert_true(
+                full.sort(["a", "b"]).equals(expected.sort(["a", "b"])), how
+            )
+            for budget in [65536, 1048576]:
+                var stats = ArcPointer(DeviceObservation())
+                q._plan._device_memory_limit = budget
+                q._plan._device_observation = stats
+                var actual = execute_equijoin(q, False)[0].copy()
+                assert_true(actual.equals(full), how)
+                assert_true(actual.height() > 65536)
+                assert_true(actual.column("a").is_chunked())
+                for piece in actual.column("a").chunks():
+                    assert_true(len(piece) <= 65536)
+                assert_true(stats[].peak_reserved_bytes.load() <= Int64(budget))
+                assert_true(stats[].completed_launches.load() > 1)
+                assert_equal(
+                    stats[].completed_launches.load(), stats[].launches.load()
+                )
+
+
+# requires: metal
+def test_metal_join_page_order_rejects_cross_page_errors() raises:
+    from dataframe_metal.equijoin import _PairOrder
+
+    var first: List[UInt32] = [0, 0]
+    var ids: List[UInt32] = [1, 3]
+    var next: List[UInt32] = [0]
+    var duplicate: List[UInt32] = [3]
+    var missing: List[UInt32] = [UInt32.max]
+    var gap: List[UInt32] = [2]
+    var state = _PairOrder()
+    state.consume(Span(first), Span(ids), 3, 5, True)
+    with assert_raises(contains="Invalid build"):
+        state.consume(Span(next), Span(duplicate), 3, 5, True)
+    with assert_raises(contains="Invalid null"):
+        state.consume(Span(next), Span(missing), 3, 5, True)
+    with assert_raises(contains="Invalid preserved"):
+        state.consume(Span(gap), Span(duplicate), 3, 5, True)
+    with assert_raises(contains="Incomplete outer"):
+        state.finish(3, True)

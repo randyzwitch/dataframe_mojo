@@ -241,6 +241,10 @@ def contracts():
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_plain_text_joins_share_ids_across_chunks":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_streams_payload_pages":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_page_order_rejects_cross_page_errors":
+            "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_validation_empty_and_late_fanout_budget":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_filtered_double_topk_profile_uses_ranked_tickets":

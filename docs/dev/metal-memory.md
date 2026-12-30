@@ -609,16 +609,19 @@ A sorted equijoin can have a small input and a large result. For example,
 128 rows on each side with the same key produce 16,384 matches. Their two
 UInt32 row-index arrays occupy 131,072 bytes before gathering any columns.
 
-With a finite device budget, the sorted path can divide these arrays into
-batches when the remaining reservation cannot fit both at once. Each pair
-needs eight bytes. A batch can start partway through one key's matches.
-It writes to the corresponding positions in the host arrays, preserving
-the same probe order, duplicate order and unmatched rows as a single launch.
+With a finite device budget, the sorted path divides the pairs into
+batches when both arrays cannot fit together. Materialized joins also use
+batches above 65,536 pairs. Each pair needs eight bytes. A batch can
+start partway through one key's matches. The host validates probe order,
+duplicate order and unmatched rows across boundaries. It gathers one page
+at a time into output column chunks, reusing the ticket arrays. Small
+device batches share a page to avoid creating a chunk for every row.
+The two host ticket arrays together use at most 512 KiB on this path.
 
 The input keys, sort buffers, prefix data and at least one output pair must
-fit on the device. Both host index arrays must fit in the available process
-headroom at allocation time. The final columns and any unmatched rows of a
-full join still need host memory. There is no disk spill. See the
+fit on the device. The final columns and the matched build bitmap of a full
+join still need host memory. Grouped consumers retain the complete ticket
+vectors. There is no join spill to disk. See the
 [batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
 and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
 
