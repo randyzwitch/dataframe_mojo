@@ -49,6 +49,127 @@ static void check(DLManagedTensorVersioned *handle, int rows, int cols,
     assert(memcmp(result.contents, expected, size) == 0);
 }
 
+typedef intptr_t (*Reader)(intptr_t);
+static int releases;
+
+static void release_tensor(DLManagedTensorVersioned *tensor) {
+    ++releases;
+    if (tensor->manager_ctx) {
+        // Poison the original bytes before Mojo checks its dataframe.
+        memset(tensor->manager_ctx, 0, 24);
+    }
+}
+
+static void expect_import(Reader read_tensor, DLManagedTensorVersioned value,
+                          intptr_t expected) {
+    releases = 0;
+    value.deleter = release_tensor;
+    assert(read_tensor((intptr_t)&value) == expected);
+    assert(releases == 1);
+}
+
+static void check_import(Reader read_tensor, Producer entry, bool unavailable) {
+    assert(read_tensor(0) == 0);
+    int64_t shape[] = {3, 2};
+    int64_t strides[] = {2, 1};
+    DLManagedTensorVersioned value = {
+        .version = {1, 2},
+        .flags = DLPACK_FLAG_BITMASK_READ_ONLY,
+        .dl_tensor = {
+            .device = {kDLMetal, 0},
+            .ndim = 2,
+            .dtype = {kDLFloat, 32, 1},
+            .shape = shape, .strides = strides, .byte_offset = 8,
+        },
+    };
+    if (unavailable) {
+        shape[0] = 0;
+        expect_import(read_tensor, value, 0);
+        return;
+    }
+    const float values[] = {1, 4, 2, 5, 3, 6};
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    id<MTLBuffer> src = [device newBufferWithBytes:values length:sizeof(values)
+                                         options:MTLResourceStorageModeShared];
+    __attribute__((objc_precise_lifetime)) id<MTLBuffer> buffer =
+        [device newBufferWithLength:32 options:MTLResourceStorageModeShared];
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    id<MTLCommandBuffer> command = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+    [blit copyFromBuffer:src sourceOffset:0 toBuffer:buffer destinationOffset:8 size:24];
+    [blit endEncoding];
+    [command commit];
+    [command waitUntilCompleted];
+    assert(command.status == MTLCommandBufferStatusCompleted);
+    value.dl_tensor.data = (__bridge void *)buffer;
+    value.manager_ctx = (unsigned char *)buffer.contents + 8;
+    expect_import(read_tensor, value, 32);
+    memcpy(value.manager_ctx, values, 24);
+    value.manager_ctx = NULL;
+    // Producers with externally managed storage can omit the callback.
+    assert(read_tensor((intptr_t)&value) == 32);
+    DLManagedTensorVersioned bad = value;
+    bad.flags = 4;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.ndim = 1;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.shape = NULL;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.dtype.lanes = 2;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.byte_offset = 12;
+    expect_import(read_tensor, bad, 0);
+    bad.dl_tensor.byte_offset = 1;
+    expect_import(read_tensor, bad, 0);
+    bad.dl_tensor.byte_offset = UINT64_MAX - 7;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.strides = NULL;
+    expect_import(read_tensor, bad, 0);
+    bad.version.minor = 1;
+    expect_import(read_tensor, bad, 32);
+    bad = value;
+    bad.version.major = 2;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.device.device_type = kDLCPU;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.device.device_id = 1;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.dtype.bits = 16;
+    expect_import(read_tensor, bad, 0);
+    bad = value;
+    bad.dl_tensor.data = NULL;
+    expect_import(read_tensor, bad, 0);
+    __attribute__((objc_precise_lifetime)) id<MTLBuffer> hidden =
+        [device newBufferWithLength:32 options:MTLResourceStorageModePrivate];
+    assert(hidden);
+    bad.dl_tensor.data = (__bridge void *)hidden;
+    expect_import(read_tensor, bad, 0);
+    strides[0] = -1;
+    expect_import(read_tensor, value, 0);
+    strides[0] = 2;
+    shape[0] = INT64_MAX;
+    expect_import(read_tensor, value, 0);
+    shape[0] = -1;
+    expect_import(read_tensor, value, 0);
+    shape[0] = 3;
+    shape[1] = 1;
+    expect_import(read_tensor, value, 0);
+    // The provider's own deleter frees its descriptor as well as its data.
+    assert(read_tensor(entry(0, -1)) == 32);
+    assert(read_tensor(entry(1, -1)) == 64);
+    assert(read_tensor(entry(2, -1)) == 1);
+    assert(read_tensor(entry(3, -1)) == 0);
+    puts("Metal DLPack passed native import, rejection and ownership");
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc == 3);
@@ -59,11 +180,17 @@ int main(int argc, char **argv) {
         }
         Producer entry = (Producer)dlsym(library, "example_metal_tensor");
         assert(entry);
-        if (strcmp(argv[2], "reject") == 0) {
+        Reader read_tensor = (Reader)dlsym(library, "example_read_metal_tensor");
+        assert(read_tensor);
+        if (strcmp(argv[2], "verify") != 0) {
+            if (strcmp(argv[2], "reject") == 0) {
+                check_import(read_tensor, entry, true);
+            }
             assert(!produce(entry, 0, -1));
             puts("Rejected unavailable Metal target, device or budget");
             return 0;
         }
+        check_import(read_tensor, entry, false);
         assert(!produce(entry, 0, -2));
         assert(!produce(entry, 0, 23));
         assert(!produce(entry, 1, 47));
