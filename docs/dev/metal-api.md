@@ -79,7 +79,8 @@ has no cost estimate.
 With `contains(col("part"))`, each row chooses a regular expression.
 The host compiles a table of up to 128 distinct live patterns per plan,
 with up to 4 MiB of bytecode in total. The existing 64-instruction
-limit applies to each program. Metal selects the program for each row
+limit applies to each compiled program. [Fixed repetitions and choices](#compiled-regex-programs)
+can use a compact table instead. Metal selects the program for each row
 and returns one byte per result. Invalid syntax gives a null when
 `strict=False`. Strict errors, valid programs outside the supported
 subset and tables over either limit go to the CPU before any launch.
@@ -624,8 +625,17 @@ loop in `(?:a?)*`, goes to the CPU. Oversized programs and invalid
 patterns generally retain CPU behavior. For whole-match predicates,
 the planner can also reduce fixed repetitions such as `(ab){40}` to
 a single literal when the program exceeds the instruction limit.
-Only literal scalars, groups, concatenation and positive exact repeats
-qualify. Every intermediate result must fit in 256 UTF-8 bytes.
+Literal scalars, groups, concatenation and positive exact repeats qualify.
+Every intermediate result must fit in 256 UTF-8 bytes.
+
+For a pattern such as `(ab|cd){40}`, Metal stores the alternatives once
+and matches exactly 40 consecutive choices. Every branch must be a nonempty
+literal of the same UTF-8 byte width. The matcher accepts 2 to 16 branches,
+a table of at most 256 bytes including its four-byte header, and a complete
+match of at most 256 bytes. It returns the earliest byte position for
+`find` and counts non-overlapping matches. The same shortcut supports
+per-row containment, including a single fixed literal. An oversized
+program such as `(a|cd){40}` has different branch widths and stays on CPU.
 Capture extraction uses the original program with byte offsets.
 Splitting and replacement have separate eligibility rules. There is no new
 automatic cost estimate. See [storage](metal-memory.md#regex-program-storage).

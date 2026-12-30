@@ -3075,8 +3075,12 @@ def check_partitions() raises -> Int:
         text.lazy().select(s.contains("(ab){40}")),
     )
     fails += check(
-        "regex_large_program_cpu",
+        "regex_repeat_choice",
         text.lazy().select(s.contains("(ab|cd){40}")),
+    )
+    fails += check(
+        "regex_large_program_cpu",
+        text.lazy().select(s.contains("(a|cd){40}")),
         False,
     )
     fails += check(
