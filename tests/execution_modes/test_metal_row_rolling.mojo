@@ -688,7 +688,6 @@ def test_metal_rolling_float_tree_order_chunks_and_tiles() raises:
         execute_row_rolling(empty)[0].equals(empty.collect(engine="cpu"))
     )
     for expr in [
-        col("d").rolling_sum(256),
         col("d").rolling_mean(3, weights=[1, 2, 3]),
         col("f").rolling_var(5),
     ]:
@@ -718,3 +717,128 @@ def test_metal_rolling_float_tree_order_chunks_and_tiles() raises:
         .string(),
         "metal",
     )
+
+
+# requires: metal
+def test_metal_wide_fixed_measurements_share_trees() raises:
+    from dataframe import DataType
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+    from std.memory import bitcast
+
+    _ = require_metal()
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    for i in range(5014):
+        var x = Float64(i % 17 - 8) / Float64(7)
+        if i % 53 == 1:
+            x = 1e28
+        elif i % 53 == 9:
+            x = -1e28
+        elif i % 37 == 11:
+            x = bitcast[DType.float64](UInt64(1))
+        values.append(x)
+        valid.append(i > 70 and i % 13 != 0)
+    var data = Series("d", Column[Float64](values^, valid))
+    var sliced = Series._from_chunks(
+        [data.slice(3, 257), data.slice(260, 3971), data.slice(4231, 775)]
+    )
+    var frame = DataFrame(
+        [sliced.copy(), sliced.cast(DataType.FLOAT32).rename("f")]
+    )
+    var d = col("d")
+    var outputs: List[Expr] = [
+        d.rolling_sum(4096, 0, center=True).alias("total"),
+        col("f").rolling_mean(257, 1).alias("trailing"),
+        d.rolling_mean(4096, 122, center=True).alias("average"),
+        d.rolling_sum(4096, center=True).alias("strict"),
+        col("f").rolling_sum(256, 1, center=True).alias("second"),
+        d.rolling_sum(8999, 4).alias("longer"),
+        d.rolling_mean(8999).alias("incomplete"),
+    ]
+    var query = frame.lazy().with_columns(outputs)
+    var expected = query.collect(engine="cpu")
+    assert_true(expected.item(0, "longer").is_null())
+    assert_equal(expected.column("incomplete").null_count(), frame.height())
+    var profile = query.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=186000)
+    )
+    assert_true(profile[0].equals(expected))
+    var last = profile[1].height() - 1
+    assert_equal(profile[1].item(last, "result_device").string(), "metal")
+    assert_true(profile[1].item(last, "peak_reserved_bytes").int64() <= 186000)
+    assert_true(profile[1].item(last, "gpu_completed_launches").int64() > 20)
+    # Two measures and two thresholds share the same tree, readback and
+    # upload even when the tile boundaries cut through complete nodes.
+    var together = frame.lazy().select_exprs(
+        [outputs[0].copy(), outputs[2].copy(), outputs[3].copy()]
+    )
+    var one = frame.lazy().select(outputs[0])
+    var single = ArcPointer(DeviceObservation())
+    var multiple = ArcPointer(DeviceObservation())
+    one._plan._device_observation = single
+    together._plan._device_observation = multiple
+    one._plan._device_memory_limit = 156000
+    together._plan._device_memory_limit = 156000
+    _ = execute_row_rolling(one)
+    assert_true(
+        execute_row_rolling(together)[0].equals(together.collect(engine="cpu"))
+    )
+    assert_true(single[].completed_launches.load() > 4)
+    assert_equal(
+        single[].completed_launches.load(), multiple[].completed_launches.load()
+    )
+    assert_equal(
+        single[].download_bytes.load(), multiple[].download_bytes.load()
+    )
+    assert_equal(multiple[].download_bytes.load(), Int64(16 * frame.height()))
+    # The first measure fits. The second needs one 256-row frame, 16
+    # first-level nodes and one second-level node, plus one packed output.
+    var refused = frame.lazy().select_exprs(
+        [d.rolling_mean(3).alias("simple"), d.rolling_sum(256).alias("too_big")]
+    )
+    var failed = ArcPointer(DeviceObservation())
+    refused._plan._device_observation = failed
+    refused._plan._device_memory_limit = 32 * 256 + 16 * 17 + 48 - 1
+    with assert_raises(contains="budget"):
+        _ = execute_row_rolling(refused)
+    assert_equal(failed[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_half_fixed_measurements_keep_dtype_and_empty_rules() raises:
+    from dataframe import DataType
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var values = List[Float16]()
+    var present = List[Bool]()
+    for i in range(841):
+        values.append(Float16(i % 43 - 21) * Float16(0.125))
+        present.append(i > 300 and i % 19 != 0)
+    var samples = Series("h", Column[Float16](values^, present))
+    var x = col("h")
+    var frame = DataFrame(
+        [Series._from_chunks([samples.slice(7, 252), samples.slice(259, 577)])]
+    )
+    var outputs: List[Expr] = [
+        x.rolling_sum(3, 0).alias("short"),
+        x.rolling_mean(12, 1, center=True).alias("narrow"),
+        x.rolling_sum(256, 0).alias("total"),
+        x.rolling_mean(256, 0).alias("avg"),
+        x.rolling_sum(513, 200, center=True).alias("middle"),
+        x.rolling_mean(999, 1, center=True).alias("long"),
+    ]
+    for source in [frame.copy(), frame.clear()]:
+        var q = source.lazy().select_exprs(outputs)
+        var expected = q.collect(engine="cpu")
+        var actual = q.collect(accelerator=runtime)
+        assert_true(actual.equals(expected))
+        assert_equal(actual.column("short").dtype(), DataType.FLOAT16)
+        assert_equal(actual.column("total").dtype(), DataType.FLOAT16)
+        assert_equal(actual.column("avg").dtype(), DataType.FLOAT64)
+        if source.height():
+            assert_true(actual.item(0, "total").is_null())
+            assert_true(actual.item(0, "avg").is_null())
+            assert_true(Bool(plan_row_rolling(q)))
+            assert_true(execute_row_rolling(q)[0].equals(expected))

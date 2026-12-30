@@ -32,6 +32,12 @@ class LocalMetalCalibrationTest(unittest.TestCase):
         self.assertEqual(chunks, (1, 8))
         self.assertGreaterEqual(len(set(sizes)), 3)
 
+    def test_filtered_ranking_is_opt_in_and_uses_separate_modes(self):
+        self.assertNotIn("filtered-topk", WORKLOADS)
+        grid = CAPTURE_WORKLOADS["filtered-topk"]
+        self.assertEqual(grid[:-1], WORKLOADS["topk"][:-1])
+        self.assertEqual(tuple(grid[-1]), (1, 2, 3))
+
     def test_invalid_training_grid(self):
         for options in (
             dict(sizes=[32, 32, 33]),

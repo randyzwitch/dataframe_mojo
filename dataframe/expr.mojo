@@ -2400,7 +2400,7 @@ struct Expr(Copyable):
         return self._window(EXPR_UNIQUE, Int64(maintain_order))
 
     def unique_counts(self) -> Self:
-        """Int64 frequencies of distinct values in first-appearance order."""
+        """UInt32 frequencies of distinct values in first-appearance order."""
         return self._window(EXPR_UNIQUE_COUNTS)
 
     def top_k(self, k: Int = 5) -> Self:

@@ -19,9 +19,7 @@ from dataframe.expr import (
 from dataframe.lazy import SCAN_FRAME, SELECT, WITH_COLUMNS
 from .accelerator.gpu.typed_storage import coalesced_native_chunks
 
-# Keep windows below the CPU tree's second level (16 x 16).
-comptime MAX_FLOAT_ROWS = 255
-comptime ROW_FLOAT_TYPES: Array[DType, 2] = [DType.float32, DType.float64]
+from .float_ranges import FLOAT_RANGE_TYPES as ROW_FLOAT_TYPES
 
 comptime ROW_INTEGER_TYPES: Array[DType, 8] = [
     DType.int8,
@@ -237,11 +235,8 @@ def plan_row_rolling(region: LazyFrame) raises -> Optional[RowRolling]:
         var cumulative = node.op in [CUM_SUM, CUM_COUNT, CUM_MIN, CUM_MAX]
         if node.left != 0:
             return None
-        if dtype in [DataType.FLOAT32, DataType.FLOAT64]:
-            if (
-                node.op not in [ROLLING_MEAN, ROLLING_SUM]
-                or node.integer > MAX_FLOAT_ROWS
-            ):
+        if dtype in [DataType.FLOAT16, DataType.FLOAT32, DataType.FLOAT64]:
+            if node.op not in [ROLLING_MEAN, ROLLING_SUM]:
                 return None
         elif not dtype.is_integer() or dtype.bit_width() > 64:
             return None

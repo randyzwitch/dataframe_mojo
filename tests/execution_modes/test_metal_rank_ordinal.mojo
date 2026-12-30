@@ -475,7 +475,7 @@ def test_metal_stable_unique_rows_counts_modes() raises:
         var q = frame.lazy().select(queries[i].alias("result"))
         var expected = key.take([0, 1, 3, 5]).rename("result")
         if i == 2:
-            expected = Series("result", Column[Int64]([2, 2, 2, 2]))
+            expected = Series("result", Column[UInt32]([2, 2, 2, 2]))
         if i == 3:
             expected = key.take([1, 5, 0, 3]).rename("result")
         var actual = execute_rank_ordinal(q, False)
@@ -485,7 +485,7 @@ def test_metal_stable_unique_rows_counts_modes() raises:
     var counts = other.lazy().select(col("k").unique_counts())
     assert_true(
         execute_rank_ordinal(counts)[0].equals(
-            DataFrame([Series("k", Column[Int64]([3, 2, 1]))])
+            DataFrame([Series("k", Column[UInt32]([3, 2, 1]))])
         )
     )
     var one = other.lazy().select(col("k").mode())
