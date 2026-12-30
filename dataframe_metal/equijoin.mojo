@@ -42,6 +42,8 @@ from .equijoin_inputs import JoinInputs, JoinWindow, _encode_join_windows
 from .equijoin_plan import EquiJoinPlan, equijoin_key, plan_equijoin
 from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
+from .join_ranges import JoinRanges
+from .ticket_file import TICKET_PAGE
 from .ticket_sort import sort_tickets, ticket_capacity
 from .equijoin_cost import equijoin_layout_keys
 from .selection_group_plan import SelectionGroupPlan, plan_selection_group
@@ -1110,6 +1112,261 @@ def _probe_windows(
     _ = (first^, second^, build_codes^, empty^, lut^, fault^, reservation^)
 
 
+struct _ReplayPage(Movable):
+    var probes: List[UInt32]
+    var builds: List[UInt32]
+    var validation: _PairOrder
+    var base: Int
+    var rows: Int
+    var build_rows: Int
+    var outer: Bool
+    var emitted: Int
+
+    def __init__(out self, base: Int, rows: Int, build_rows: Int, outer: Bool):
+        self.probes = List[UInt32](capacity=TICKET_PAGE)
+        self.builds = List[UInt32](capacity=TICKET_PAGE)
+        self.validation = _PairOrder()
+        self.base = base
+        self.rows = rows
+        self.build_rows = build_rows
+        self.outer = outer
+        self.emitted = 0
+
+    def flush(mut self, batches: PayloadSink) raises:
+        if not self.probes:
+            return
+        self.validation.consume(
+            Span(self.probes),
+            Span(self.builds),
+            self.rows,
+            self.build_rows,
+            self.outer,
+        )
+        for i in range(len(self.probes)):
+            self.probes[i] += UInt32(self.base)
+        batches.value()[].consume(Span(self.probes), Span(self.builds))
+        self.probes.clear()
+        self.builds.clear()
+
+    def append(
+        mut self, batches: PayloadSink, probe: Int, build: UInt32
+    ) raises:
+        self.probes.append(UInt32(probe))
+        self.builds.append(build)
+        if build != UInt32.max:
+            self.emitted += 1
+        if len(self.probes) == TICKET_PAGE:
+            self.flush(batches)
+
+    def replay(mut self, runs: JoinRanges, batches: PayloadSink) raises:
+        runs.file.finish()
+        var record = List[UInt32](length=5, fill=0)
+        var tickets = List[UInt32](length=TICKET_PAGE, fill=0)
+        for i in range(self.rows):
+            var link = runs.heads[i]
+            if not link and self.outer:
+                self.append(batches, i, UInt32.max)
+            while link:
+                var following, start, count = runs.span_at(link, record)
+                for at in range(0, count, TICKET_PAGE):
+                    var size = min(count - at, TICKET_PAGE)
+                    runs.file.read(start + at, tickets, size)
+                    for j in range(size):
+                        self.append(batches, i, tickets[j])
+                link = following
+        self.flush(batches)
+        self.validation.finish(self.rows, self.outer)
+        if self.emitted != runs.matches:
+            raise Error("Incomplete spilled Metal join output")
+
+
+def _build_slice(
+    ctx: MetalContext,
+    scope: Scope,
+    build: DataFrame,
+    keys: List[String],
+    base: Int,
+    rows: Int,
+    probes: Int,
+    probe: DeviceBuffer[DType.uint64],
+    starts: DeviceBuffer[DType.uint32],
+    counts: DeviceBuffer[DType.uint32],
+    empty: DeviceBuffer[DType.uint8],
+    lut: DeviceBuffer[DType.uint64],
+    fault: DeviceBuffer[DType.uint32],
+    mut runs: JoinRanges,
+    mut timings: HandoffTimings,
+) raises:
+    var fields = len(keys)
+    var bytes = rows * (16 * fields + 8)
+    var staging = 4 * rows + 8 * probes
+    var hold = _NativeReservation(
+        scope, bytes + staging, owned=bytes, staging=staging
+    )
+    var codes = ctx.enqueue_create_buffer[DType.uint64](rows * 2 * fields)
+    var first = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var second = ctx.enqueue_create_buffer[DType.uint32](rows)
+    var ordered = List[UInt32](length=rows, fill=0)
+    var positions = List[UInt32](length=probes, fill=0)
+    var ends = List[UInt32](length=probes, fill=0)
+    try:
+        _encode_side(
+            ctx,
+            scope,
+            build,
+            keys,
+            base,
+            rows,
+            True,
+            codes,
+            empty,
+            lut,
+            fault,
+            timings,
+        )
+        var t = Int(perf_counter_ns())
+        var order = sort_tickets(
+            ctx, scope, codes, rows, 2 * fields, rows, first, second
+        )
+        ctx.enqueue_memset(counts, UInt32.max)
+        ctx.enqueue_function[locate_join_ranges](
+            probe,
+            codes,
+            order,
+            UInt32(probes),
+            UInt32(rows),
+            UInt32(fields),
+            starts,
+            counts,
+            grid_dim=(probes + 255) // 256,
+            block_dim=256,
+        )
+        scope.record_launches()
+        # Missing rows are resolved once, after searching all build slices.
+        var total = _scan_join_output(
+            ctx, scope, starts, counts, fault, probes, rows, False
+        )
+        if total:
+            if runs.matches + total >= Int(UInt32.max):
+                raise data_fault(
+                    "equijoin output exceeds UInt32 ticket capacity"
+                )
+            scope.enqueue_download(ctx, order, ordered.unsafe_ptr())
+            scope.enqueue_download(ctx, starts, positions.unsafe_ptr())
+            scope.enqueue_download(ctx, counts, ends.unsafe_ptr())
+            scope.synchronize()
+        timings.kernel_ns += Int(perf_counter_ns()) - t
+        if total:
+            t = Int(perf_counter_ns())
+            runs.add(base, ordered, positions, ends, total)
+            timings.finish_ns += Int(perf_counter_ns()) - t
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (codes^, first^, second^, ordered^, positions^, ends^, hold^)
+        raise error^
+    _ = (codes^, first^, second^, ordered^, positions^, ends^, hold^)
+
+
+def _spill_join(
+    scope: Scope,
+    probe: DataFrame,
+    build: DataFrame,
+    probe_keys: List[String],
+    build_keys: List[String],
+    width: Int,
+    outer: Bool,
+    batches: PayloadSink,
+    mut timings: HandoffTimings,
+) raises:
+    var ctx = scope.context()
+    var fields = len(probe_keys)
+    var fixed = _NativeReservation(scope, 13, owned=13)
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var lut = ctx.enqueue_create_buffer[DType.uint64](1)
+    var fault = ctx.enqueue_create_buffer[DType.uint32](1)
+    for base in range(0, probe.height(), width):
+        var rows = min(width, probe.height() - base)
+        var runs = JoinRanges(rows)
+        var bytes = rows * (16 * fields + 8)
+        var hold = _NativeReservation(scope, bytes, owned=bytes)
+        var codes = ctx.enqueue_create_buffer[DType.uint64](rows * 2 * fields)
+        var starts = ctx.enqueue_create_buffer[DType.uint32](rows)
+        var counts = ctx.enqueue_create_buffer[DType.uint32](rows)
+        try:
+            ctx.enqueue_memset(fault, UInt32(0))
+            _encode_side(
+                ctx,
+                scope,
+                probe,
+                probe_keys,
+                base,
+                rows,
+                False,
+                codes,
+                empty,
+                lut,
+                fault,
+                timings,
+            )
+            var stop = build.height()
+            while stop:
+                var begin = max(0, stop - width)
+                _build_slice(
+                    ctx,
+                    scope,
+                    build,
+                    build_keys,
+                    begin,
+                    stop - begin,
+                    rows,
+                    codes,
+                    starts,
+                    counts,
+                    empty,
+                    lut,
+                    fault,
+                    runs,
+                    timings,
+                )
+                stop = begin
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (codes^, starts^, counts^, hold^, fault^, empty^, lut^, fixed^)
+            raise error^
+        _ = (codes^, starts^, counts^, hold^)
+        var page = _ReplayPage(base, rows, build.height(), outer)
+        var t = Int(perf_counter_ns())
+        page.replay(runs, batches)
+        # _join_rows moves the payload gather portion to finish time.
+        timings.kernel_ns += Int(perf_counter_ns()) - t
+        timings.join_spill_bytes += 4 * runs.file.length
+    _ = (fault^, empty^, lut^, fixed^)
+
+
+def _spill_width(
+    probe: DataFrame, names: List[String], build_rows: Int, budget: Int
+) raises -> Int:
+    if budget < 0:
+        return 0
+    var fields = len(names)
+    # Keep the regular hash/sort paths whenever the minimum full build
+    # code storage could fit. A tiny budget must still hold both slices.
+    if checked_mul(build_rows, 16 * fields) <= budget:
+        return 0
+    for name in names:
+        if probe.column(name).dtype() == DataType.STRING:
+            return 0
+    # Two code planes per key and side, native uploads, two sort buffers,
+    # starts, counts, readback staging and scan scratch.
+    return max(0, min(65536, (budget - 13) // (2 * (28 * fields + 24))))
+
+
 def _pairs(
     probe: DataFrame,
     build: DataFrame,
@@ -1128,6 +1385,22 @@ def _pairs(
         var p = probe.height()
         var b = build.height()
         if batches:
+            var spill_width = _spill_width(
+                probe, probe_keys, b, scope.info()[2]
+            )
+            if spill_width:
+                _spill_join(
+                    scope,
+                    probe,
+                    build,
+                    probe_keys,
+                    build_keys,
+                    spill_width,
+                    outer,
+                    batches,
+                    timings,
+                )
+                return (_JoinTickets(), _JoinTickets(), False)
             var width = _probe_width(probe, probe_keys, b, scope.info()[2])
             if width:
                 _probe_windows(
