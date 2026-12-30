@@ -1150,7 +1150,7 @@ def test_metal_regex_program_budget_and_declines() raises:
         "(?:a?)*",
         "(?:a?)+",
         "a{257}",
-        "(ab|cd){40}",
+        "(a|cd){40}",
         "(ab){129}",
         "(?i:ab){40}",
         "(ab){39,40}",
@@ -1574,4 +1574,110 @@ def test_metal_fixed_regex_literals() raises:
     assert_true(result.equals(summary.collect(engine="cpu")))
     assert_equal(
         profile.item(profile.height() - 1, "result_device").string(), "metal"
+    )
+
+
+# requires: metal
+def test_metal_regex_repeated_choices() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.resident import ResidentFrame
+    from dataframe_metal.utf8_literal_predicate import literal_key
+
+    var runtime = require_metal()
+    var mixed = String("abcd") * 20
+    var pair = String("éab") * 20
+    var data = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(
+                    [
+                        "skip",
+                        "🙂" + mixed + mixed,
+                        String("ab") * 39,
+                        "ab" + mixed,
+                        String("ab") * 38 + "adcb",
+                        pair + "!" + pair,
+                        "x" + String("a") * 257,
+                        String("cd") * 40,
+                        String("猫犬") * 21,
+                        "",
+                        mixed,
+                    ],
+                    [
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        False,
+                    ],
+                ),
+            ).slice(1, 10),
+            Series("v", Column[Int32]([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])),
+        ]
+    )
+    var s = col("s").str()
+    for pattern in [
+        "(ab|cd){40}",
+        "(?:é|ab){40}",
+        "(a|b){256}",
+        "((猫|犬){40})",
+        "(?:a{2}|cd|ab){40}",
+    ]:
+        for expr in [
+            s.find(pattern),
+            s.contains(pattern),
+            ~s.contains(pattern),
+            s.count_matches(pattern),
+        ]:
+            var q = data.lazy().select(expr.alias("hit"))
+            var offered = plan_utf8_filter(q)
+            assert_true(Bool(offered), pattern)
+            assert_true(
+                "utf8_repeat_choice:v1:" in literal_key(offered.value()),
+                pattern,
+            )
+            var expected = q.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+            var got, report = q.profile(accelerator=runtime)
+            assert_true(got.equals(expected), pattern)
+            var last = report.height() - 1
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var predicate = s.contains("(ab|cd){40}")
+    var q = data.lazy().filter(predicate).select(col("v").sum())
+    var expected = q.collect(engine="cpu")
+    assert_equal(expected.item(0, "v").int64(), Int64(11))
+    var actual, report = q.profile(accelerator=runtime)
+    assert_true(actual.equals(expected))
+    assert_equal(
+        report.item(report.height() - 1, "result_device").string(), "metal"
+    )
+    assert_true(
+        ResidentFrame(data)
+        .filter(predicate)
+        .select(col("v").sum())
+        .equals(expected)
+    )
+    for pattern in [
+        "(a|bc){40}",
+        "(ab|cd){129}",
+        "(ab|cd){39,40}",
+        "(ab|cd){40}a",
+        "(ab|cd|){40}",
+        "(?i:ab|cd){40}",
+        "(a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q){40}",
+    ]:
+        assert_true(
+            not plan_utf8_filter(data.lazy().select(s.find(pattern))), pattern
+        )
+    assert_true(
+        not plan_utf8_filter(data.lazy().select(s.extract("(ab|cd){40}", 1)))
     )
