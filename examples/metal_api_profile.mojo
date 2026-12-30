@@ -3,7 +3,7 @@ from std.sys import argv
 from std.memory import bitcast
 from std.collections import Dict
 from dataframe.storage.nested import StructColumn
-from dataframe import concat_list
+from dataframe import concat_list, list
 from dataframe import (
     Expr,
     max_horizontal,
@@ -2436,6 +2436,8 @@ def check_partitions() raises -> Int:
     fails += check(
         "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
     )
+    fails += check("row_list_pair", times.lazy().select(list("x", "t")))
+    fails += check("row_list_nested", seq.lazy().select(list(x, x)))
     fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
@@ -3103,15 +3105,18 @@ def check_partitions() raises -> Int:
         False,
     )
     fails += check(
-        "row_replace_cpu",
+        "row_replace",
         row_text.lazy().select(body_text.replace("b", part_text, literal=True)),
-        False,
     )
     fails += check(
-        "row_replace_all_cpu",
+        "row_replace_all",
         row_text.lazy().select(
             body_text.replace_all("b", part_text, literal=True)
         ),
+    )
+    fails += check(
+        "row_regex_replace_cpu",
+        row_text.lazy().select(body_text.replace_all("a+", part_text)),
         False,
     )
     fails += check(

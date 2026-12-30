@@ -675,6 +675,15 @@ def _operator_region_key(region: LazyFrame) raises -> String:
         )
     var replace = plan_text_replace(region)
     if replace:
+        if replace.value().value_column:
+            return (
+                String("utf8_replace_rows:v1:width=")
+                + String(len(replace.value().pattern))
+                + ":output="
+                + String(replace.value().value_width)
+                + ":limit="
+                + String(replace.value().limit)
+            )
         return (
             String("utf8_replace_literal:v1:width=")
             + String(len(replace.value().pattern))
@@ -1009,6 +1018,16 @@ def _operator_region_key(region: LazyFrame) raises -> String:
             + String(joined.value().separator.byte_length())
         )
     if plan_list_concat(region):
+        ref operands = region._plan._nodes[1].exprs[0]._nodes
+        if len(operands) == 4:
+            if (
+                row_scan_frame(region, 0)
+                .column(operands[0].text)
+                .dtype()
+                .is_list()
+            ):
+                return String("nested_list_pair_int32:v1")
+            return String("list_pair_int32:v1")
         return String("list_concat_int32:v1")
     var reversed_list = plan_list_reverse(region)
     if reversed_list:
