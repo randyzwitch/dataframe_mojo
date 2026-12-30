@@ -275,6 +275,10 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_group_partitions_nullable_wide_keys":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_direct_group_spills_source_positions_under_budget":
+            "tests.execution_modes.test_metal_grouped_reductions",
+        "test_metal_direct_group_beyond_one_table_in_input_order":
+            "tests.execution_modes.test_metal_grouped_reductions",
         "test_metal_join_selected_mixed_group_statistics":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_group_surpasses_one_table":

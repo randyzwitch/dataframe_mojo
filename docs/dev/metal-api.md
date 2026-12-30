@@ -121,7 +121,7 @@ cover seven callback overloads, frame clearing and column insertion, list
 offset construction and fixed-array retagging. A CPU result with no device
 submission is expected for these standalone operations. Arithmetic on Float64 logarithms,
 arbitrary regexes, general zoned calendar operations,
-unrestricted device-resident pipelines and spilling standalone GPU group tables remain
+unrestricted device-resident pipelines and spilling arbitrary grouped expressions remain
 outside the verified routes.
 
 ## What can reach a kernel
@@ -144,7 +144,7 @@ into owned dataframe columns. Direct resident exchange remains unsupported.
 |---|---|---|---|
 | Row filtering | Native Int32, Int64, Float32 and supported Boolean predicates. Null-aware comparisons, numeric membership in eligible reductions and bounded compound predicates | General regex, arbitrary callbacks, unrepresentable literals, unsupported layouts | [Filter](../../dataframe_metal/row_filter_plan.mojo) · [tests](../../tests/execution_modes/test_metal_row_filter.mojo) |
 | Derived features | Bounded arithmetic, casts, fills, clipping and conditional expressions feeding compatible reductions | General materialized value projections, arbitrary math functions, host-defined functions | [Typed expressions](../../dataframe_metal/typed_expression_plan.mojo) · [tests](../../tests/execution_modes/test_metal_expression_trees.mojo) |
-| Grouping and aggregation | Compatible numeric bundles, up to four native keys or one or two [string keys](#grouping-on-utf-8-labels), at most 65,536 groups | Grouping sets beyond the bounded Int32 route, excessive group counts, unsupported output mixtures | [Grouping](../../dataframe_metal/group_plan.mojo) · [tests](../../tests/execution_modes/test_metal_grouped_reductions.mojo) |
+| Grouping and aggregation | Compatible numeric bundles, up to four native keys or one or two [string keys](#grouping-on-utf-8-labels), 65,536 groups per table with [partitioned retries](metal-memory.md#standalone-grouping) for eligible numeric scans | Grouping sets beyond the bounded Int32 route, excessive group counts, unsupported output mixtures | [Grouping](../../dataframe_metal/group_plan.mojo) · [tests](../../tests/execution_modes/test_metal_grouped_reductions.mojo) |
 | Float64 logarithms | `log()`, `log(base)`, `log10()` or `log1p()` of a native column with optional negation and absolute value on either side. | Approximate result. Tests check two units in the last place and IEEE special cases. | [Exponent sweep](../../tests/execution_modes/test_metal_double_projection.mojo) |
 | Float64 projection | Add, subtract, multiply or divide two native Float64 columns, or apply negation, absolute value, sign, floor, ceiling, truncation or zero-place rounding to one. | One expression over at most two columns and Float64 literals. The device computes on UInt64 encodings. Host code combines validity masks. | [Bit-level comparisons](../../tests/execution_modes/test_metal_double_projection.mojo) |
 | Float64 summaries | [Sums, means, counts, extrema and positions](#float64-sums-and-means), including bounded arithmetic and filters | Mixed dtypes, unsupported expressions or order-sensitive totals | [Planner](../../dataframe_metal/double_reduce.mojo) · [tests](../../tests/execution_modes/test_metal_double_reduce.mojo) |
@@ -730,6 +730,13 @@ queries and eight empty-input checks. It compares the CPU result with both
 automatic and forced placement and prints the final operator's device, status, submitted launches, completed
 launches and fallback reason. Read the device and status together. A filter
 can launch on Metal while its parent reduction finishes on CPU.
+
+Two non-streaming checks compare the same plan under CPU, automatic
+and forced execution. `bounded_direct_groups` gives Metal 8 KiB for
+113 groups with repeated keys. `bounded_grouped_join` gives Metal
+16 KiB for 1,017 matched rows. It also verifies the final algorithm so
+a materialized join followed by a separate GPU aggregation cannot pass
+as a fused grouped join. These limits apply to the forced device runs.
 
 From the repository root on an Apple silicon Mac, build once and run the
 example with your normal calibration settings.
