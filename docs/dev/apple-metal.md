@@ -410,6 +410,28 @@ so a measured profile applies only to matching geometries. Both corpora cover
 single and independently chunked layouts with and without null inputs.
 
 
+The same Top-K binary has an optional `filtered-topk` workload. It
+measures a retained Int32 filter followed by a stable descending ranking
+of Float64 scores with nulls last. The first 32 matching rows in rank
+order include an Int64 source identifier. An independent counting sort
+checks that ties keep source order. Modes 1, 2 and 3 select 1, 9 and 15
+of 16 buckets respectively, before missing predicate values are excluded.
+Mode 0 retains the mixed-key benchmark. The default local calibration
+grid is unchanged.
+
+```sh
+DATAFRAME_THREADS=4 python3 benchmarks/tools/apple/metal_calibration.py capture build/metal-topk build/filtered-rank --workload filtered-topk --rounds 2
+DATAFRAME_THREADS=4 DATAFRAME_HANDOFF_CALIBRATION="$(find build/filtered-rank/profiles -name 'metal-calibration-*.json' -print)" build/metal-topk audit 98317 1 4 2 5
+```
+
+Check the used `TOP_K` row for placement. A final host slice can follow it.
+The planner samples filter density, so even equal thresholds can map to
+different layout keys. Filtered Top-K capture records density keys with
+fewer than three distinct input sizes in `unpriced_density_scales` and
+retains all their samples in the evidence file. If no key qualifies,
+capture fails. An unmeasured layout or an unfavorable cost estimate can
+keep the ranking on CPU. These runs do not install a profile.
+
 To verify a fitted profile, run a different row count with the binary's
 `audit ROWS NULLS CHUNKS MODE REPS` command. Audit uses a different fixture
 seed, checks every public result, and reports each operator's completed

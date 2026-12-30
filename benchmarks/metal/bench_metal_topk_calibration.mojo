@@ -1,10 +1,12 @@
-"""Capture mixed-key bounded sort costs from the public query's placement cut."""
+"""Capture mixed-key and filtered single-key ranking costs from the public query's placement cut."""
 
 from std.memory import bitcast
-from dataframe import BoolColumn, Column, DataFrame, Series, StringColumn
+from dataframe import BoolColumn, Column, DataFrame, Series, StringColumn, col
 from dataframe.planning.model import SORT
 from dataframe_metal.calibration_capture import capture
+from dataframe_metal.topk_plan import plan_topk
 from metal_calibration_cases import (
+    CaptureCase,
     audit_auto,
     capture_case,
     piece_end,
@@ -142,9 +144,141 @@ def sort_prefix(n: Int, nullable: Bool, seed: Int) -> List[Int]:
     return tickets^
 
 
+comptime WINNERS = 32
+comptime CLASSES = 251
+
+
+def _filtered_score(row: Int) -> Int:
+    return (row * 73) % CLASSES
+
+
+def _filtered_frame(
+    n: Int, chunks: Int, nullable: Bool, seed: Int
+) raises -> DataFrame:
+    var scores = List[Series]()
+    var buckets = List[Series]()
+    var tickets = List[Series]()
+    # Stagger column boundaries. Construct each chunk separately so the
+    # storage cannot be coalesced into one contiguous owner.
+    for part in range(chunks):
+        var first = 0 if part == 0 else piece_end(n, part - 1, chunks, 0)
+        var stop = piece_end(n, part, chunks, 0)
+        var values = List[Float64]()
+        var valid = List[Bool]()
+        for i in range(first, stop):
+            var row = i + seed
+            values.append(Float64(_filtered_score(row) - 125) * 0.125)
+            valid.append(row % 37 != 0)
+        scores.append(
+            Series(
+                "score",
+                Column[Float64](values^, valid) if nullable else Column[
+                    Float64
+                ](values^),
+            )
+        )
+        first = 0 if part == 0 else piece_end(n, part - 1, chunks, 1)
+        stop = piece_end(n, part, chunks, 1)
+        var groups = List[Int32]()
+        var present = List[Bool]()
+        for i in range(first, stop):
+            var row = i + seed
+            groups.append(Int32(row % 16))
+            present.append(row % 53 != 0)
+        buckets.append(
+            Series(
+                "bucket",
+                Column[Int32](groups^, present) if nullable else Column[Int32](
+                    groups^
+                ),
+            )
+        )
+        first = 0 if part == 0 else piece_end(n, part - 1, chunks, 2)
+        stop = piece_end(n, part, chunks, 2)
+        var ids = List[Int64]()
+        for i in range(first, stop):
+            ids.append(Int64(i))
+        tickets.append(Series("id", Column[Int64](ids^)))
+    var result = DataFrame(
+        [
+            Series._from_chunks(scores),
+            Series._from_chunks(buckets),
+            Series._from_chunks(tickets),
+        ]
+    )
+    for field in result._columns:
+        if field.n_chunks() != chunks:
+            raise Error("Filtered Top-K fixture lost chunk boundaries")
+    return result^
+
+
+def _filtered_winners(
+    n: Int, cutoff: Int, nullable: Bool, seed: Int
+) -> List[Int]:
+    # Independent counting sort. Skip missing predicates, put missing scores
+    # last and retain encounter order within each score, including ties at K.
+    var starts = List[Int](length=CLASSES + 1, fill=0)
+    var winners = List[Int]()
+    for pass_index in range(2):
+        if pass_index:
+            var total = 0
+            for i in range(len(starts)):
+                var size = starts[i]
+                starts[i] = total
+                total += size
+            winners = List[Int](length=min(total, WINNERS), fill=0)
+        for i in range(n):
+            var row = i + seed
+            if row % 16 >= cutoff or (nullable and row % 53 == 0):
+                continue
+            var slot = (
+                CLASSES if nullable
+                and row % 37 == 0 else CLASSES - 1 - _filtered_score(row)
+            )
+            if pass_index and starts[slot] < len(winners):
+                winners[starts[slot]] = i
+            starts[slot] += 1
+    return winners^
+
+
+def _run_filtered(geometry: CaptureCase, seed: Int) raises:
+    var cutoff = 1 if geometry.mode == 1 else 9 if geometry.mode == 2 else 15
+    var frame = _filtered_frame(
+        geometry.rows, geometry.chunks, geometry.nullable, seed
+    )
+    var query = (
+        frame.lazy()
+        .filter(col("bucket") < cutoff)
+        .sort("score", descending=True, nulls_last=True, maintain_order=True)
+        .head(WINNERS)
+    )
+    var region = placement_unit(query, SORT)
+    var checked = plan_topk(region)
+    if (
+        not checked
+        or not checked.value().selection
+        or checked.value().limit != WINNERS
+    ):
+        raise Error(
+            "Calibration requires a retained filter and bounded ranking"
+        )
+    var expected = frame.take(
+        _filtered_winners(geometry.rows, cutoff, geometry.nullable, seed)
+    )
+    if geometry.audit:
+        audit_auto(query, region, expected, geometry.repetitions)
+    else:
+        print(
+            capture(region, expected, geometry.repetitions, geometry.chunks > 1)
+        )
+
+
 def main() raises:
-    var geometry = capture_case(OFFSET + LIMIT, 1)
+    var geometry = capture_case(OFFSET + LIMIT, 4)
     var seed = 211 if geometry.audit else 0
+    if geometry.mode:
+        _run_filtered(geometry, seed)
+        return
     var frame = sort_frame(
         geometry.rows, geometry.chunks > 1, geometry.nullable, seed
     )
