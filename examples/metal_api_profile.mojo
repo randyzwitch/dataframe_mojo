@@ -3128,8 +3128,12 @@ def check_partitions() raises -> Int:
         row_text.lazy().select(body_text.replace("([a-z])", part_text)),
     )
     fails += check(
-        "regex_large_program_cpu",
+        "regex_fixed_repeat",
         text.lazy().select(s.contains("(ab){40}")),
+    )
+    fails += check(
+        "regex_large_program_cpu",
+        text.lazy().select(s.contains("(ab|cd){40}")),
         False,
     )
     fails += check(
