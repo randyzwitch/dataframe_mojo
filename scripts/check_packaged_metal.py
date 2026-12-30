@@ -273,6 +273,10 @@ def contracts():
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_plain_text_joins_share_ids_across_chunks":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_string_domain_windows":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_build_staging_boundary":
+            "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_spills_build_and_probe":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_spill_unmatched_and_late_hits":

@@ -38,7 +38,12 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.shared_pages import SharedPages
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 from .accelerator.gpu.typed_storage import _NativeReservation
-from .equijoin_inputs import JoinInputs, JoinWindow, _encode_join_windows
+from .equijoin_inputs import (
+    JoinInputs,
+    JoinWindow,
+    _JoinLabels,
+    _encode_join_windows,
+)
 from .equijoin_plan import EquiJoinPlan, equijoin_key, plan_equijoin
 from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
@@ -927,31 +932,34 @@ def _sort_pairs(
         raise error^
 
 
-def _probe_width(
-    probe: DataFrame, names: List[String], build_rows: Int, budget: Int
-) raises -> Int:
-    # Return zero when ordinary full-input dispatch should decide.
+def _window_sizes(
+    probe_rows: Int, build_rows: Int, fields: Int, budget: Int
+) raises -> Tuple[Int, Int]:
+    # Zero widths keep the original whole-input path. The build needs both
+    # UInt64 comparison planes per field and two UInt32 sort buffers.
+    # Allow twelve bytes per field for native values, bitmaps and staging.
     if budget < 0:
-        return 0
-    var fields = len(names)
-    for name in names:
-        if probe.column(name).dtype() == DataType.STRING:
-            return 0
-    # Each key has two UInt64 code planes. Twelve more bytes per
-    # field cover the widest native upload, validity and packed staging.
-    # During the build, reserve both sort orders as well as the keys.
-    # During probing the build's native copies have been released.
+        return (0, 0)
     var codes = checked_mul(16, fields)
     var native = checked_mul(12, fields)
     var fixed = checked_add(13, checked_mul(build_rows, codes + 8))
-    if budget < checked_add(fixed, checked_mul(build_rows, native)):
-        return 0
-    # Per probe: starts and counts, plus conservative scan scratch.
-    # Leave room for one output pair even in the last partial window.
-    var width = (budget - fixed - 16) // (codes + native + 16)
-    if width < 1 or width >= probe.height():
-        return 0
-    return width
+    var build_peak = checked_add(fixed, checked_mul(build_rows, native))
+    var probe_bytes = codes + native + 16
+    # Keep the complete route when both native inputs and scratch fit.
+    if (
+        checked_add(
+            build_peak, checked_add(16, checked_mul(probe_rows, probe_bytes))
+        )
+        <= budget
+    ):
+        return (0, 0)
+    # After encoding the build, its native storage is no longer needed.
+    # Start a separate probe even when it all fits in one such window.
+    if build_peak <= budget and budget >= fixed + 16 + probe_bytes:
+        return (min(probe_rows, (budget - fixed - 16) // probe_bytes), 0)
+    # Staging the build or fitting one probe alongside it would overflow.
+    # Bound both sides including readback staging and scan scratch.
+    return (0, max(0, min(65536, (budget - 13) // (2 * (28 * fields + 24)))))
 
 
 def _encode_side(
@@ -966,13 +974,27 @@ def _encode_side(
     empty: DeviceBuffer[DType.uint8],
     lut: DeviceBuffer[DType.uint64],
     fault: DeviceBuffer[DType.uint32],
+    mut labels: List[Optional[_JoinLabels]],
     mut timings: HandoffTimings,
 ) raises:
     var started = Int(perf_counter_ns())
     var inputs = JoinInputs()
     try:
+        # The first side fixes the domain for every subsequent lookup.
+        # It is the build for a reusable order, or the probe slice when
+        # spilling. Unknown labels on the opposite side can never match.
+        var establish = not labels
         for k in range(len(names)):
             var piece = frame.column(names[k]).slice(base, rows)
+            if establish:
+                if piece.dtype() == DataType.STRING:
+                    labels.append(Optional(_JoinLabels()))
+                else:
+                    labels.append(None)
+            if labels[k]:
+                piece = (
+                    labels[k].value().encode(piece, probe_only=not establish)
+                )
             inputs._bind(piece, k, build, 0, scope, False, empty)
         timings.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
@@ -1012,6 +1034,7 @@ def _probe_windows(
     var empty = ctx.enqueue_create_buffer[DType.uint8](1)
     var lut = ctx.enqueue_create_buffer[DType.uint64](1)
     var fault = ctx.enqueue_create_buffer[DType.uint32](1)
+    var labels = List[Optional[_JoinLabels]]()
     var build_codes = ctx.enqueue_create_buffer[DType.uint64](planes * b)
     var first = ctx.enqueue_create_buffer[DType.uint32](b)
     var second = ctx.enqueue_create_buffer[DType.uint32](b)
@@ -1029,6 +1052,7 @@ def _probe_windows(
             empty,
             lut,
             fault,
+            labels,
             timings,
         )
         var start = Int(perf_counter_ns())
@@ -1057,6 +1081,7 @@ def _probe_windows(
                     empty,
                     lut,
                     fault,
+                    labels,
                     timings,
                 )
                 start = Int(perf_counter_ns())
@@ -1195,6 +1220,7 @@ def _build_slice(
     lut: DeviceBuffer[DType.uint64],
     fault: DeviceBuffer[DType.uint32],
     mut runs: JoinRanges,
+    mut labels: List[Optional[_JoinLabels]],
     mut timings: HandoffTimings,
 ) raises:
     var fields = len(keys)
@@ -1222,6 +1248,7 @@ def _build_slice(
             empty,
             lut,
             fault,
+            labels,
             timings,
         )
         var t = Int(perf_counter_ns())
@@ -1289,6 +1316,7 @@ def _spill_join(
     var fault = ctx.enqueue_create_buffer[DType.uint32](1)
     for base in range(0, probe.height(), width):
         var rows = min(width, probe.height() - base)
+        var labels = List[Optional[_JoinLabels]]()
         var runs = JoinRanges(rows)
         var bytes = rows * (16 * fields + 8)
         var hold = _NativeReservation(scope, bytes, owned=bytes)
@@ -1309,6 +1337,7 @@ def _spill_join(
                 empty,
                 lut,
                 fault,
+                labels,
                 timings,
             )
             var stop = build.height()
@@ -1329,6 +1358,7 @@ def _spill_join(
                     lut,
                     fault,
                     runs,
+                    labels,
                     timings,
                 )
                 stop = begin
@@ -1349,24 +1379,6 @@ def _spill_join(
     _ = (fault^, empty^, lut^, fixed^)
 
 
-def _spill_width(
-    probe: DataFrame, names: List[String], build_rows: Int, budget: Int
-) raises -> Int:
-    if budget < 0:
-        return 0
-    var fields = len(names)
-    # Keep the regular hash/sort paths whenever the minimum full build
-    # code storage could fit. A tiny budget must still hold both slices.
-    if checked_mul(build_rows, 16 * fields) <= budget:
-        return 0
-    for name in names:
-        if probe.column(name).dtype() == DataType.STRING:
-            return 0
-    # Two code planes per key and side, native uploads, two sort buffers,
-    # starts, counts, readback staging and scan scratch.
-    return max(0, min(65536, (budget - 13) // (2 * (28 * fields + 24))))
-
-
 def _pairs(
     probe: DataFrame,
     build: DataFrame,
@@ -1385,8 +1397,8 @@ def _pairs(
         var p = probe.height()
         var b = build.height()
         if batches:
-            var spill_width = _spill_width(
-                probe, probe_keys, b, scope.info()[2]
+            var width, spill_width = _window_sizes(
+                p, b, len(probe_keys), scope.info()[2]
             )
             if spill_width:
                 _spill_join(
@@ -1401,7 +1413,6 @@ def _pairs(
                     timings,
                 )
                 return (_JoinTickets(), _JoinTickets(), False)
-            var width = _probe_width(probe, probe_keys, b, scope.info()[2])
             if width:
                 _probe_windows(
                     scope,
