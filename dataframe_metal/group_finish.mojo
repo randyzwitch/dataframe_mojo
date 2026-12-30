@@ -172,7 +172,9 @@ def gather_group_keys(
     return answer^
 
 
-def append_group_values(
+def append_group_values[
+    state_words: Int = GROUP_STATE_WORDS
+](
     mut answer: List[Series],
     plan: GroupedComposition,
     order: Span[Int, _],
@@ -227,7 +229,7 @@ def append_group_values(
             var dtype = bundle.fields[field].dtype
             for block in range(blocks):
                 var index = (slot * blocks + block) * nf + field
-                var at = index * GROUP_STATE_WORDS
+                var at = index * state_words
                 var count = Int(states[at])
                 counts[field] += count
                 if dtype == DataType.FLOAT32:

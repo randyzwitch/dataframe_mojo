@@ -49,7 +49,9 @@ def moment_output_sources(outputs: List[MomentOutput]) -> List[Int]:
     return sources^
 
 
-def plan_moments(region: LazyFrame) raises -> Optional[MomentPlan]:
+def plan_moments(
+    region: LazyFrame, *, resident_keys: Bool = False
+) raises -> Optional[MomentPlan]:
     var size = len(region._plan._nodes)
     if size < 2:
         return None
@@ -94,7 +96,7 @@ def plan_moments(region: LazyFrame) raises -> Optional[MomentPlan]:
     var grouped = Optional[GroupedComposition]()
     var selected: PredicateComposition
     if root.kind == AGG:
-        var matched = plan_grouped(offered)
+        var matched = plan_grouped(offered, resident_keys=resident_keys)
         if not matched:
             return None
         selected = matched.value().selected.copy()

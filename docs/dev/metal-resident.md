@@ -458,8 +458,16 @@ An out-of-range code in a selected group raises an error.
 Key equality uses the physical storage of the column. This does not
 enable arithmetic on categorical codes or temporal ticks. The numeric
 group planner accepts up to four distinct Int32, Int64 or Float32 measures.
-Use supported numeric filters, sums, means, extrema, counts, null counts
-and lengths. Null keys form groups unless `drop_null_keys=True`. The
+Use supported numeric filters, sums, means, extrema, counts, null counts,
+lengths, variance and standard deviation. For example, include
+`col("units").var(0).alias("population_variance")` and
+`col("units").std(1).alias("sample_sd")` in the same aggregation.
+Each measure shares its counts, sums and sums of squares across aliases.
+The result is null when the valid count does not exceed the requested
+degrees of freedom. A group whose variance needs CPU adjudication raises
+an error. The original frame can still evaluate the query on CPU.
+
+Null keys form groups unless `drop_null_keys=True`. The
 result follows first occurrence when `maintain_order=True`.
 
 Metal scans the retained buffers, starting with room for 256 groups.
