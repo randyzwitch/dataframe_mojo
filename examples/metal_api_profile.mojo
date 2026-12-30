@@ -3100,9 +3100,14 @@ def check_partitions() raises -> Int:
         row_text.lazy().filter(body_text.contains(part_text, literal=True)),
     )
     fails += check(
-        "row_regex_cpu",
+        "row_regex",
         row_text.lazy().select(body_text.contains(part_text)),
-        False,
+    )
+    fails += check(
+        "row_regex_filter",
+        row_text.lazy().filter(
+            body_text.contains(part_text, strict=False).not_()
+        ),
     )
     fails += check(
         "row_replace",
@@ -3115,13 +3120,20 @@ def check_partitions() raises -> Int:
         ),
     )
     fails += check(
-        "row_regex_replace_cpu",
+        "row_regex_replace",
         row_text.lazy().select(body_text.replace_all("a+", part_text)),
-        False,
+    )
+    fails += check(
+        "row_regex_template",
+        row_text.lazy().select(body_text.replace("([a-z])", part_text)),
+    )
+    fails += check(
+        "regex_fixed_repeat",
+        text.lazy().select(s.contains("(ab){40}")),
     )
     fails += check(
         "regex_large_program_cpu",
-        text.lazy().select(s.contains("(ab){40}")),
+        text.lazy().select(s.contains("(ab|cd){40}")),
         False,
     )
     fails += check(

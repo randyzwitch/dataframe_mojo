@@ -76,6 +76,14 @@ row. The host applies validity, gathers filtered rows in input order and
 reserves four ticket bytes per input row for a filter. Automatic placement
 has no cost estimate.
 
+With `contains(col("part"))`, each row chooses a regular expression.
+The host compiles a table of up to 128 distinct live patterns per plan,
+with up to 4 MiB of bytecode in total. The existing 64-instruction
+limit applies to each program. Metal selects the program for each row
+and returns one byte per result. Invalid syntax gives a null when
+`strict=False`. Strict errors, valid programs outside the supported
+subset and tables over either limit go to the CPU before any launch.
+
 The two expression overloads for replacement can read a different value
 from each row. For example, `col("body").str().replace_all("x", col("name"))`
 uses a fixed nonempty literal. The pattern and each replacement may use
@@ -83,8 +91,16 @@ up to 256 bytes. Metal finds non-overlapping matches. The host inserts
 the corresponding UTF-8 bytes, propagating nulls even on rows without a
 match. Source and replacement chunks can have different boundaries.
 The existing 1 MiB expansion bound per window uses the widest replacement
-in the input. Per-row regexes, computed arguments and regex capture
-expansion with a column of replacement values stay on CPU.
+in the input.
+
+For a fixed regex such as `replace_all("(a+)", col("template"))`,
+the host parses the row templates and requests only the capture groups
+they reference. Metal finds the non-overlapping matches and captures.
+The host expands each template with those spans, preserving nulls,
+optional groups, named references and escaped dollars. The same
+64-instruction program limit and 256-byte input pattern and template
+limits apply. Empty literal patterns also use this path. Computed
+replacement expressions and unsupported programs stay on CPU.
 
 The three new overloads of `list` in [#2406](https://github.com/randyzwitch/dataframe_mojo/pull/2406)
 can construct a list from two direct Int32 columns on Metal. Pass two names,
@@ -626,7 +642,12 @@ compiled instructions including compiler bookkeeping, and up to 8,192
 Unicode intervals. The planner checks repetition expansion before
 compiling. A cycle consisting only of zero-width steps, such as the
 loop in `(?:a?)*`, goes to the CPU. Oversized programs and invalid
-patterns retain CPU behavior. Capture extraction uses the same program with byte offsets.
+patterns generally retain CPU behavior. For whole-match predicates,
+the planner can also reduce fixed repetitions such as `(ab){40}` to
+a single literal when the program exceeds the instruction limit.
+Only literal scalars, groups, concatenation and positive exact repeats
+qualify. Every intermediate result must fit in 256 UTF-8 bytes.
+Capture extraction uses the original program with byte offsets.
 Splitting and replacement have separate eligibility rules. There is no new
 automatic cost estimate. See [storage](metal-memory.md#regex-program-storage).
 
