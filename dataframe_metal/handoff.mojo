@@ -13,7 +13,8 @@ Native chunks map in place on Apple silicon. Direct grouped means also read
 Float64 bit patterns and accumulate them in input order using integer operations.
 """
 from std.memory import bitcast
-from dataframe.expr import QCUT
+from dataframe.expr import QCUT, NULL_COUNT
+from dataframe.planning.model import AGG
 from dataframe._native import METAL_OBJECTS, linked
 from max.gpu.host import DeviceBuffer
 from std.time import perf_counter_ns
@@ -226,7 +227,7 @@ from .row_pair_reduce import execute_row_pair
 from .run_projection_plan import plan_run_projection
 from .run_projection_reduce import execute_run_projection
 from .public_pairs import plan_pair_select, execute_pair_select
-from .logical_plan import plan_logical, logical_key, finish_logical
+from .logical_plan import LogicalPlan, plan_logical, logical_key, finish_logical
 from .selection_labels import has_fragmented_selection_inputs
 from .json_records import supports_json, execute_json
 from .build_record import record_fields, record_key, execute_record
@@ -312,6 +313,30 @@ from .accelerator.gpu.typed_storage import (
     upload_native,
     wrap_native,
 )
+
+
+def _logical_fallback(region: LazyFrame) raises -> Optional[LogicalPlan]:
+    # Group kernels already collect row and validity counts. Lowering
+    # NULL_COUNT to an extra conditional sum would use a field and stop
+    # the direct-column paged retry. Use the same choice in support,
+    # calibration and execution. Keep the general logical plan for other
+    # combinations such as Kleene reductions.
+    if len(region._plan._nodes) >= 2:
+        ref root = region._plan._nodes[len(region._plan._nodes) - 1]
+        if root.kind == AGG:
+            for expr in root.exprs:
+                if (
+                    expr._nodes
+                    and expr._nodes[len(expr._nodes) - 1].op == NULL_COUNT
+                ):
+                    if (
+                        plan_grouped(region)
+                        or plan_dictionary_numeric(region)
+                        or plan_moments(region)
+                    ):
+                        return None
+                    break
+    return plan_logical(region)
 
 
 def supports(
@@ -445,7 +470,7 @@ def supports(
             return True
         if plan_dictionary_selection(region):
             return True
-        var logical = plan_logical(region)
+        var logical = _logical_fallback(region)
         if logical:
             var ballot = plan_predicate_logical(region)
             if ballot:
@@ -1326,7 +1351,7 @@ def _operator_region_key(region: LazyFrame) raises -> String:
     var validity = plan_validity_summary(region)
     if validity:
         return validity.value().key(row_scan_frame(region, 0))
-    var logical = plan_logical(region)
+    var logical = _logical_fallback(region)
     if logical:
         var underlying = region_key(logical.value().region)
         return (
@@ -2405,7 +2430,7 @@ def _impl_execute_timed(
         var validity = plan_validity_summary(region)
         if validity:
             return execute_validity_summary(region, validity.value())
-        var logical = plan_logical(region)
+        var logical = _logical_fallback(region)
         if logical:
             var packed = plan_packed_logical(region)
             if packed:

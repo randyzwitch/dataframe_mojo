@@ -61,6 +61,17 @@ def test_dictionary_numeric_direct_derived_nulls_order_and_local_codes() raises:
     var variants: List[List[String]] = [["k"], ["k", "j"]]
     for keys in variants:
         var grouped = frame.lazy().group_by(keys, maintain_order=True)
+        _verify(grouped.agg(col("k").null_count().alias("missing_key")))
+        _verify(
+            grouped.agg(
+                [
+                    col("v").null_count().alias("missing_value"),
+                    col("k").null_count().alias("missing_key"),
+                    col("k").count().alias("valid_key"),
+                    col("v").len().alias("n"),
+                ]
+            )
+        )
         _verify(
             grouped.agg(
                 [

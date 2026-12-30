@@ -7,7 +7,7 @@ from dataframe.storage.column import _validity_bit
 from .group_plan import GroupedComposition
 from .group_key_format import KEY_TYPES
 from .group_output import GroupOutput, group_order_words
-from dataframe.expr import MIN, MAX
+from dataframe.expr import MIN, MAX, NULL_COUNT
 from .accelerator.faults import data_fault
 from .accelerator.gpu.group_state import GROUP_STATE_WORDS
 
@@ -185,7 +185,9 @@ def append_group_values(
     var nf = len(bundle.fields)
     var columns = List[GroupOutput](capacity=len(plan.outputs))
     var needs_extrema = List[Bool](length=nf, fill=False)
+    var needs_rows = Bool(plan.row_counts)
     for output in plan.outputs:
+        needs_rows |= output.op == NULL_COUNT
         if output.op == MIN or output.op == MAX:
             needs_extrema[output.field] = True
         columns.append(
@@ -193,7 +195,7 @@ def append_group_values(
                 output,
                 DataType.INT64 if output.field
                 < 0 else bundle.fields[output.field].dtype,
-                output.name in plan.row_counts,
+                output.name in plan.row_counts or output.op == NULL_COUNT,
                 len(order),
             )
         )
@@ -204,7 +206,7 @@ def append_group_values(
     var bins = List[Int128](length=9, fill=0)
     for slot in order:
         var kept = 0
-        if plan.row_counts:
+        if needs_rows:
             for block in range(blocks):
                 kept += Int(rows[slot * blocks + block])
         for field in range(nf):
@@ -294,6 +296,13 @@ def append_group_values(
             var field = plan.outputs[i].field
             if field < 0:
                 columns[i].append(0, 0, 0, 0, 0, 0, 0, kept)
+                continue
+            if plan.outputs[i].op == NULL_COUNT:
+                if counts[field] > kept:
+                    raise Error(
+                        "Metal grouped valid count exceeds selected rows"
+                    )
+                columns[i].append(0, 0, 0, 0, 0, 0, 0, kept - counts[field])
                 continue
             columns[i].append(
                 integers[field],
