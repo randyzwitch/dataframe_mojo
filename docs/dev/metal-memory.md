@@ -642,11 +642,25 @@ finished. Uniqueness validation still runs over the original inputs.
 
 This route budgets for both UInt64 comparison planes per field, native
 uploads and bitmaps, both build sort buffers, a probe slice, its scan
-scratch and at least one output pair. The complete build must fit.
-String-key joins and grouped consumers still require both inputs' codes.
- The final columns and the matched build bitmap of a full
-join still need host memory. Grouped consumers retain the complete ticket
-vectors. There is no join spill to disk. See the
+scratch and at least one output pair.
+
+When even the complete build comparison planes exceed the device budget,
+fixed-width materialized joins can slice both inputs. For each probe slice
+Metal visits build slices in reverse order, sorting each one and locating
+matching ranges. A [temporary file](../../dataframe_metal/join_ranges.mojo)
+holds the build positions for each slice with hits and a 20-byte link for
+each matching probe and slice. Each probe keeps just one link in memory.
+Reading those links restores ascending build order. The host gathers up
+to 4,096 pairs at once and emits an unmatched probe only after checking
+every build slice. The file closes before the next probe slice.
+
+This path trades repeated sorting, disk I/O and additional launches for
+bounded intermediate storage. It needs space for one probe slice's file,
+at most four bytes per build row plus 20 bytes per probe in that slice
+per build slice. Both input frames, the final columns and a full join's
+matched build bitmap still need host memory. There is a UInt32 output
+limit. String-key joins and grouped consumers still require both inputs'
+codes. Grouped consumers retain the complete ticket vectors. See the
 [batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
 and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
 

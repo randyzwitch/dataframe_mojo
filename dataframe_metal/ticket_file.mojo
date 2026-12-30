@@ -14,7 +14,7 @@ struct TicketFile(Movable):
     def __init__(out self) raises:
         var stream = external_call["tmpfile", Int]()
         if not stream:
-            raise Error("Cannot create temporary Metal sort run")
+            raise Error("Cannot create temporary Metal ticket file")
         self._stream = stream
         self.length = 0
 
@@ -28,13 +28,13 @@ struct TicketFile(Movable):
             tickets.unsafe_ptr(), Int(4), len(tickets), self._stream
         )
         if written != len(tickets):
-            raise Error("Short write to temporary Metal sort run")
+            raise Error("Short write to temporary Metal ticket file")
         self.length += written
 
     def finish(self) raises:
         # A buffered write may report an I/O failure only at flush.
         if external_call["fflush", Int32](self._stream) != 0:
-            raise Error("Cannot flush temporary Metal sort run")
+            raise Error("Cannot flush temporary Metal ticket file")
 
     def read(self, start: Int, mut output: List[UInt32], count: Int) raises:
         if (
@@ -43,7 +43,7 @@ struct TicketFile(Movable):
             or count > len(output)
             or start > self.length - count
         ):
-            raise Error("Invalid temporary Metal sort run range")
+            raise Error("Invalid temporary Metal ticket file range")
         if not count:
             return
         if (
@@ -52,12 +52,12 @@ struct TicketFile(Movable):
             )
             != 0
         ):
-            raise Error("Cannot seek temporary Metal sort run")
+            raise Error("Cannot seek temporary Metal ticket file")
         var received = external_call["fread", Int](
             output.unsafe_ptr(), Int(4), count, self._stream
         )
         if received != count:
-            raise Error("Short read from temporary Metal sort run")
+            raise Error("Short read from temporary Metal ticket file")
 
 
 struct TicketReader(Movable):
