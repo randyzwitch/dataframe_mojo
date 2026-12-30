@@ -591,6 +591,39 @@ def check_analytics() raises -> Int:
             Series("v", Column[Int32]([4, 7, 9, 10])),
         ]
     )
+    var floating_left = DataFrame(
+        [Series("k", Column[Float64]([0, 1.25, -2, 0.25]))]
+    )
+    var floating_right = DataFrame(
+        [
+            Series("k", Column[Float64]([1.5, -2, 0.5])),
+            Series("id", Column[Int32]([9, 8, 7])),
+        ]
+    )
+    fails += check(
+        "asof_floating_nearest",
+        floating_left.lazy().join_asof(
+            floating_right.lazy(),
+            on="k",
+            strategy="nearest",
+            tolerance=Float64(0.25),
+        ),
+    )
+    var large_ticks = DataFrame(
+        [Series("k", Column[UInt64]([0, UInt64.max - 1]))]
+    )
+    var ticks_right = DataFrame(
+        [
+            Series("k", Column[UInt64]([0, UInt64.max])),
+            Series("id", Column[Int32]([7, 9])),
+        ]
+    )
+    fails += check(
+        "asof_unsigned_forward",
+        large_ticks.lazy().join_asof(
+            ticks_right.lazy(), on="k", strategy="forward", tolerance=1
+        ),
+    )
     fails += check("asof", times.lazy().join_asof(timed.lazy(), on="t"))
     fails += check(
         "asof_forward",

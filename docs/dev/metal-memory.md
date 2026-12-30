@@ -574,6 +574,14 @@ var matched = trades.lazy().join_asof(
 )
 ```
 
+The search keys must have the same dtype. Signed and unsigned integers
+through 64 bits use exact integer distances, including across the sign
+boundary. Date, Datetime and Duration use their stored ticks. Metal reads
+Float16, Float32 and Float64 keys as bits. It compares floating distances
+in software binary64 so a fractional tolerance and subnormal values keep
+their meaning. Signed zeros tie. NaNs sort last, and a tolerance excludes
+any match whose distance is NaN. At equal distances the higher key wins.
+
 Ordered, non-null right keys without groups use the direct Metal search.
 For groups, unsorted keys or missing right timestamps, the host prepares
 a [stable index](../../dataframe_metal/asof_search_plan.mojo) with the

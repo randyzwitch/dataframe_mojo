@@ -1,5 +1,6 @@
 """Metal binary-search matching for ordered and stably partitioned as-of joins."""
 from std.time import perf_counter_ns
+from std.sys import size_of
 from .accelerator.gpu.target import MetalContext
 from dataframe import DataFrame, DataType, LazyFrame, Series
 from .accelerator.gpu.query_scope import (
@@ -16,6 +17,7 @@ from .accelerator.gpu.asof_search import (
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .asof_search_plan import (
+    ASOF_TYPES,
     AsOfSearchPlan,
     plan_asof_search,
     index_asof_groups,
@@ -55,9 +57,13 @@ def _matches[
     var host = List[UInt32](length=rows, fill=UInt32.max)
     try:
         ctx.enqueue_function[asof_search[dtype]](
-            lhs.values(),
+            lhs.values().create_sub_buffer[DType.uint8](
+                0, len(lhs.values()) * size_of[Scalar[dtype]]()
+            ),
             bits,
-            rhs.values(),
+            rhs.values().create_sub_buffer[DType.uint8](
+                0, len(rhs.values()) * size_of[Scalar[dtype]]()
+            ),
             UInt32(rows),
             UInt32(right_rows),
             Int64(lhs.value_offset),
@@ -140,9 +146,13 @@ def _matches_grouped[
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         ctx.enqueue_function[asof_group_search[dtype]](
-            lhs.values(),
+            lhs.values().create_sub_buffer[DType.uint8](
+                0, len(lhs.values()) * size_of[Scalar[dtype]]()
+            ),
             bits,
-            rhs.values(),
+            rhs.values().create_sub_buffer[DType.uint8](
+                0, len(rhs.values()) * size_of[Scalar[dtype]]()
+            ),
             group_ids,
             group_starts,
             group_stops,
@@ -246,64 +256,43 @@ def execute_asof_search(
         )
         var left_key = left.column(plan.left_key)
         var right_key = right.column(plan.right_key)
-        var matches: List[Int]
         if plan.indexed:
             started = Int(perf_counter_ns())
             index_asof_groups(plan, left, right)
-            var grouped_right_key = right_key.take(plan.right_order)
+            right_key = right_key.take(plan.right_order)
             times.upload_ns += Int(perf_counter_ns()) - started
-            if plan.dtype.physical() == DataType.INT32:
-                matches = _matches_grouped[DType.int32](
-                    ctx,
-                    scope,
-                    left_key,
-                    grouped_right_key,
-                    plan,
-                    zero_copy,
-                    times,
-                )
-            else:
-                matches = _matches_grouped[DType.int64](
-                    ctx,
-                    scope,
-                    left_key,
-                    grouped_right_key,
-                    plan,
-                    zero_copy,
-                    times,
-                )
-        elif plan.dtype.physical() == DataType.INT32:
-            matches = _matches[DType.int32](
-                ctx,
-                scope,
-                left_key,
-                right_key,
-                plan.rows,
-                plan.right_rows,
-                plan.strategy == "forward",
-                plan.strategy == "nearest",
-                plan.exact,
-                plan.has_tolerance,
-                plan.tolerance,
-                zero_copy,
-                times,
-            )
-        else:
-            matches = _matches[DType.int64](
-                ctx,
-                scope,
-                left_key,
-                right_key,
-                plan.rows,
-                plan.right_rows,
-                plan.strategy == "forward",
-                plan.strategy == "nearest",
-                plan.exact,
-                plan.has_tolerance,
-                plan.tolerance,
-                zero_copy,
-                times,
-            )
+        var matches = List[Int]()
+        comptime for i in range(len(ASOF_TYPES)):
+            comptime D = ASOF_TYPES[i]
+            if plan.dtype.physical() == DataType.of(D):
+                if plan.indexed:
+                    matches = _matches_grouped[D](
+                        ctx,
+                        scope,
+                        left_key,
+                        right_key,
+                        plan,
+                        zero_copy,
+                        times,
+                    )
+                else:
+                    matches = _matches[D](
+                        ctx,
+                        scope,
+                        left_key,
+                        right_key,
+                        plan.rows,
+                        plan.right_rows,
+                        plan.strategy == "forward",
+                        plan.strategy == "nearest",
+                        plan.exact,
+                        plan.has_tolerance,
+                        plan.tolerance,
+                        zero_copy,
+                        times,
+                    )
+        if len(matches) != plan.rows:
+            raise Error("Unsupported Metal as-of key layout")
         started = Int(perf_counter_ns())
         for output in plan.outputs:
             columns.append(
