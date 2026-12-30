@@ -1,7 +1,7 @@
 """Replay bounded inner-join ticket pages for grouped reduction."""
 
-from std.memory import ArcPointer,bitcast
-from dataframe import Column, Series,DataType
+from std.memory import ArcPointer, bitcast
+from dataframe import Column, Series, DataType
 from .accelerator.faults import data_fault
 from .ticket_file import TicketFile, TICKET_PAGE
 
@@ -17,7 +17,13 @@ struct GroupTickets(Movable):
     var files: List[TicketFile]
 
     def __init__(
-        out self, columns: List[Series], split: Int, fields: Int, budget: Int, *,partitioned:Bool=False
+        out self,
+        columns: List[Series],
+        split: Int,
+        fields: Int,
+        budget: Int,
+        *,
+        partitioned: Bool = False,
     ):
         self.columns = columns.copy()
         self.split = split
@@ -98,13 +104,15 @@ struct GroupTickets(Movable):
     def keys(
         self, column: Int, order: List[Int], first: List[UInt32]
     ) raises -> Series:
-        var indices=self.locate(Int(column>=self.split),order,first)
+        var indices = self.locate(Int(column >= self.split), order, first)
         for index in indices:
-            if index>=len(self.columns[column]):
+            if index >= len(self.columns[column]):
                 raise Error("Invalid Metal grouped join key ticket")
         return self.columns[column].take(indices)
 
-    def locate(self,side:Int,order:List[Int],first:List[UInt32]) raises -> List[Int]:
+    def locate(
+        self, side: Int, order: List[Int], first: List[UInt32]
+    ) raises -> List[Int]:
         # First appearances are in ascending join order. Read each needed
         # page at most once per grouping key, including after a table retry.
         var indices = List[Int](capacity=len(order))
@@ -121,75 +129,99 @@ struct GroupTickets(Movable):
             indices.append(ticket)
         return indices^
 
-    def _push(mut self, probe:UInt32, build:UInt32, original:UInt32) raises:
+    def _push(mut self, probe: UInt32, build: UInt32, original: UInt32) raises:
         if len(self.pending[0]) == self.width:
             self._flush()
         self.pending[0].append(probe)
         self.pending[1].append(build)
         self.pending[2].append(original)
-        self.rows+=1
+        self.rows += 1
 
-    def _key(self,column:Int, probe:UInt32, build:UInt32) raises -> Tuple[Bool,UInt64]:
-        var row = Int(probe if column<self.split else build)
-        ref source=self.columns[column]
-        if row>=len(source):
+    def _key(
+        self, column: Int, probe: UInt32, build: UInt32
+    ) raises -> Tuple[Bool, UInt64]:
+        var row = Int(probe if column < self.split else build)
+        ref source = self.columns[column]
+        if row >= len(source):
             raise Error("Invalid Metal join partition ticket")
         comptime for d in range(2):
-            comptime D = DType.int32 if d==0 else DType.int64
-            if source.dtype()==DataType.of(D):
-                ref col=source._data[Column[Scalar[D]]]
+            comptime D = DType.int32 if d == 0 else DType.int64
+            if source.dtype() == DataType.of(D):
+                ref col = source._data[Column[Scalar[D]]]
                 if col.is_constant():
                     if col.constant_valid():
-                        return (True,bitcast[DType.uint64](Int64(col.constant_value())))
+                        return (
+                            True,
+                            bitcast[DType.uint64](Int64(col.constant_value())),
+                        )
                 elif col.is_valid(row):
-                    return (True,bitcast[DType.uint64](Int64(col._get(row))))
-                return (False,UInt64(0))
+                    return (True, bitcast[DType.uint64](Int64(col._get(row))))
+                return (False, UInt64(0))
         raise Error("Unsupported Metal join partition key")
 
-    def _split_bit(self, keys:List[Int]) raises -> Tuple[Int,UInt64]:
+    def _split_bit(self, keys: List[Int]) raises -> Tuple[Int, UInt64]:
         # A capacity fault proves that two distinct keys exist. Use a
         # differing bit of the exact keys rather than a second hash. Zero
         # denotes the validity bit, which distinguishes null from zero.
-        var initial=List[Tuple[Bool,UInt64]]()
-        for base in range(0,self.rows,self.width):
-            var a=self.page(0,base)
-            var b=self.page(1,base)
+        var initial = List[Tuple[Bool, UInt64]]()
+        for base in range(0, self.rows, self.width):
+            var a = self.page(0, base)
+            var b = self.page(1, base)
             for i in range(len(a)):
                 for k in range(len(keys)):
-                    var value=self._key(keys[k],a[i],b[i])
+                    var value = self._key(keys[k], a[i], b[i])
                     if not base and not i:
                         initial.append(value)
-                    elif value[0]!=initial[k][0]:
-                        return (keys[k],UInt64(0))
-                    elif value[1]!=initial[k][1]:
-                        var bits=value[1]^initial[k][1]
-                        return (keys[k],bits & (UInt64(0)-bits))
+                    elif value[0] != initial[k][0]:
+                        return (keys[k], UInt64(0))
+                    elif value[1] != initial[k][1]:
+                        var bits = value[1] ^ initial[k][1]
+                        return (keys[k], bits & (UInt64(0) - bits))
         raise Error("Cannot split a single Metal join group")
 
-    def partition(mut self, keys:List[Int],fields:Int,budget:Int,
-                  mut stack:List[ArcPointer[Self]]) raises -> Int:
-        var column,mask=self._split_bit(keys)
-        var children=List[ArcPointer[Self]]()
+    def partition(
+        mut self,
+        keys: List[Int],
+        fields: Int,
+        budget: Int,
+        mut stack: List[ArcPointer[Self]],
+    ) raises -> Int:
+        var column, mask = self._split_bit(keys)
+        var children = List[ArcPointer[Self]]()
         for _ in range(2):
-            children.append(ArcPointer(Self(self.columns,self.split,fields,budget,partitioned=True)))
-        for base in range(0,self.rows,self.width):
-            var a=self.page(0,base)
-            var b=self.page(1,base)
-            var original=List[UInt32]()
-            if len(self.pending)==3:
-                original=self.page(2,base)
+            children.append(
+                ArcPointer(
+                    Self(
+                        self.columns,
+                        self.split,
+                        fields,
+                        budget,
+                        partitioned=True,
+                    )
+                )
+            )
+        for base in range(0, self.rows, self.width):
+            var a = self.page(0, base)
+            var b = self.page(1, base)
+            var original = List[UInt32]()
+            if len(self.pending) == 3:
+                original = self.page(2, base)
             for i in range(len(a)):
-                var valid,value=self._key(column,a[i],b[i])
-                var which=Int(Bool(value & mask) if mask else valid)
-                var pos=original[i] if original else UInt32(base+i)
-                children[which][]._push(a[i],b[i],pos)
-        if not children[0][].rows or not children[1][].rows or children[0][].rows+children[1][].rows!=self.rows:
+                var valid, value = self._key(column, a[i], b[i])
+                var which = Int(Bool(value & mask) if mask else valid)
+                var pos = original[i] if original else UInt32(base + i)
+                children[which][]._push(a[i], b[i], pos)
+        if (
+            not children[0][].rows
+            or not children[1][].rows
+            or children[0][].rows + children[1][].rows != self.rows
+        ):
             raise Error("Incomplete Metal group partition")
-        var written=children[0][].finish()+children[1][].finish()
+        var written = children[0][].finish() + children[1][].finish()
         # Process the smaller child first. Each nested pair of open
         # siblings then has at most half its parent's number of rows.
-        var small=Int(children[0][].rows>children[1][].rows)
-        stack.append(children[1-small].copy())
+        var small = Int(children[0][].rows > children[1][].rows)
+        stack.append(children[1 - small].copy())
         stack.append(children[small].copy())
         self.files.clear()
         self.pending.clear()
