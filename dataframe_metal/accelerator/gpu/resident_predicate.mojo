@@ -115,3 +115,56 @@ def resident_validity_flags[
     else:
         if i < Int(rows):
             flags[unsafe_offset=i] = UInt32(keep)
+
+
+def resident_pair_flags[
+    packed: Bool
+](
+    directory: ReadWords,
+    data: Bytes,
+    size: UInt32,
+    other: ReadWords,
+    patterns: Bytes,
+    pattern_size: UInt32,
+    options: UInt32,
+    start: UInt32,
+    rows: UInt32,
+    flags: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var i = global_idx.x
+    var keep = False
+    if i < Int(rows):
+        var row = Int(start) + i
+        var left = directory[unsafe_offset=row]
+        var right = directory[unsafe_offset=row + 1] & BYTE_POSITION
+        var begin = other[unsafe_offset=row]
+        var end = other[unsafe_offset=row + 1] & BYTE_POSITION
+        # A missing argument remains unknown even under negation.
+        if (
+            not ((left | begin) & MISSING_BYTE_RANGE)
+            and left <= right
+            and right <= size
+            and begin <= end
+            and end <= pattern_size
+        ):
+            var width = Int(end - begin)
+            if not width:
+                keep = not Bool(options & 4)
+            else:
+                keep = Bool(
+                    literal_result(
+                        data,
+                        Int(left),
+                        Int(right),
+                        patterns.unsafe_offset(Int(begin)),
+                        width,
+                        options,
+                    )
+                )
+    comptime if packed:
+        var mask = warp.vote[DType.uint32](keep)
+        if i % 32 == 0 and i < Int(rows):
+            flags[unsafe_offset=i // 32] = mask
+    else:
+        if i < Int(rows):
+            flags[unsafe_offset=i] = UInt32(keep)
