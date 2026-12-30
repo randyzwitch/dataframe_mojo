@@ -1345,3 +1345,94 @@ def test_metal_join_page_order_rejects_cross_page_errors() raises:
         state.consume(Span(gap), Span(duplicate), 3, 5, True)
     with assert_raises(contains="Incomplete outer"):
         state.finish(3, True)
+
+
+# requires: metal
+def test_metal_join_reuses_build_across_probe_windows() raises:
+    from dataframe_metal.metal import MetalRuntime
+    from dataframe_metal.equijoin import _probe_width
+    from dataframe.storage.boolean import BoolColumn
+
+    _ = require_metal()
+    var values = List[Int32]()
+    var ids = List[Int32]()
+    var flag = List[Bool]()
+    var valid = List[Bool]()
+    for i in range(1037):
+        values.append(Int32(i % 21))
+        ids.append(Int32(i))
+        flag.append(i % 4 < 2)
+        valid.append(i % 17 != 2)
+    var large = DataFrame(
+        [
+            _cut[DType.int32](
+                "k", values, List[Bool](length=len(values), fill=True), 331
+            ),
+            Series("flag", BoolColumn(flag^, valid^)),
+            Series("a", Column[Int32](ids^)),
+        ]
+    ).slice(3, 1031)
+    var small = DataFrame(
+        [
+            Series("k", Column[Int32]([0, 1, 1, 2, 5, 8, 13, 50])),
+            Series(
+                "flag",
+                BoolColumn([True, False, False, True, True, True, True, False]),
+            ),
+            Series("b", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7])),
+        ]
+    )
+    for composite in [False, True]:
+        var names: List[String] = ["k"]
+        if composite:
+            names.append("flag")
+        var width = _probe_width(large, names, small.height(), 4096)
+        assert_true(0 < width and width < large.height() // 5)
+        for how in ["left", "inner", "right", "full"]:
+            var right = how == "right"
+            var a = small.copy() if right else large.copy()
+            var b = large.copy() if right else small.copy()
+            var q = a.lazy().join(b.lazy(), on=names, how=how, coalesce=True)
+            var expected = q.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+            var whole = execute_equijoin(q, False)[0].copy()
+            assert_true(
+                whole.sort(["a", "b"]).equals(expected.sort(["a", "b"])), how
+            )
+            var stats = ArcPointer(DeviceObservation())
+            q._plan._device_observation = stats
+            q._plan._device_memory_limit = 4096
+            var bounded = execute_equijoin(q)[0].copy()
+            assert_true(bounded.equals(whole), how)
+            assert_true(stats[].peak_reserved_bytes.load() <= 4096)
+            assert_true(stats[].completed_launches.load() > 10)
+            assert_equal(
+                stats[].completed_launches.load(), stats[].launches.load()
+            )
+            if not composite:
+                # Exactly one build and one complete probe, with no validity buffers.
+                assert_equal(
+                    stats[].upload_bytes.load(),
+                    Int64(4 * (large.height() + small.height())),
+                )
+            if how == "left":
+                var result, report = q.profile(
+                    accelerator=MetalRuntime(memory_limit_bytes=4096)
+                )
+                assert_true(result.equals(whole))
+                assert_equal(
+                    report.item(report.height() - 1, "result_device").string(),
+                    "metal",
+                )
+    # A one-to-one promise spans the entire probe, including distinct
+    # slices whose individual keys might each appear unique.
+    var unique = large.lazy().join(
+        small.slice(0, 2).lazy(), on=["k"], how="left", validate="1:1"
+    )
+    var before = ArcPointer(DeviceObservation())
+    unique._plan._device_observation = before
+    unique._plan._device_memory_limit = 4096
+    with assert_raises(contains="left input has key"):
+        _ = execute_equijoin(unique)
+    assert_equal(before[].launches.load(), Int64(0))
