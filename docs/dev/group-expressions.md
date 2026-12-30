@@ -21,7 +21,7 @@ var result = events.group_by("customer_id").agg([
 | `gather(indices)` | Select literal or expression-computed integer positions, retaining repetitions. Negative positions count from the end; null indices produce null values. |
 | `get(index)` | Select one scalar value; negative indices count from the end. |
 | `unique(maintain_order=False)` | Distinct values, including one null; `True` retains first appearance. |
-| `unique_counts()` | Int64 counts in first-appearance order, including null as a value. |
+| `unique_counts()` | UInt32 counts in first-appearance order, including null as a value. |
 | `top_k(k=5)`, `bottom_k(k=5)` | Largest/smallest values, preferring non-null values; stable rank order. |
 | `top_k_by(by, k=5)`, `bottom_k_by(by, k=5)` | Select values by ordering keys, with the same key forms as `sort_by`. |
 | `max_by(by)`, `min_by(by)` | Scalar value at the largest/smallest non-null key; first input row wins ties. All-null/empty keys yield a typed null. |
