@@ -1983,83 +1983,102 @@ def test_metal_join_selected_mixed_group_statistics() raises:
     from dataframe_metal.handoff import execute_timed
     from dataframe_metal.metal import MetalRuntime
 
-    _=require_metal()
+    _ = require_metal()
     # Each key recurs on later pages. Upper and lower halves of the
     # winners change independently. The first group's sum exceeds Int64.
-    var groups=List[Int32]()
-    var wide=List[Int64]()
-    var narrow=List[Int32]()
-    var valid=List[Bool]()
-    for i in range(37*12):
-        var g=i%37
-        var j=i//37
+    var groups = List[Int32]()
+    var wide = List[Int64]()
+    var narrow = List[Int32]()
+    var valid = List[Bool]()
+    for i in range(37 * 12):
+        var g = i % 37
+        var j = i // 37
         groups.append(Int32(g))
-        valid.append(g!=1 and j!=4)
-        narrow.append(Int32(3-j))
-        if g==0:
-            wide.append(Int64.max-Int64(j))
-        elif g==2:
-            wide.append(Int64.min+Int64(11-j))
-        elif j==11:
+        valid.append(g != 1 and j != 4)
+        narrow.append(Int32(3 - j))
+        if g == 0:
+            wide.append(Int64.max - Int64(j))
+        elif g == 2:
+            wide.append(Int64.min + Int64(11 - j))
+        elif j == 11:
             wide.append(Int64.min)
-        elif j==10:
+        elif j == 10:
             wide.append(Int64.max)
         else:
-            wide.append(Int64(j-3))
-    var left=DataFrame([
-        Series("id",Column[Int32](List[Int32](length=len(groups),fill=1))),
-        Series("g",Column[Int32](groups^)),
-        Series("a",Column[Int64](wide^,valid)),
-        Series("n",Column[Int32](narrow^,valid)),
-    ])
-    var right=DataFrame([
-        Series("id",Column[Int32]([1,1,1])),
-        Series("f",Column[Float32]([-2,7,8],[True,False,True])),
-        Series("t",Column[Int64]([1,7,8],[False,True,True])),
-    ])
-    var q=left.lazy().join(right.lazy(),on=["id"]).group_by(["g"],maintain_order=True).agg([
-        col("a").min().alias("lo"),
-        col("a").max().alias("hi"),
-        col("a").sum(min_count=100).alias("below_threshold"),
-        col("a").mean().alias("avg"),
-        col("a").len().alias("rows"),
-        col("a").count().alias("present"),
-        col("a").null_count().alias("missing"),
-        col("n").min().alias("small"),
-        col("n").max().alias("large"),
-        col("n").mean().alias("n_avg"),
-        col("f").sum().alias("total"),
-        col("f").mean().alias("f_avg"),
-        col("f").min().alias("f_min"),
-        col("f").max().alias("f_max"),
-        col("f").null_count().alias("f_missing"),
-        col("t").null_count().alias("t_missing"),
-    ])
-    var expected=q.collect(engine="cpu",streaming=False,optimize=False)
-    var unbounded=execute_timed(q,False)[0].copy()
+            wide.append(Int64(j - 3))
+    var left = DataFrame(
+        [
+            Series(
+                "id", Column[Int32](List[Int32](length=len(groups), fill=1))
+            ),
+            Series("g", Column[Int32](groups^)),
+            Series("a", Column[Int64](wide^, valid)),
+            Series("n", Column[Int32](narrow^, valid)),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("id", Column[Int32]([1, 1, 1])),
+            Series("f", Column[Float32]([-2, 7, 8], [True, False, True])),
+            Series("t", Column[Int64]([1, 7, 8], [False, True, True])),
+        ]
+    )
+    var q = (
+        left.lazy()
+        .join(right.lazy(), on=["id"])
+        .group_by(["g"], maintain_order=True)
+        .agg(
+            [
+                col("a").min().alias("lo"),
+                col("a").max().alias("hi"),
+                col("a").sum(min_count=100).alias("below_threshold"),
+                col("a").mean().alias("avg"),
+                col("a").len().alias("rows"),
+                col("a").count().alias("present"),
+                col("a").null_count().alias("missing"),
+                col("n").min().alias("small"),
+                col("n").max().alias("large"),
+                col("n").mean().alias("n_avg"),
+                col("f").sum().alias("total"),
+                col("f").mean().alias("f_avg"),
+                col("f").min().alias("f_min"),
+                col("f").max().alias("f_max"),
+                col("f").null_count().alias("f_missing"),
+                col("t").null_count().alias("t_missing"),
+            ]
+        )
+    )
+    var expected = q.collect(engine="cpu", streaming=False, optimize=False)
+    var unbounded = execute_timed(q, False)[0].copy()
     assert_true(unbounded.sort("g").equals(expected.sort("g")))
-    var obs=ArcPointer(DeviceObservation())
-    q._plan._device_observation=obs
-    q._plan._device_memory_limit=16384
-    var actual,times=execute_timed(q)
+    var obs = ArcPointer(DeviceObservation())
+    q._plan._device_observation = obs
+    q._plan._device_memory_limit = 16384
+    var actual, times = execute_timed(q)
     assert_true(actual.equals(unbounded))
-    assert_true(times.join_spill_bytes>8*37*12*3)
-    assert_true(obs[].peak_reserved_bytes.load()<=16384)
-    assert_equal(obs[].completed_launches.load(),obs[].launches.load())
-    assert_equal(actual.item(0,"lo").int64(),Int64.max-11)
-    assert_equal(actual.item(0,"hi").int64(),Int64.max)
-    assert_true(actual.item(0,"below_threshold").is_null())
-    assert_true(actual.item(1,"avg").is_null())
-    assert_true(actual.item(1,"lo").is_null())
-    assert_equal(actual.item(1,"missing").int64(),Int64(36))
-    assert_equal(actual.item(2,"lo").int64(),Int64.min)
-    assert_equal(actual.item(2,"hi").int64(),Int64.min+11)
-    assert_equal(actual.item(3,"lo").int64(),Int64.min)
-    assert_equal(actual.item(3,"hi").int64(),Int64.max)
-    for optimize in [False,True]:
-        var value,report=q.profile(accelerator=MetalRuntime(memory_limit_bytes=16384),optimize=optimize,streaming=False)
+    assert_true(times.join_spill_bytes > 8 * 37 * 12 * 3)
+    assert_true(obs[].peak_reserved_bytes.load() <= 16384)
+    assert_equal(obs[].completed_launches.load(), obs[].launches.load())
+    assert_equal(actual.item(0, "lo").int64(), Int64.max - 11)
+    assert_equal(actual.item(0, "hi").int64(), Int64.max)
+    assert_true(actual.item(0, "below_threshold").is_null())
+    assert_true(actual.item(1, "avg").is_null())
+    assert_true(actual.item(1, "lo").is_null())
+    assert_equal(actual.item(1, "missing").int64(), Int64(36))
+    assert_equal(actual.item(2, "lo").int64(), Int64.min)
+    assert_equal(actual.item(2, "hi").int64(), Int64.min + 11)
+    assert_equal(actual.item(3, "lo").int64(), Int64.min)
+    assert_equal(actual.item(3, "hi").int64(), Int64.max)
+    for optimize in [False, True]:
+        var value, report = q.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=16384),
+            optimize=optimize,
+            streaming=False,
+        )
         assert_true(value.equals(unbounded))
-        var last=report.height()-1
-        assert_equal(report.item(last,"algorithm").string(),"handoff join aggregation")
-        assert_equal(report.item(last,"result_device").string(),"metal")
-        assert_true(report.item(last,"gpu_completed_launches").int64()>0)
+        var last = report.height() - 1
+        assert_equal(
+            report.item(last, "algorithm").string(), "handoff join aggregation"
+        )
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)

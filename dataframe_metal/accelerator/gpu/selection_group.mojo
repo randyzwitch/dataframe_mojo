@@ -137,38 +137,41 @@ def _claim(
         ):
             return slot
         slot = (slot + 1) & (capacity - 1)
-    atomic_or(control.unsafe_offset(1), REPLAY_FAULT if resolve else GROUP_CAPACITY_FAULT)
+    atomic_or(
+        control.unsafe_offset(1),
+        REPLAY_FAULT if resolve else GROUP_CAPACITY_FAULT,
+    )
     return NO_GROUP
 
 
 def initialize_selected_state(
     states: Pointer[UInt32, MutUntrackedOrigin], words: UInt32, stride: UInt32
 ):
-    var i=global_idx.x
+    var i = global_idx.x
     if i < Int(words):
         var offset = i % Int(stride)
         var initial = initial_group_word(offset)
         if stride == EXTREMA_WORDS and (offset == MIN_LOW or offset == MAX_LOW):
-            initial=UInt32.max
+            initial = UInt32.max
         states[unsafe_offset=i] = initial
 
 
 @always_inline
 def _wide_extrema(
-    state: Pointer[UInt32, MutUntrackedOrigin], raw:UInt64,resolve:Bool
+    state: Pointer[UInt32, MutUntrackedOrigin], raw: UInt64, resolve: Bool
 ):
     # Metal provides 32-bit atomics. First reduce signed high words.
     # Then reduce unsigned low words among only the winners, even if
     # the high word was first encountered on a different page.
-    var high=UInt32(raw>>32) ^ 0x80000000
+    var high = UInt32(raw >> 32) ^ 0x80000000
     if resolve:
         if high == state[unsafe_offset=4]:
             _ = Atomic[UInt32].min(state.unsafe_offset(MIN_LOW), UInt32(raw))
         if ~high == state[unsafe_offset=5]:
             _ = Atomic[UInt32].min(state.unsafe_offset(MAX_LOW), ~UInt32(raw))
     else:
-        _ = Atomic[UInt32].min(state.unsafe_offset(4),high)
-        _ = Atomic[UInt32].min(state.unsafe_offset(5),~high)
+        _ = Atomic[UInt32].min(state.unsafe_offset(4), high)
+        _ = Atomic[UInt32].min(state.unsafe_offset(5), ~high)
 
 
 def selected_group_reduce[
@@ -189,19 +192,30 @@ def selected_group_reduce[
     capacity: UInt32,
     base: UInt32,
     rows: UInt32,
-    stride:UInt32,
-    extrema:UInt32,
-    replay:UInt32,
+    stride: UInt32,
+    extrema: UInt32,
+    replay: UInt32,
 ):
     var row = global_idx.x
     if row < Int(rows):
         var slot = _claim(
-            records, control, capacity, Bool(replay), base, row, k0, b0, k1, b1, meta, maps
+            records,
+            control,
+            capacity,
+            Bool(replay),
+            base,
+            row,
+            k0,
+            b0,
+            k1,
+            b1,
+            meta,
+            maps,
         )
         if slot != NO_GROUP:
-            var state=states.unsafe_offset(Int(slot)*Int(stride))
+            var state = states.unsafe_offset(Int(slot) * Int(stride))
             var r = _selected(maps, meta[unsafe_offset=6], row)
-            var valid=_present(bits,meta[unsafe_offset=7],r)
+            var valid = _present(bits, meta[unsafe_offset=7], r)
             if not replay:
                 _ = Atomic[UInt32].min(
                     first.unsafe_offset(Int(slot)), base + UInt32(row)
@@ -210,16 +224,36 @@ def selected_group_reduce[
                     _ = Atomic[UInt32].fetch_add(state, UInt32(1))
                     comptime if sum_values:
                         comptime if D == DType.float32:
-                            add_float_sum(state,value.unsafe_bitcast[UInt32]()[unsafe_offset=r])
+                            add_float_sum(
+                                state,
+                                value.unsafe_bitcast[UInt32]()[unsafe_offset=r],
+                            )
                         else:
-                            add_integer_sum(state,Int64(value.unsafe_bitcast[Scalar[D]]()[unsafe_offset=r]))
+                            add_integer_sum(
+                                state,
+                                Int64(
+                                    value.unsafe_bitcast[Scalar[D]]()[
+                                        unsafe_offset=r
+                                    ]
+                                ),
+                            )
                 elif stride > INTS:
-                    _ = Atomic[UInt32].fetch_add(state.unsafe_offset(Int(stride)-1), UInt32(1))
+                    _ = Atomic[UInt32].fetch_add(
+                        state.unsafe_offset(Int(stride) - 1), UInt32(1)
+                    )
             if valid and extrema:
                 comptime if D == DType.int64:
-                    _wide_extrema(state,value.unsafe_bitcast[UInt64]()[unsafe_offset=r],Bool(replay))
+                    _wide_extrema(
+                        state,
+                        value.unsafe_bitcast[UInt64]()[unsafe_offset=r],
+                        Bool(replay),
+                    )
                 else:
-                    add_ordered_extrema(state,value.unsafe_bitcast[UInt32]()[unsafe_offset=r], D == DType.float32)
+                    add_ordered_extrema(
+                        state,
+                        value.unsafe_bitcast[UInt32]()[unsafe_offset=r],
+                        D == DType.float32,
+                    )
     # The host verifies one completion per dispatch and reads only after drain.
     if block_idx.x == 0 and thread_idx.x == 0:
         _ = Atomic[UInt32].fetch_add(control.unsafe_offset(2), UInt32(1))
