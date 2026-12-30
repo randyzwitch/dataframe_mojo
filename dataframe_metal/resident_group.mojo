@@ -4,7 +4,7 @@ from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .composition_plan import needs_general_values
-from .group_finish import append_group_values, finish_grouped
+from .group_finish import append_group_values
 from .group_general_reduce import scan_general_groups
 from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_RETRY
 from .group_output import group_order
@@ -35,28 +35,16 @@ struct ResidentGroupBy(Movable):
         var query = self._region.group_by(
             self._keys,
             maintain_order=self._maintain_order,
-            drop_null_keys=self._drop_null_keys,
         ).agg(expressions)
-        var matched = plan_grouped(query)
+        var matched = plan_grouped(query, resident_keys=True)
         if not matched or needs_general_values(matched.value().selected.bundle):
             raise Error("Unsupported resident grouped summary")
         ref plan = matched.value()
-        for dtype in plan.keys.dtypes:
-            if dtype not in [DataType.INT32, DataType.INT64, DataType.BOOL]:
-                raise Error("Unsupported resident group key")
         if self._rows >= Int(Int32.max):
             raise Error("Resident grouped input exceeds the row limit")
-        if not self._rows:
-            return finish_grouped(
-                plan,
-                self._schema,
-                0,
-                List[UInt32](),
-                List[UInt32](),
-                List[UInt32](),
-                List[Int64](),
-            )
-        var parts = self._scan(plan)
+        var parts = self._scan(plan) if self._rows else GroupedPartials(
+            List[UInt32](), List[UInt32](), List[UInt32](), List[Int64](), 0
+        )
         var order = group_order(parts.first)
         var answer = self._keys_for_groups(plan, parts.first, order)
         append_group_values(
@@ -86,6 +74,7 @@ struct ResidentGroupBy(Movable):
                     timings,
                     capacity,
                     resident=self._columns,
+                    drop_null_keys=self._drop_null_keys,
                 )
                 _ = dummy^
                 return result^
@@ -129,6 +118,7 @@ struct ResidentGroupBy(Movable):
                         self._schema.column(name),
                         ids,
                         len(order),
+                        group_key=True,
                     )
                 )
         except error:

@@ -19,13 +19,18 @@ from .group_properties import sample_group_tuples
 from .group_types import group_value_types
 from .group_plan import GroupedComposition
 from .group_partials import GroupedPartials
-from .group_layout import GroupLayout, GROUP_CAPACITY_RETRY, GROUP_MOMENT_WORDS
+from .group_layout import (
+    DROP_NULL_GROUP_KEYS,
+    GroupLayout,
+    GROUP_CAPACITY_RETRY,
+    GROUP_MOMENT_WORDS,
+)
 from .group_metadata import general_group_metadata
 from .accelerator.faults import data_fault
 from .accelerator.gpu.erased_input import (
     NumericView,
     numeric_views,
-    resident_view,
+    resident_group_view,
     single_native_span,
 )
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
@@ -69,7 +74,7 @@ def _group_scan_segments(
         if resident:
             if name not in resident:
                 raise Error("Missing resident group input")
-            first.append(resident_view(resident[name], empty))
+            first.append(resident_group_view(resident[name], empty))
             continue
         var mapped = numeric_views(
             frame,
@@ -114,6 +119,7 @@ def scan_general_groups[
     ](),
     *,
     resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
+    drop_null_keys: Bool = False,
 ) raises -> GroupedPartials:
     comptime if not METAL_TARGET:
         raise Error(
@@ -191,6 +197,10 @@ def scan_general_groups[
             for i in key_inputs:
                 keys.append(seg[i].copy())
             var meta = general_group_metadata(plan, inputs, keys, layout)
+            if drop_null_keys:
+                if not resident or cached:
+                    raise Error("Expected a direct resident group scan")
+                meta[9] |= DROP_NULL_GROUP_KEYS
             var rows = seg[0].rows
             var grid = min(blocks, (rows + 255) // 256)
             if len(segments) > 1:

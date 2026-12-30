@@ -1218,6 +1218,7 @@ def _check_wide_key_profile(report: DataFrame) raises:
 
 def _float_key_contract[D: DType, U: DType, width: Int]() raises:
     """Check original zero/finite bits and a canonical NaN key at each width."""
+    from dataframe_metal.resident import ResidentFrame
     from std.memory import bitcast
     from dataframe import DataType, col
     from dataframe_metal.group_finish import gather_native_key
@@ -1303,7 +1304,17 @@ def _float_key_contract[D: DType, U: DType, width: Int]() raises:
             var source_keys = chunk.numeric[D]()
             for r in range(10):
                 assert_equal(UInt64(bitcast[U](source_keys._get(r))), bits[r])
-        for table in [cpu^, observed[0].copy()]:
+        var resident = (
+            ResidentFrame(DataFrame([original.copy()]))
+            .group_by("key", maintain_order=True)
+            .agg(
+                [
+                    col("key").len().alias("rows"),
+                    col("key").count().alias("valid"),
+                ]
+            )
+        )
+        for table in [cpu^, observed[0].copy(), resident^]:
             assert_equal(
                 table.columns(), List[String](["key", "rows", "valid"])
             )

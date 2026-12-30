@@ -149,3 +149,128 @@ def test_metal_resident_grouped_capacity_and_preflight() raises:
             frame.lazy().select(col("v").sum()).collect(engine="cpu")
         )
     )
+
+
+# requires: metal
+def test_metal_resident_grouped_logical_keys() raises:
+    from dataframe import DataType
+    from dataframe.dtype import CategoricalDictionary
+
+    var labels = CategoricalDictionary()
+    labels.append("north")
+    labels.append("south")
+    labels.append("unused")
+    var valid: List[Bool] = [True, True, False, True, False, True, True, True]
+    var seen: List[Bool] = [True, False, True, True, True, True, False, True]
+    var frame = DataFrame(
+        [
+            Series(
+                "area", Column[UInt32]([0, 1, UInt32.max, 0, 0, 1, 0, 0], valid)
+            ).with_dtype(DataType.categorical(labels^)),
+            Series(
+                "tier", Column[UInt8]([0, 1, 0, 1, 0, 1, 1, 0], seen)
+            ).with_dtype(DataType.enum(["high", "low", "unused"])),
+            Series(
+                "amount", Column[Int32]([0, -1, 9, 2, 0, -1, 2, 2], valid)
+            ).with_dtype(DataType.decimal(8, 2, 32)),
+            Series(
+                "day", Column[Int64]([0, 1, -1, 1, 0, 1, 2, 1], seen)
+            ).with_dtype(DataType.DATE),
+            Series(
+                "instant", Column[Int64]([0, 1, -1, 1, 0, 1, 2, 1], valid)
+            ).with_dtype(DataType.datetime("ms", "UTC")),
+            Series(
+                "wide",
+                Column[UInt64](
+                    [0, UInt64.max, 1, 2, 3, UInt64.max, 4, 2], seen
+                ),
+            ),
+            Series("small", Column[Int8]([1, 2, 0, -8, 2, 1, 1, -8], valid)),
+            Series("v", Column[Int32]([0, 3, 2, 7, 1, -5, 3, 9])),
+        ]
+    ).slice(1, 7)
+    var v = col("v")
+    var fields: List[Expr] = [v.sum().alias("total"), v.len().alias("n")]
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var sets = List[List[String]]()
+    for key in ["area", "tier", "day", "instant", "amount", "wide", "small"]:
+        sets.append([key.copy()])
+    sets.append(["area", "day", "tier", "amount"])
+    sets.append(["wide", "small", "instant"])
+    for keys in sets:
+        for drop in [False, True]:
+            var ref_frame = (
+                frame.lazy()
+                .filter(v > 0)
+                .group_by(keys, maintain_order=True, drop_null_keys=drop)
+                .agg(fields)
+                .collect(engine="cpu")
+            )
+            var actual = (
+                snapshot.filter(v > 0)
+                .group_by(keys, maintain_order=True, drop_null_keys=drop)
+                .agg(fields)
+            )
+            assert_true(actual.equals(ref_frame), keys[0])
+            for key in keys:
+                assert_equal(
+                    actual.column(key).dtype(), frame.column(key).dtype()
+                )
+            assert_equal(snapshot.memory_info().live_reserved, live)
+        var none = snapshot.filter(v > 100).group_by(keys).agg(fields)
+        assert_equal(none.height(), 0)
+        for key in keys:
+            assert_equal(none.column(key).dtype(), frame.column(key).dtype())
+    var empty = ResidentFrame(frame.clear(), memory_limit_bytes=0)
+    var zero = empty.group_by(["area", "day", "tier", "amount"]).agg(fields)
+    assert_equal(zero.height(), 0)
+    assert_equal(zero.column("area").dtype(), frame.column("area").dtype())
+    assert_equal(empty.transfers()[2], 0)
+    var grouped = snapshot.group_by("area", maintain_order=True)
+    var counts: List[Expr] = [
+        col("area").count().alias("valid"),
+        col("area").null_count().alias("missing"),
+    ]
+    assert_true(
+        grouped.agg(counts).equals(
+            frame.lazy()
+            .group_by("area", maintain_order=True)
+            .agg(counts)
+            .collect(engine="cpu")
+        )
+    )
+    var before = snapshot.transfers()
+    with assert_raises(contains="Unsupported"):
+        _ = grouped.agg(col("area").sum().alias("codes"))
+    assert_equal(snapshot.transfers()[2], before[2])
+
+
+# requires: metal
+def test_metal_resident_grouped_dictionary_boundaries() raises:
+    from dataframe import DataType
+    from dataframe.dtype import CategoricalDictionary
+
+    var labels = CategoricalDictionary()
+    labels.append("north")
+    labels.append("south")
+    labels.append("north")
+    var key = Series("k", Column[UInt32]([0, 1, 2])).with_dtype(
+        DataType.categorical(labels^)
+    )
+    var values = Series("v", Column[Int32]([1, 2, 3]))
+    var snapshot = ResidentFrame(DataFrame([key^, values.copy()]))
+    var launches = snapshot.transfers()[2]
+    with assert_raises(contains="Unsupported"):
+        _ = snapshot.group_by("k").agg(col("v").sum())
+    assert_equal(snapshot.transfers()[2], launches)
+    var bad = Series("k", Column[UInt8]([0, 1, 2])).with_dtype(
+        DataType.enum(["north", "south"])
+    )
+    var invalid = ResidentFrame(DataFrame([bad^, values^]))
+    var live = invalid.memory_info().live_reserved
+    with assert_raises(contains="outside its dictionary"):
+        _ = invalid.group_by("k").agg(col("v").sum())
+    assert_equal(invalid.memory_info().live_reserved, live)
+    var kept = invalid.filter(col("v") < 3).group_by("k").agg(col("v").sum())
+    assert_equal(kept.height(), 2)

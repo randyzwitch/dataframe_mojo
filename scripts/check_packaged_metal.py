@@ -285,6 +285,10 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_group_partitions_nullable_wide_keys":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_resident_grouped_logical_keys":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_resident_grouped_dictionary_boundaries":
+            "tests.execution_modes.test_metal_resident_group",
         "test_metal_resident_grouped_filters_and_tuples":
             "tests.execution_modes.test_metal_resident_group",
         "test_metal_resident_grouped_capacity_and_preflight":
