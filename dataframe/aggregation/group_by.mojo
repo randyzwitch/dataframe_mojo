@@ -508,13 +508,15 @@ struct GroupBy(Copyable):
                 "Aggregate output name collides with grouping key: " + name
             )
         var groups = encode_rows(self._keys, nulls_equal=True)
-        var counts = List[Int64](length=groups.count(), fill=0)
+        if len(groups.ids) > Int(UInt32.max):
+            raise Error("value counts exceed the UInt32 count type")
+        var counts = List[UInt32](length=groups.count(), fill=0)
         for id in groups.ids:
             counts[id] += 1
         var columns = take_sorted_chunked(
             self._keys, groups.representatives.copy(), 1
         )
-        columns.append(Series(name, Column[Int64](counts^)))
+        columns.append(Series(name, Column[UInt32](counts^)))
         return DataFrame(columns^, height=groups.count())
 
     def _each(
