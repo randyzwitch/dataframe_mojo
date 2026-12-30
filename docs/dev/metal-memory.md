@@ -697,14 +697,28 @@ same GPU group table, including exact Float32 sum bins. The earliest
 position for each group is relative to the entire join. Replaying those
 positions recovers the group labels in first-seen order.
 
-The first table has 64 slots. If that fills, the reducer clears the
-partial state, doubles capacity and replays the input. A maximum of
-65,536 distinct groups is supported. The table, accumulators and one
-page must fit together. The host still needs both input frames, space
-for final results and enough temporary storage for the match count.
-The joined row count must be less than Int32.max. This path trades
-additional I/O and repeated uploads for bounded intermediate memory.
-It does not spill the group table itself.
+The first table has up to 64 slots. If that fills, the reducer clears the
+partial state, doubles capacity and replays the input, up to the largest
+table that fits alongside a page. Each table supports at most 65,536
+distinct groups. If a larger table would exceed either limit, the host
+partitions the tickets and runs a fresh table for each part.
+
+A partition boundary uses a differing bit of an integer key or its
+validity. Equal keys always go to the same child, including nulls.
+This avoids splitting a sum across parts or merging rounded results.
+Children record the original join position alongside both tickets,
+using 12 bytes per pair when spilled. The smaller child runs first.
+The host restores first-seen order by sorting one position per output
+group. This also works when the total number of groups exceeds one
+table's limit.
+
+The joined row count must be less than Int32.max. The host needs both
+input frames, the final results and their ordering, and disk space for
+temporary tickets. Partitioning can repeat I/O and GPU uploads. While
+splitting, the old files can coexist with both new ones. The budget
+must still hold one table slot, one input page and dispatch metadata.
+These limits apply to grouped inner joins. Standalone grouping has its
+own limits.
 
 ## Diagnosing a rejected readback
 
