@@ -413,7 +413,15 @@ var result = by_store.agg([
 ```
 
 A grouped view retains the original device columns and any mapped input
-owners. It supports one to four Int32, Int64 or Boolean keys. The numeric
+owners. Group on one to four Boolean, integer, Float16, Float32, Float64,
+temporal, Decimal32, Decimal64, categorical or enum columns. Each key keeps
+its logical dtype, including the time zone, decimal scale or dictionary.
+The grouping kernel treats both signs of zero as equal and emits one
+canonical NaN key. Only settled dictionaries with unique labels qualify.
+An out-of-range code in a selected group raises an error.
+
+Key equality uses the physical storage of the column. This does not
+enable arithmetic on categorical codes or temporal ticks. The numeric
 group planner accepts up to four distinct Int32, Int64 or Float32 measures.
 Use supported numeric filters, sums, means, extrema, counts, null counts
 and lengths. Null keys form groups unless `drop_null_keys=True`. The

@@ -4,6 +4,7 @@ from max.gpu.host import DeviceBuffer
 from dataframe import Column, DataType, Series
 from dataframe.storage.boolean import BoolColumn
 from .accelerator.gpu.query_scope import Scope
+from .group_finish import _float_group_key
 from .accelerator.gpu.erased_input import resident_view, _native_view
 from .accelerator.gpu.ranked_values import ranked_values
 from .accelerator.gpu.typed_storage import (
@@ -21,6 +22,7 @@ def _gather[
     field: Series,
     ids: DeviceBuffer[DType.uint32],
     count: Int,
+    group_key: Bool,
 ) raises -> Series:
     var ctx = scope.context()
     var size = size_of[Scalar[D]]()
@@ -78,6 +80,19 @@ def _gather[
             var booleans = Series(field.name(), BoolColumn(bools^, valid))
             booleans._field_metadata = field._field_metadata.copy()
             return booleans^
+    if group_key:
+        # Every distinct non-null code has a representative. Check these
+        # before restoring a logical dtype that would dereference codes.
+        comptime if D == DType.uint8 or D == DType.uint16 or D == DType.uint32:
+            if owner.logical.is_categorical():
+                var labels = owner.logical.dictionary()
+                for i in range(count):
+                    if valid[i] and Int(values[i]) >= len(labels[]):
+                        raise Error("Categorical code outside its dictionary")
+        comptime if D.is_floating_point():
+            for i in range(count):
+                if valid[i]:
+                    values[i] = _float_group_key[D](values[i])
     var result = Series(field.name(), Column[Scalar[D]](values^, valid))
     if result.dtype() != field.dtype():
         result = result.with_dtype(field.dtype())
@@ -91,6 +106,8 @@ def read_selected(
     field: Series,
     ids: DeviceBuffer[DType.uint32],
     count: Int,
+    *,
+    group_key: Bool = False,
 ) raises -> Series:
     if count == 0:
         return field.copy()
@@ -112,5 +129,5 @@ def read_selected(
     comptime for j in range(len(types)):
         comptime D = types[j]
         if owner._storage.isa[NativeColumn[D]]():
-            return _gather[D](scope, owner, field, ids, count)
+            return _gather[D](scope, owner, field, ids, count, group_key)
     raise Error("Unsupported resident ranked payload")

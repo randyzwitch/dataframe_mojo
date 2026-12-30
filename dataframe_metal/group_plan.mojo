@@ -18,7 +18,10 @@ struct GroupedComposition(Copyable, Movable):
 
 
 def plan_grouped(
-    region: LazyFrame, max_keys: Int = MAX_GROUP_KEYS
+    region: LazyFrame,
+    max_keys: Int = MAX_GROUP_KEYS,
+    *,
+    resident_keys: Bool = False,
 ) raises -> Optional[GroupedComposition]:
     var n = len(region._plan._nodes)
     if n < 2 or region._plan._nodes[0].kind != SCAN_FRAME:
@@ -35,7 +38,9 @@ def plan_grouped(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    var compiled_keys = compile_group_keys(root.group_keys(), frame)
+    var compiled_keys = compile_group_keys(
+        root.group_keys(), frame, resident=resident_keys
+    )
     if not compiled_keys:
         return None
     var dtype = compiled_keys.value().dtypes[0]

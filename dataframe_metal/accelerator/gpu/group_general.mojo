@@ -1,14 +1,19 @@
 """Packed scratch keeps native tuple buffers within a bounded kernel ABI."""
 from std.memory import Pointer
 from max.gpu import global_idx
-from ...group_layout import GroupLayout, GROUP_VALUE_WORDS, GROUP_MOMENT_WORDS
+from ...group_layout import (
+    DROP_NULL_GROUP_KEYS,
+    GroupLayout,
+    GROUP_VALUE_WORDS,
+    GROUP_MOMENT_WORDS,
+)
 from .group_state import initial_group_word
 
 from std.atomic import Atomic
 from max.gpu import block_idx, thread_idx
 from .multi_reduce import Bytes
 from .compound_predicate import predicate_matches
-from .group_tuple_hash import claim_general_tuple
+from .group_tuple_hash import claim_general_tuple, _key_valid, _key_buffer
 from .group_hash import NO_GROUP
 from .group_reduce import _update_group_field, group_value
 from std.memory import bitcast
@@ -102,7 +107,18 @@ def general_grouped_partials[
     while row < rows:
         if Atomic[UInt32].load(scratch.unsafe_offset(1)):
             return
-        if predicate_matches(
+        # Check key validity before probing or evaluating any measures.
+        # This also works for keys outside the arithmetic predicate ABI.
+        var present = True
+        if metadata[unsafe_offset=9] & DROP_NULL_GROUP_KEYS:
+            comptime for index in range(4):
+                if index < Int(metadata[unsafe_offset=11]):
+                    present &= _key_valid(
+                        _key_buffer(index, kb0, kb1, kb2, kb3),
+                        metadata[unsafe_offset=12 + index],
+                        row,
+                    )
+        if present and predicate_matches(
             metadata.unsafe_offset(Int(metadata[unsafe_offset=10])),
             0,
             row,
