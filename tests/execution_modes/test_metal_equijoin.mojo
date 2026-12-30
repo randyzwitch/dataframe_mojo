@@ -1668,3 +1668,310 @@ def test_metal_join_build_staging_boundary() raises:
         assert_equal(timing.join_spill_bytes > 0, budget < 3613)
         assert_true(observed[].peak_reserved_bytes.load() <= Int64(budget))
         assert_true(observed[].completed_launches.load() > 0)
+
+
+# requires: metal
+def test_metal_join_group_spills_and_replays_tickets() raises:
+    from dataframe import col
+    from dataframe_metal.handoff import execute_timed
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    # The left backing array alone exceeds the entire device budget.
+    var g = List[Int32]()
+    var valid = List[Bool]()
+    for i in range(20001):
+        g.append(Int32(i % 7))
+        valid.append(i % 11 != 0)
+    var left = DataFrame(
+        [
+            Series("k", Column[Int32](List[Int32](length=311, fill=1))),
+            Series("g", Column[Int32](g^, valid)).slice(3, 311),
+            Series("v", Column[Int64](List[Int64](length=311, fill=5))),
+        ]
+    )
+    var j = List[Int64]()
+    var values = List[Float32]()
+    var present = List[Bool]()
+    for i in range(137):
+        j.append(Int64(i % 5))
+        values.append(Float32(i % 13 - 5))
+        present.append(i % 5 != 1 and i % 17 != 0)
+    var right = DataFrame(
+        [
+            Series("k", Column[Int32](List[Int32](length=137, fill=1))),
+            Series("j", Column[Int64](j^)),
+            Series("v", Column[Float32](values^, present)),
+        ]
+    )
+    var keys: List[String] = ["g", "j"]
+    var q = (
+        left.lazy()
+        .join(right.lazy(), on=["k"], suffix="_build")
+        .group_by(keys, maintain_order=True)
+        .agg(
+            [
+                col("v").sum().alias("n"),
+                col("v_build").sum(min_count=1).alias("total"),
+                col("v_build").count().alias("seen"),
+            ]
+        )
+    )
+    var expected = q.collect(engine="cpu", streaming=False, optimize=False)
+    var direct = execute_timed(q, False)
+    assert_equal(direct[1].join_spill_bytes, 0)
+    assert_true(direct[0].sort(keys).equals(expected.sort(keys)))
+    var stats = ArcPointer(DeviceObservation())
+    q._plan._device_observation = stats
+    q._plan._device_memory_limit = 65536
+    var bounded, times = execute_timed(q, False)
+    assert_true(bounded.equals(direct[0]))
+    assert_equal(times.join_spill_bytes, 8 * 311 * 137)
+    assert_true(stats[].peak_reserved_bytes.load() <= 65536)
+    assert_true(stats[].completed_launches.load() > 100)
+    assert_equal(stats[].completed_launches.load(), stats[].launches.load())
+    var result, report = q.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=65536),
+        streaming=False,
+        optimize=False,
+    )
+    assert_true(result.equals(bounded))
+    var last = report.height() - 1
+    assert_equal(
+        report.item(last, "algorithm").string(), "handoff join aggregation"
+    )
+    assert_equal(report.item(last, "result_device").string(), "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+
+
+# requires: metal
+def test_metal_join_group_retries_in_join_order() raises:
+    from dataframe import col
+    from dataframe_metal.metal import MetalRuntime
+    from dataframe_metal.handoff import execute_timed
+
+    _ = require_metal()
+    var values = List[Int64]()
+    for i in range(523):
+        values.append(Int64((i * 37) % 137))
+    var left = DataFrame(
+        [
+            Series("k", Column[Int32](List[Int32](length=523, fill=8))),
+            Series("g", Column[Int64](values^)),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("k", Column[Int32]([8, 8, 8, 8])),
+            Series("v", Column[Int32]([3, 4, 5, 6])),
+        ]
+    )
+    for count in [1, 64, 65, 137, 523]:
+        var q = (
+            left.slice(0, count)
+            .lazy()
+            .join(right.lazy(), on=["k"])
+            .group_by(["g"], maintain_order=True)
+            .agg(col("v").sum().alias("s"))
+        )
+        var whole = execute_timed(q, False)[0].copy()
+        var stats = ArcPointer(DeviceObservation())
+        q._plan._device_observation = stats
+        q._plan._device_memory_limit = 32768
+        var actual, times = execute_timed(q)
+        assert_true(actual.equals(whole))
+        if count == 1 or count == 523:
+            var result, report = q.profile(
+                accelerator=MetalRuntime(memory_limit_bytes=32768),
+                optimize=False,
+                streaming=False,
+            )
+            assert_true(result.equals(whole))
+            assert_equal(
+                report.item(report.height() - 1, "result_device").string(),
+                "metal",
+            )
+        assert_equal(actual.height(), min(137, count))
+        for i in range(actual.height()):
+            assert_equal(actual.item(i, "g").int64(), Int64((i * 37) % 137))
+            assert_equal(
+                actual.item(i, "s").int64(),
+                Int64(18 * ((count - i + 136) // 137)),
+            )
+        assert_true(stats[].peak_reserved_bytes.load() <= 32768)
+        assert_equal(stats[].launches.load(), stats[].completed_launches.load())
+        assert_equal(times.join_spill_bytes, 0 if count == 1 else count * 4 * 8)
+
+
+# requires: metal
+def test_metal_join_group_spilled_text_build_and_empty() raises:
+    from dataframe import col
+    from dataframe_metal.handoff import execute_timed
+
+    _ = require_metal()
+    var strings = List[String]()
+    var groups = List[Int32]()
+    for i in range(3007):
+        strings.append("雪" if i % 3 else "é")
+        groups.append(Int32(i % 3))
+    var right = DataFrame(
+        [
+            Series("k", StringColumn(strings^)),
+            Series("g", Column[Int32](groups^)),
+        ]
+    )
+    var left = DataFrame(
+        [
+            Series("k", StringColumn(["no", "雪", "é", "雪"])),
+            Series("v", Column[Int32]([9, 2, 5, 1])),
+        ]
+    )
+    for count in [1, 4]:
+        var q = (
+            left.slice(0, count)
+            .lazy()
+            .join(right.lazy(), on=["k"])
+            .group_by(["g"], maintain_order=True)
+            .agg(col("v").sum().alias("s"))
+        )
+        var expected = q.collect(engine="cpu", streaming=False, optimize=False)
+        var whole = execute_timed(q, False)[0].copy()
+        q._plan._device_memory_limit = 32768
+        var actual, times = execute_timed(q)
+        assert_true(actual.equals(whole))
+        assert_true(actual.sort("g").equals(expected.sort("g")))
+        if count == 1:
+            assert_equal(actual.height(), 0)
+            assert_equal(times.join_spill_bytes, 0)
+        else:
+            # Range files as well as the two replay files.
+            assert_true(times.join_spill_bytes > 8 * 3007)
+            assert_equal(actual.height(), 3)
+
+
+# requires: metal
+def test_metal_join_group_partitions_nullable_wide_keys() raises:
+    from dataframe import col
+    from dataframe_metal.handoff import execute_timed
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    var amounts = List[Int64]()
+    for i in range(233):
+        # Low bits are all identical. Some keys differ only by sign.
+        var n = Int64(i % 71) << 40
+        values.append(n if i % 2 == 0 else -n)
+        valid.append(i % 37 != 3)
+        amounts.append(Int64(i % 8 - 2))
+    var left = DataFrame(
+        [
+            Series("id", Column[Int32](List[Int32](length=233, fill=1))),
+            Series("g", Column[Int64](values^, valid)),
+            Series("a", Column[Int64](amounts^)),
+        ]
+    )
+    # Null and valid zero initially have identical value words. Both
+    # names and group labels must survive partitioning across two owners.
+    var right = DataFrame(
+        [
+            Series("id", Column[Int32]([1, 1, 1, 1, 1])),
+            Series(
+                "g",
+                Column[Int32](
+                    [0, 0, 0, 0, 0], [False, True, True, False, True]
+                ),
+            ),
+            Series(
+                "v",
+                Column[Float32](
+                    [1, 2, 3, 4, 5], [False, True, True, False, True]
+                ),
+            ),
+        ]
+    )
+    var keys: List[String] = ["g", "g_r"]
+    var query = (
+        left.lazy()
+        .join(right.lazy(), on=["id"], suffix="_r")
+        .group_by(keys, maintain_order=True)
+        .agg(
+            [
+                col("a").sum().alias("left_total"),
+                col("v").sum(min_count=1).alias("right_total"),
+                col("v").count().alias("n"),
+            ]
+        )
+    )
+    var expected = query.collect(engine="cpu", streaming=False, optimize=False)
+    var whole = execute_timed(query, False)[0].copy()
+    assert_true(whole.sort(keys).equals(expected.sort(keys)))
+    var stats = ArcPointer(DeviceObservation())
+    query._plan._device_observation = stats
+    query._plan._device_memory_limit = 8192
+    var actual, times = execute_timed(query, False)
+    assert_true(actual.equals(whole))
+    assert_true(actual.height() > 256)
+    assert_true(times.join_spill_bytes > 8 * 233 * 5)
+    assert_true(stats[].peak_reserved_bytes.load() <= 8192)
+    assert_equal(stats[].completed_launches.load(), stats[].launches.load())
+    var value, report = query.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=8192),
+        optimize=False,
+        streaming=False,
+    )
+    assert_true(value.equals(whole))
+    var last = report.height() - 1
+    assert_equal(
+        report.item(last, "algorithm").string(), "handoff join aggregation"
+    )
+    assert_equal(report.item(last, "result_device").string(), "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+
+
+# requires: metal
+def test_metal_join_group_surpasses_one_table() raises:
+    from dataframe import col
+    from dataframe_metal.handoff import execute_timed
+    from dataframe_metal.group_layout import GENERAL_GROUP_LIMIT
+
+    _ = require_metal()
+    var n = GENERAL_GROUP_LIMIT + 1
+    var values = List[Int32](capacity=n)
+    for i in range(n):
+        values.append(Int32(n - i))
+    var left = DataFrame(
+        [
+            Series("id", Column[Int32](List[Int32](length=n, fill=1))),
+            Series("g", Column[Int32](values^)),
+        ]
+    )
+    var right = DataFrame(
+        [
+            Series("id", Column[Int32]([1, 1])),
+            Series("v", Column[Int32]([2, 5])),
+        ]
+    )
+    var q = (
+        left.lazy()
+        .join(right.lazy(), on=["id"])
+        .group_by(["g"], maintain_order=True)
+        .agg(col("v").sum().alias("s"))
+    )
+    var expected = q.collect(engine="cpu", streaming=False, optimize=False)
+    var stats = ArcPointer(DeviceObservation())
+    q._plan._device_observation = stats
+    q._plan._device_memory_limit = 1048576
+    var actual, times = execute_timed(q)
+    assert_equal(actual.height(), n)
+    assert_true(actual.sort("g").equals(expected.sort("g")))
+    var group = actual.column("g").numeric[DType.int32]()
+    var total = actual.column("s").numeric[DType.int64]()
+    for i in range(n):
+        assert_equal(group._get(i), Int32(n - i))
+        assert_equal(total._get(i), Int64(7))
+    assert_true(times.join_spill_bytes > n * 16)
+    assert_true(stats[].peak_reserved_bytes.load() <= 1048576)
+    assert_true(stats[].completed_launches.load() > 20)
+    assert_equal(stats[].launches.load(), stats[].completed_launches.load())

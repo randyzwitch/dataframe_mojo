@@ -5,6 +5,7 @@ from std.memory import ArcPointer, bitcast
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe import Column, DataFrame, DataType, Series
+from dataframe.frame import concat
 from dataframe.execution_observation import DeviceObservation
 from dataframe.expr import SUM
 from dataframe.vector.selection_batches import SelectionBatches
@@ -29,7 +30,8 @@ from .accelerator.gpu.selection_inputs import (
     _supported_owner,
     map_selection_owner,
 )
-from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.target import METAL_TARGET, MetalContext
+from .join_group_pages import GroupTickets, GroupPages
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .group_finish import _finish_group_float
 from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
@@ -248,11 +250,14 @@ def _finish_groups(
     windows: List[_Window],
     first: List[UInt32],
     states: List[List[UInt32]],
+    pages: GroupPages = None,
 ) raises -> DataFrame:
     var order = group_order(first)
     var columns = List[Series]()
     for i in range(len(plan.keys)):
-        if plan.key_tags[i] == 1:
+        if pages:
+            columns.append(pages.value()[].keys(plan.keys[i], order, first))
+        elif plan.key_tags[i] == 1:
             _append_keys[DType.int64](
                 columns, batches, windows, plan.keys[i], order, first
             )
@@ -297,6 +302,146 @@ def _finish_groups(
     return DataFrame(columns^)
 
 
+def _submit_windows(
+    ctx: MetalContext,
+    scope: Scope,
+    plan: SelectionGroupPlan,
+    windows: List[_Window],
+    views: List[NumericView],
+    descriptors: List[DeviceBuffer[DType.uint64]],
+    selection: DeviceBuffer[DType.uint32],
+    records: DeviceBuffer[DType.uint32],
+    first: DeviceBuffer[DType.uint32],
+    control: DeviceBuffer[DType.uint32],
+    gpu_states: List[DeviceBuffer[DType.uint32]],
+    capacity: Int,
+) raises:
+    var keys = len(plan.keys)
+    for i in range(len(windows)):
+        ref w = windows[i]
+        ref k0 = views[w.owners[0]]
+        ref k1 = views[w.owners[keys - 1]]
+        for k in range(len(plan.fields)):
+            ref v = views[w.owners[keys + k]]
+            ref spec = plan.fields[k]
+            comptime for tag in range(3):
+                comptime D = DType.int32 if tag == 0 else (
+                    DType.int64 if tag == 1 else DType.float32
+                )
+                if v.tag == tag:
+                    comptime for sum_flag in range(2):
+                        if spec.needs_sum == Bool(sum_flag):
+                            ctx.enqueue_function[
+                                selected_group_sum[D, Bool(sum_flag)]
+                            ](
+                                k0.values,
+                                k0.bits,
+                                k1.values,
+                                k1.bits,
+                                v.values,
+                                v.bits,
+                                descriptors[i * len(plan.fields) + k],
+                                selection,
+                                records,
+                                first,
+                                control,
+                                gpu_states[k],
+                                UInt32(capacity),
+                                UInt32(w.first),
+                                UInt32(w.rows),
+                                grid_dim=(w.rows + 255) // 256,
+                                block_dim=256,
+                            )
+            scope.record_launches(1)
+
+
+def _submit_page(
+    ctx: MetalContext,
+    scope: Scope,
+    plan: SelectionGroupPlan,
+    pages: GroupTickets,
+    base: Int,
+    empty: DeviceBuffer[DType.uint8],
+    selection: DeviceBuffer[DType.uint32],
+    records: DeviceBuffer[DType.uint32],
+    first: DeviceBuffer[DType.uint32],
+    control: DeviceBuffer[DType.uint32],
+    gpu_states: List[DeviceBuffer[DType.uint32]],
+    capacity: Int,
+) raises:
+    var columns = _fields(plan)
+    var rows = min(pages.width, pages.rows - base)
+    # Tickets, one host column per input, mapping metadata and the two
+    # copies of each descriptor. Native device values have their own holds.
+    var staging = rows * (8 + 9 * len(columns)) + 64 + 16 * len(columns)
+    var desc_bytes = 64 * len(plan.fields)
+    var hold = _NativeReservation(
+        scope,
+        staging + 2 * desc_bytes,
+        staging=staging + desc_bytes,
+        owned=desc_bytes,
+    )
+    var tickets = List[List[UInt32]]()
+    for side in range(2):
+        tickets.append(pages.page(side, base))
+    var reservations = List[_NativeReservation]()
+    var views = List[NumericView]()
+    var owners = List[Int]()
+    var mapping = List[UInt64]()
+    for c in columns:
+        ref source = pages.columns[c]
+        ref indices = tickets[Int(c >= pages.split)]
+        owners.append(len(views))
+        # Contiguous page values, no index mapping on the device.
+        mapping.append(UInt64(UInt32.max) << 32)
+        comptime for tag in range(3):
+            comptime D = DType.int32 if tag == 0 else (
+                DType.int64 if tag == 1 else DType.float32
+            )
+            if source.dtype() == DataType.of(D):
+                var series = pages.values[D](c, indices)
+                views.append(
+                    map_selection_owner[D](
+                        series, scope, empty, reservations, zero_copy=False
+                    )
+                )
+    var windows = List[_Window]()
+    windows.append(_Window(owners^, mapping^, base, rows, 0))
+    var metadata = _metadata(plan, windows, views)
+    var descriptors = List[DeviceBuffer[DType.uint64]]()
+    for _ in range(len(metadata)):
+        descriptors.append(ctx.enqueue_create_buffer[DType.uint64](8))
+    try:
+        for i in range(len(metadata)):
+            ctx.enqueue_copy(descriptors[i], metadata[i].unsafe_ptr())
+        scope.record_upload(desc_bytes)
+        _submit_windows(
+            ctx,
+            scope,
+            plan,
+            windows,
+            views,
+            descriptors,
+            selection,
+            records,
+            first,
+            control,
+            gpu_states,
+            capacity,
+        )
+        # All fields must finish before replacing the descriptors or the
+        # packed values. Group records and sums live across every page.
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (views^, reservations^, descriptors^, metadata^, hold^)
+        raise error^
+    _ = (views^, reservations^, descriptors^, metadata^, hold^)
+
+
 def execute_selection_group(
     plan: SelectionGroupPlan,
     batches: SelectionBatches,
@@ -305,7 +450,70 @@ def execute_selection_group(
     *,
     zero_copy: Bool = True,
 ) raises -> DataFrame:
-    if not batches.rows:
+    var positions = List[UInt32]()
+    var result = _try_group(
+        plan, batches, observation, budget, positions, zero_copy=zero_copy
+    )
+    if not result:
+        raise data_fault("Metal retained grouping exceeded its group limit")
+    return result.take()
+
+
+def execute_join_group(
+    plan: SelectionGroupPlan,
+    schema: DataFrame,
+    pages: ArcPointer[GroupTickets],
+    observation: Optional[ArcPointer[DeviceObservation]],
+    budget: Int,
+) raises -> Tuple[DataFrame, Int]:
+    var batches = SelectionBatches(schema)
+    var stack = List[ArcPointer[GroupTickets]]()
+    stack.append(pages.copy())
+    var positions = List[UInt32]()
+    var pieces = List[DataFrame]()
+    var written = 0
+    while stack:
+        var part = stack.pop()
+        var result = _try_group(
+            plan,
+            batches,
+            observation,
+            budget,
+            positions,
+            pages=Optional(part.copy()),
+        )
+        if result:
+            if len(part[].pending) == 2:
+                return (result.take(), 0)
+            pieces.append(result.take())
+        else:
+            # The last attempt has drained and released its device buffers.
+            # Keep each key wholly in one child. No sum is rounded between
+            # partitions, and no partial aggregate needs to cross the boundary.
+            written += part[].partition(
+                plan.keys, len(plan.keys) + len(plan.fields), budget, stack
+            )
+    var collected = concat(pieces)
+    if collected.height() != len(positions):
+        raise Error("Incomplete Metal partitioned group result")
+    var order = group_order(positions)
+    if len(order) != len(positions):
+        raise Error("Invalid Metal partitioned group position")
+    return (collected.take(order), written)
+
+
+def _try_group(
+    plan: SelectionGroupPlan,
+    batches: SelectionBatches,
+    observation: Optional[ArcPointer[DeviceObservation]],
+    budget: Int,
+    mut positions: List[UInt32],
+    *,
+    zero_copy: Bool = True,
+    pages: GroupPages = None,
+) raises -> Optional[DataFrame]:
+    var rows = pages.value()[].rows if pages else batches.rows
+    if not rows:
         return _finish_groups(
             plan, batches, List[_Window](), List[UInt32](), List[List[UInt32]]()
         )
@@ -347,7 +555,13 @@ def execute_selection_group(
                         )
                     )
         var metadata = _metadata(plan, windows, views)
-        if len(metadata) >= Int(UInt32.max):
+        var dispatches = len(metadata)
+        if pages:
+            var width = pages.value()[].width
+            dispatches = checked_mul(
+                (rows + width - 1) // width, len(plan.fields)
+            )
+        if dispatches >= Int(UInt32.max):
             raise data_fault("Metal retained grouping has too many dispatches")
         var selection = ctx.enqueue_create_buffer[DType.uint32](
             max(1, len(maps))
@@ -359,12 +573,23 @@ def execute_selection_group(
         var capacity = 512
         while capacity < min(batches.rows, 4096):
             capacity *= 2
-        for attempt in range(2):
-            if attempt:
-                capacity = GENERAL_TABLE_LIMIT
-            var words_per_group = RECORD_WORDS + 2
-            for f in plan.fields:
-                words_per_group += 2 * _width(f.dtype, f.needs_sum)
+        var words_per_group = RECORD_WORDS + 2
+        for f in plan.fields:
+            words_per_group += 2 * _width(f.dtype, f.needs_sum)
+        var largest = GENERAL_TABLE_LIMIT
+        if pages:
+            # Reserve the page, including the widest native copies, as well
+            # as the descriptor pairs, scratch control words and placeholders.
+            var fields = len(plan.keys) + len(plan.fields)
+            var fixed = 5 + 24 + 64 + 16 * fields + 128 * len(plan.fields)
+            fixed += min(rows, pages.value()[].width) * (8 + 18 * fields)
+            while (
+                largest > 1 and fixed + 4 * words_per_group * largest > budget
+            ):
+                largest //= 2
+            capacity = min(64, largest)
+        var attempt = 0
+        while True:
             var scratch = _NativeReservation(
                 scope, 4 * (capacity * words_per_group + 6)
             )
@@ -409,47 +634,38 @@ def execute_selection_group(
                         scope.record_launches(1)
                     else:
                         ctx.enqueue_memset(gpu_states[k], UInt32(0))
-                var keys = len(plan.keys)
-                for i in range(len(windows)):
-                    ref w = windows[i]
-                    ref k0 = views[w.owners[0]]
-                    ref k1 = views[w.owners[keys - 1]]
-                    for k in range(len(plan.fields)):
-                        ref v = views[w.owners[keys + k]]
-                        ref spec = plan.fields[k]
-                        comptime for tag in range(3):
-                            comptime D = DType.int32 if tag == 0 else (
-                                DType.int64 if tag == 1 else DType.float32
-                            )
-                            if v.tag == tag:
-                                comptime for sum_flag in range(2):
-                                    if spec.needs_sum == Bool(sum_flag):
-                                        ctx.enqueue_function[
-                                            selected_group_sum[
-                                                D, Bool(sum_flag)
-                                            ]
-                                        ](
-                                            k0.values,
-                                            k0.bits,
-                                            k1.values,
-                                            k1.bits,
-                                            v.values,
-                                            v.bits,
-                                            descriptors[
-                                                i * len(plan.fields) + k
-                                            ],
-                                            selection,
-                                            records,
-                                            first,
-                                            control,
-                                            gpu_states[k],
-                                            UInt32(capacity),
-                                            UInt32(w.first),
-                                            UInt32(w.rows),
-                                            grid_dim=(w.rows + 255) // 256,
-                                            block_dim=256,
-                                        )
-                        scope.record_launches(1)
+                if pages:
+                    ref stream = pages.value()[]
+                    for base in range(0, stream.rows, stream.width):
+                        _submit_page(
+                            ctx,
+                            scope,
+                            plan,
+                            stream,
+                            base,
+                            empty,
+                            selection,
+                            records,
+                            first,
+                            control,
+                            gpu_states,
+                            capacity,
+                        )
+                else:
+                    _submit_windows(
+                        ctx,
+                        scope,
+                        plan,
+                        windows,
+                        views,
+                        descriptors,
+                        selection,
+                        records,
+                        first,
+                        control,
+                        gpu_states,
+                        capacity,
+                    )
                 ctx.enqueue_copy(status.unsafe_ptr(), control)
                 ctx.enqueue_copy(host_first.unsafe_ptr(), first)
                 for k in range(len(states)):
@@ -483,17 +699,24 @@ def execute_selection_group(
             for words in states:
                 downloaded += len(words)
             scope.record_download(downloaded * 4)
-            if status[1] & GROUP_CAPACITY_FAULT:
-                if capacity == GENERAL_TABLE_LIMIT:
-                    raise data_fault(
-                        "Metal retained grouping exceeded its group limit"
-                    )
-                continue
-            if Int(status[2]) != len(windows) * len(plan.fields):
+            if Int(status[2]) != dispatches:
                 raise Error("Metal retained grouping did not complete")
+            if status[1] & GROUP_CAPACITY_FAULT:
+                if capacity >= largest:
+                    scope.mark_success()
+                    return None
+                capacity = min(capacity * 2, largest) if pages else largest
+                attempt += 1
+                continue
+            if pages and len(pages.value()[].pending) == 3:
+                var original = pages.value()[].locate(
+                    2, group_order(host_first), host_first
+                )
+                for row in original:
+                    positions.append(UInt32(row))
             var finishing = Int(perf_counter_ns())
             var result = _finish_groups(
-                plan, batches, windows, host_first, states
+                plan, batches, windows, host_first, states, pages
             )
             scope.mark_success()
             if observation:
@@ -507,4 +730,3 @@ def execute_selection_group(
             # final drain and result reconstruction (also true on retry).
             _ = (sources^, views^, reservations^, input_budget^, scratch^)
             return result^
-        raise Error("Metal retained grouping retry did not complete")
