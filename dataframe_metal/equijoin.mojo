@@ -55,6 +55,7 @@ from .equijoin_cost import equijoin_layout_keys
 from .selection_group_plan import SelectionGroupPlan, plan_selection_group
 from .selection_group_reduce import (
     execute_selection_group,
+    execute_join_group,
     grouped_selection_column_supported,
 )
 
@@ -1885,14 +1886,10 @@ def execute_equijoin_group(
         timings.join_spill_bytes += pages.value()[].finish()
         timings.finish_ns += Int(perf_counter_ns()) - begin
         _ = pairs^
-        var schema = SelectionBatches(planned.schema)
-        var grouped = execute_selection_group(
-            planned.group,
-            schema,
-            region._plan._device_observation,
-            budget,
-            pages=pages,
+        var grouped,extra=execute_join_group(
+             planned.group,planned.schema,pages.value(),region._plan._device_observation,budget
         )
+        timings.join_spill_bytes+=extra
         return (grouped^, timings^)
     var rows = pairs[0].length
     if rows >= Int(Int32.max):
