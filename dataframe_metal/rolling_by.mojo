@@ -28,6 +28,7 @@ from .rolling_extrema_plan import RollingExtremaPlan, order_output
 from .window_index import indexed_window
 from .accelerator.gpu.short_window import SHORT_WINDOW
 from .window_tiles import short_window_order, tree_extrema
+from .rolling_clock import place_clock
 from .rolling_by_plan import RollingByPlan, plan_rolling_by
 from .row_selection_layout import row_scan_frame
 
@@ -97,6 +98,7 @@ def execute_rolling_by(
                 times,
                 clock=index^,
                 offset=plan.offset,
+                calendar=plan.calendar,
                 closed_left=plan.closed_left,
                 closed_right=plan.closed_right,
             )
@@ -133,13 +135,14 @@ def execute_rolling_by(
                     times,
                     clock=index^,
                     offset=plan.offset,
+                    calendar=plan.calendar,
                     closed_left=plan.closed_left,
                     closed_right=plan.closed_right,
                 )
                 scope.mark_success()
                 return (DataFrame([local^]), times^)
             before = Int(perf_counter_ns())
-            var clock = _place[DType.int64](scope, index, zero_copy)
+            var clock = place_clock(scope, index, zero_copy, plan.calendar)
             times.upload_ns = Int(perf_counter_ns()) - before
             var field = indexed_window(
                 scope,
@@ -174,7 +177,7 @@ def execute_rolling_by(
         times.context_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         var input = _place[DType.int32](scope, source, zero_copy)
-        var ticks = _place[DType.int64](scope, index, zero_copy)
+        var ticks = place_clock(scope, index, zero_copy, plan.calendar)
         var counts = ctx.enqueue_create_buffer[DType.uint32](rows)
         var sizes = List[UInt32](length=rows, fill=0)
         var input_bits = input.validity()

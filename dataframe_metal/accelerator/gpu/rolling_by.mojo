@@ -9,8 +9,16 @@ from std.memory import Pointer, bitcast
 from .asof_search import _bound
 
 
-def window_start(tick: Int64, shift: Int64) -> Int64:
+def window_start(
+    ticks: Pointer[Int64, UntrackedOrigin[mut=False]],
+    at: Int,
+    rows: Int,
+    tick: Int64,
+    shift: Int64,
+) -> Int64:
     """Negative shifts are fixed ticks. Positive shifts count calendar months."""
+    if shift == 0:
+        return ticks[unsafe_offset=at + rows]
     if shift < 0:
         return tick + shift
     var date = civil_from_days(tick)
@@ -59,7 +67,7 @@ def rolling_int32_by(
         Int(tick_offset),
         0,
         Int(rows),
-        window_start(tick, shift),
+        window_start(ticks, Int(tick_offset) + row, Int(rows), tick, shift),
         closed_left == 0,
     )
     var end = _bound[DType.int64](
@@ -134,7 +142,7 @@ def rolling_int32_quantile_by(
         Int(tick_offset),
         0,
         Int(rows),
-        window_start(tick, shift),
+        window_start(ticks, Int(tick_offset) + row, Int(rows), tick, shift),
         closed_left == 0,
     )
     var end = _bound[DType.int64](
@@ -199,7 +207,7 @@ def rolling_int32_rank_by(
         Int(tick_offset),
         0,
         Int(rows),
-        window_start(tick, shift),
+        window_start(ticks, Int(tick_offset) + row, Int(rows), tick, shift),
         closed_left == 0,
     )
     var end = _bound[DType.int64](
