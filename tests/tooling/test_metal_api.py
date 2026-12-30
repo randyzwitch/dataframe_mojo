@@ -3,10 +3,22 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from metal_api import render
+from metal_api import render, signature_route
 
 
 class SignatureInventoryTests(unittest.TestCase):
+    def test_string_expression_arguments_do_not_inherit_literal_routes(self):
+        for name, argument in (
+            ("starts_with", "prefix"), ("ends_with", "suffix"), ("contains", "pattern"),
+            ("replace", "pattern: String, value"), ("replace_all", "pattern: String, value"),
+        ):
+            key = "StrNamespace", name
+            route = "LiteralReplace" if name.startswith("replace") else "Text"
+            signature = f"def {name}(self, {argument}: Expr) -> Expr"
+            self.assertEqual(signature_route(key, route, signature), "Host")
+            fixed = signature.replace(": Expr", ": String")
+            self.assertEqual(signature_route(key, route, fixed), route)
+
     def test_existing_overload_change_affects_inventory(self):
         prefix = ("Expr", "round", "Fused")
         before = render([(*prefix, "def round(self, decimals: Int = 0)")])

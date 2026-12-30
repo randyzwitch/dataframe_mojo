@@ -224,7 +224,7 @@ RULES = {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
             "concat scan_csv scan_parquet scan_ipc scan_ndjson new_series from_dict "
-            "from_dicts date_range datetime_range generate_temporary_column_name "
+            "list from_dicts date_range datetime_range generate_temporary_column_name "
             "is_ordered_categorical memory_limit memory_usage set_memory_limit "
             "export_dlpack export_arrow export_arrow_series from_arrow import_arrow import_arrow_series "
             "read_csv to_csv_string write_csv parquet_backend_version parquet_library_candidates "
@@ -447,6 +447,12 @@ ROUTES["TimeWindow"] += (
 
 def signature_route(key, route, signature):
     """Exclude overloads that cannot express the candidate shape."""
+    if key[0] == "StrNamespace" and key[1] in {
+        "starts_with", "ends_with", "contains", "replace", "replace_all",
+    } and ": Expr" in signature:
+        # STR_MATCH_ROWS and STR_REPLACE_ROWS take their second operand
+        # from an expression. The literal/program kernels use one constant.
+        return "Host"
     if route == "RowIndex" and "order_by:" in signature:
         return "RowPosition"
     if route == "Replace" and "String" in signature:

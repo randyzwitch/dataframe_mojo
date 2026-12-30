@@ -3062,6 +3062,57 @@ def check_partitions() raises -> Int:
         "regex_program_summary",
         text.lazy().filter(s.contains("^(é|a).*b$")).select(x.sum()),
     )
+    var row_text = DataFrame(
+        [
+            Series(
+                "body",
+                StringColumn(
+                    ["αβ", "abba", "xy", "", "null"],
+                    [True, True, True, True, False],
+                ),
+            ),
+            Series(
+                "part",
+                StringColumn(
+                    ["α", "a", "y", "", "n"], [True, True, False, True, True]
+                ),
+            ),
+        ]
+    )
+    var body_text = col("body").str()
+    var part_text = col("part")
+    fails += check(
+        "row_prefix_cpu",
+        row_text.lazy().select(body_text.starts_with(part_text)),
+        False,
+    )
+    fails += check(
+        "row_suffix_cpu",
+        row_text.lazy().select(body_text.ends_with(part_text)),
+        False,
+    )
+    fails += check(
+        "row_contains_cpu",
+        row_text.lazy().select(body_text.contains(part_text, literal=True)),
+        False,
+    )
+    fails += check(
+        "row_regex_cpu",
+        row_text.lazy().select(body_text.contains(part_text)),
+        False,
+    )
+    fails += check(
+        "row_replace_cpu",
+        row_text.lazy().select(body_text.replace("b", part_text, literal=True)),
+        False,
+    )
+    fails += check(
+        "row_replace_all_cpu",
+        row_text.lazy().select(
+            body_text.replace_all("b", part_text, literal=True)
+        ),
+        False,
+    )
     fails += check(
         "regex_large_program_cpu",
         text.lazy().select(s.contains("(ab){40}")),

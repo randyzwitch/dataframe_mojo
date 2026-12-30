@@ -45,19 +45,33 @@ inventory into this guide. Keep the full generated files under `build/`.
 
 ## Reading the results
 
-<!-- Ordered signature and route inventory SHA-256 57f02c27ccf800e2fa7839307ce6a216c930ea25adf6869709c2149ab03bbea9 -->
+<!-- Ordered signature and route inventory SHA-256 553921d4c2feed1e238b623bea5192c2fa954bdf75e2eb3777ad0195345bb12e -->
 
-The reviewed API includes 1,952 signatures and aliases across 1,459
+The reviewed API includes 1,970 signatures and aliases across 1,460
 qualified names. The classification is per signature. A single supported
 argument combination qualifies a signature for a conditional route.
 
 | Classification | Count | What to expect |
 |---|---:|---|
 | Conditional | 700 | At least one shape can reach Metal. Check the dtype, input layout, row and memory limits, and surrounding plan. |
-| Eager | 737 | No public device request on this call. This includes LazyFrame.describe, which collects internally. |
-| Host | 375 | Includes I/O, storage, opaque callbacks, and operations that change metadata or layout. |
+| Eager | 747 | No public device request on this call. This includes LazyFrame.describe, which collects internally. |
+| Host | 383 | Includes I/O, storage, opaque callbacks, and operations that change metadata or layout. |
 | Planning | 134 | Builds or inspects expressions, types or plans. |
 | Dispatch | 6 | Requests an engine or profiles execution. |
+
+The string overloads added in [#2387](https://github.com/randyzwitch/dataframe_mojo/pull/2387)
+include ten eager Series methods and five expression methods. Passing a
+column as the prefix, suffix, search pattern or replacement produces a
+row-dependent operation. For example, `col("body").str().starts_with(col("part"))`
+runs on the CPU. The same applies to per-row literal or regex searches and
+per-row replacement values. The public profiles check the output against
+CPU execution and require zero launches for these standalone projections.
+The fixed-argument overloads keep their existing conditional routes.
+
+The three new overloads of `list` in [#2406](https://github.com/randyzwitch/dataframe_mojo/pull/2406)
+keep a list operand as a single nested element. They currently run on CPU.
+The changes to 17 existing signatures for `iter_rows`, `pivot` and
+`value_counts` leave their execution categories unchanged.
 
 The host tests in [#2243](https://github.com/randyzwitch/dataframe_mojo/pull/2243)
 cover seven callback overloads, frame clearing and column insertion, list
