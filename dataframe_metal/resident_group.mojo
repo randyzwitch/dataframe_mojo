@@ -11,6 +11,9 @@ from .group_output import group_order
 from .group_partials import GroupedPartials
 from .group_plan import GroupedComposition, plan_grouped
 from .resident_payload import read_selected
+from .moment_plan import plan_moments
+from .moment_reduce import moment_masks
+from .moment_group_reduce import finish_bound_grouped_moments
 
 
 @fieldwise_init
@@ -36,17 +39,32 @@ struct ResidentGroupBy(Movable):
             self._keys,
             maintain_order=self._maintain_order,
         ).agg(expressions)
-        var matched = plan_grouped(query, resident_keys=True)
+        var moments = plan_moments(query, resident_keys=True)
+        var matched = (
+            moments.value().grouped.copy() if moments else plan_grouped(
+                query, resident_keys=True
+            )
+        )
         if not matched or needs_general_values(matched.value().selected.bundle):
             raise Error("Unsupported resident grouped summary")
         ref plan = matched.value()
         if self._rows >= Int(Int32.max):
             raise Error("Resident grouped input exceeds the row limit")
-        var parts = self._scan(plan) if self._rows else GroupedPartials(
-            List[UInt32](), List[UInt32](), List[UInt32](), List[Int64](), 0
-        )
+        var parts: GroupedPartials
+        if not self._rows:
+            parts = GroupedPartials(
+                List[UInt32](), List[UInt32](), List[UInt32](), List[Int64](), 1
+            )
+        elif moments:
+            parts = self._scan[True](plan, moment_masks(moments.value())[0])
+        else:
+            parts = self._scan[False](plan)
         var order = group_order(parts.first)
         var answer = self._keys_for_groups(plan, parts.first, order)
+        if moments:
+            return finish_bound_grouped_moments(
+                moments.value(), parts, order, answer^, cpu_compatible=True
+            )
         append_group_values(
             answer,
             plan,
@@ -58,7 +76,11 @@ struct ResidentGroupBy(Movable):
         )
         return DataFrame(answer^)
 
-    def _scan(self, plan: GroupedComposition) raises -> GroupedPartials:
+    def _scan[
+        moments: Bool
+    ](
+        self, plan: GroupedComposition, mask: UInt32 = 0
+    ) raises -> GroupedPartials:
         # Do not sample keys on the host. Start with the smallest global
         # table and retry the complete scan only on capacity exhaustion.
         var capacity = 512
@@ -66,13 +88,14 @@ struct ResidentGroupBy(Movable):
         var dummy = _NativeReservation(self._scope, 1, owned=1)
         while True:
             try:
-                var result = scan_general_groups(
+                var result = scan_general_groups[moments=moments](
                     plan,
                     self._schema,
                     self._scope,
                     False,
                     timings,
                     capacity,
+                    moment_mask=mask,
                     resident=self._columns,
                     drop_null_keys=self._drop_null_keys,
                 )
