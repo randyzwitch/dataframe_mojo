@@ -20,6 +20,10 @@ comptime KEY_TYPES: Array[DType, 12] = [
 comptime INT8_TAG = 10
 comptime INT16_TAG = 11
 comptime EXTENDED_KEY = UInt64(1) << 63
+# Bits 38 through 62 of an extended UInt32 key can point to a
+# snapshot's packed canonical-code table. Ordinary UInt32 keys use zero.
+comptime ALIAS_OFFSET_SHIFT = 38
+comptime ALIAS_OFFSET_LIMIT = 1 << 25
 
 
 @always_inline

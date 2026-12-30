@@ -247,6 +247,132 @@ def test_metal_resident_grouped_logical_keys() raises:
 
 
 # requires: metal
+def test_metal_resident_grouped_repeated_labels() raises:
+    from dataframe import DataType
+    from dataframe.dtype import CategoricalDictionary
+
+    var names = CategoricalDictionary()
+    for label in ["north", "south", "north", "south", "west", "unused", "west"]:
+        names.append(label)
+    var regions = DataType.categorical(names^)
+    var kinds = CategoricalDictionary()
+    for label in ["red", "blue", "blue", "green", "red"]:
+        kinds.append(label)
+    var colors = DataType.categorical(kinds^)
+    var valid: List[Bool] = [
+        True,
+        True,
+        True,
+        True,
+        True,
+        False,
+        False,
+        True,
+        True,
+        True,
+        True,
+    ]
+    var area = Series(
+        "area",
+        Column[UInt32]([1, 2, 3, 0, 1, UInt32.max, 0, 6, 4, 0, 2], valid),
+    ).with_dtype(regions)
+    var color = Series(
+        "color", Column[UInt32]([0, 4, 1, 0, 2, 3, 3, 4, 0, 1, 2])
+    ).with_dtype(colors)
+    var frame = DataFrame(
+        [
+            Series._from_chunks([area.slice(1, 3), area.slice(4, 7)]),
+            color.slice(1, 10),
+            Series(
+                "live",
+                BoolColumn(
+                    [
+                        True,
+                        False,
+                        True,
+                        False,
+                        True,
+                        True,
+                        False,
+                        False,
+                        True,
+                        True,
+                    ]
+                ),
+            ),
+            Series("v", Column[Int32]([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])),
+        ]
+    )
+    var v = col("v")
+    var fields: List[Expr] = [
+        v.sum().alias("total"),
+        col("area").count().alias("valid"),
+        v.len().alias("rows"),
+    ]
+    var keys: List[String] = ["area", "live", "color"]
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        for drop in [False, True]:
+            var expected = (
+                frame.lazy()
+                .filter(v > 0)
+                .group_by(keys, maintain_order=True, drop_null_keys=drop)
+                .agg(fields)
+                .collect(engine="cpu")
+            )
+            var actual = (
+                snapshot.filter(v > 0)
+                .group_by(keys, maintain_order=True, drop_null_keys=drop)
+                .agg(fields)
+            )
+            assert_true(actual.equals(expected))
+            assert_equal(actual.column("area").dtype(), regions)
+            assert_equal(actual.column("color").dtype(), colors)
+            assert_equal(actual.height(), 4 if drop else 5)
+            assert_equal(actual.item(0, "total").int64(), Int64(4))
+            var first = actual.column("area")
+            var second = actual.column("color")
+            assert_equal(first._data[Column[UInt32]]._get(0), UInt32(0))
+            assert_equal(second._data[Column[UInt32]]._get(0), UInt32(0))
+            assert_equal(first._data[Column[UInt32]]._get(1), UInt32(1))
+            assert_equal(second._data[Column[UInt32]]._get(1), UInt32(1))
+            assert_equal(snapshot.memory_info().live_reserved, live)
+        var original = snapshot.collect().column("area").rechunk()
+        assert_equal(original._data[Column[UInt32]]._get(0), UInt32(2))
+    var copied = ResidentFrame(frame)
+    var live = copied.memory_info().live_reserved
+    var reference = copied.group_by(keys, maintain_order=True).agg(fields)
+    var peak = copied.memory_info().peak_reserved
+    var exact = ResidentFrame(frame, memory_limit_bytes=peak)
+    assert_true(
+        exact.group_by(keys, maintain_order=True).agg(fields).equals(reference)
+    )
+    var small = ResidentFrame(frame, memory_limit_bytes=peak - 1)
+    var before = small.transfers()
+    with assert_raises(contains="budget"):
+        _ = small.group_by(keys).agg(fields)
+    assert_equal(small.transfers()[2], before[2])
+    assert_equal(small.transfers()[0], before[0])
+    assert_equal(small.memory_info().live_reserved, live)
+    var invalid = ResidentFrame(
+        DataFrame(
+            [
+                Series("area", Column[UInt32]([2, 0, UInt32.max])).with_dtype(
+                    regions
+                ),
+                Series("v", Column[Int32]([1, 2, 3])),
+            ]
+        )
+    )
+    with assert_raises(contains="outside its dictionary"):
+        _ = invalid.group_by("area").agg(v.sum())
+    assert_equal(
+        invalid.filter(v < 3).group_by("area").agg(v.sum()).height(), 1
+    )
+
+
+# requires: metal
 def test_metal_resident_grouped_dictionary_boundaries() raises:
     from dataframe import DataType
     from dataframe.dtype import CategoricalDictionary
@@ -260,10 +386,12 @@ def test_metal_resident_grouped_dictionary_boundaries() raises:
     )
     var values = Series("v", Column[Int32]([1, 2, 3]))
     var snapshot = ResidentFrame(DataFrame([key^, values.copy()]))
-    var launches = snapshot.transfers()[2]
-    with assert_raises(contains="Unsupported"):
-        _ = snapshot.group_by("k").agg(col("v").sum())
-    assert_equal(snapshot.transfers()[2], launches)
+    var grouped = snapshot.group_by("k", maintain_order=True).agg(
+        col("v").sum()
+    )
+    assert_equal(grouped.height(), 2)
+    assert_equal(grouped.item(0, "v").int64(), Int64(4))
+    assert_equal(grouped.item(1, "v").int64(), Int64(2))
     var bad = Series("k", Column[UInt8]([0, 1, 2])).with_dtype(
         DataType.enum(["north", "south"])
     )
