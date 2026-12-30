@@ -1747,6 +1747,7 @@ def test_metal_join_group_spills_and_replays_tickets() raises:
 # requires: metal
 def test_metal_join_group_retries_in_join_order() raises:
     from dataframe import col
+    from dataframe_metal.metal import MetalRuntime
     from dataframe_metal.handoff import execute_timed
 
     _ = require_metal()
@@ -1779,6 +1780,17 @@ def test_metal_join_group_retries_in_join_order() raises:
         q._plan._device_memory_limit = 32768
         var actual, times = execute_timed(q)
         assert_true(actual.equals(whole))
+        if count == 1 or count == 523:
+            var result, report = q.profile(
+                accelerator=MetalRuntime(memory_limit_bytes=32768),
+                optimize=False,
+                streaming=False,
+            )
+            assert_true(result.equals(whole))
+            assert_equal(
+                report.item(report.height() - 1, "result_device").string(),
+                "metal",
+            )
         assert_equal(actual.height(), min(137, count))
         for i in range(actual.height()):
             assert_equal(actual.item(i, "g").int64(), Int64((i * 37) % 137))

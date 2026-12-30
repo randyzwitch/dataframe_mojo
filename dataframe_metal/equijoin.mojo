@@ -1451,7 +1451,9 @@ def _pairs(
                 build.column(build_keys[k]),
                 k,
                 scope,
-                zero_copy,
+                # A finite budget is sized for compact key values.
+                # Mapping two small buffers can cost two whole pages.
+                zero_copy and scope.info()[2] < 0,
                 empty,
             )
         var lut_words = max(1, len(inputs.lut))
