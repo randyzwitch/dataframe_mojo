@@ -162,7 +162,7 @@ def resident_counts(
     mut outputs: Dict[String, Series],
 ) raises:
     var totals = Dict[String, Int]()
-    accumulate_counts(
+    _ = accumulate_counts(
         scope, rows, columns, text, expressions, selection, totals
     )
     for name in totals:
@@ -180,7 +180,7 @@ def accumulate_counts(
     *,
     start: Int = 0,
     packed: Bool = False,
-) raises:
+) raises -> Int:
     var selected = -1 if selection else rows
     var valid = Dict[String, Int]()
     # Reuse both counts across all aliases. A column with no validity
@@ -223,3 +223,4 @@ def accumulate_counts(
             totals[expr._name] += value
         else:
             totals[expr._name] = value
+    return selected
