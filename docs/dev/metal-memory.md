@@ -640,8 +640,18 @@ at a time into output column chunks, reusing the ticket arrays. Small
 device batches share a page to avoid creating a chunk for every row.
 The two host ticket arrays together use at most 512 KiB on this path.
 
-The input keys, sort buffers, prefix data and at least one output pair must
-fit on the device. The final columns and the matched build bitmap of a full
+For materialized joins on fixed-width keys, the probe input can itself
+exceed the device budget. When the build fits, the device encodes and sorts
+it once. Each successive slice of the probe reuses that order. The host
+restores global probe positions before gathering. Right joins probe from
+the right. Full joins defer the unmatched build tail until all slices have
+finished. Uniqueness validation still runs over the original inputs.
+
+This route budgets for both UInt64 comparison planes per field, native
+uploads and bitmaps, both build sort buffers, a probe slice, its scan
+scratch and at least one output pair. The complete build must fit.
+String-key joins and grouped consumers still require both inputs' codes.
+ The final columns and the matched build bitmap of a full
 join still need host memory. Grouped consumers retain the complete ticket
 vectors. There is no join spill to disk. See the
 [batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)

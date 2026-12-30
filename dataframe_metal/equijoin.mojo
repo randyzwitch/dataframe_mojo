@@ -4,7 +4,7 @@ from std.ffi import external_call
 from std.memory import ArcPointer, Pointer
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
-from dataframe import DataFrame, LazyFrame, Series
+from dataframe import DataFrame, DataType, LazyFrame, Series
 from dataframe.kernels.gather import take_parallel, take_sorted_chunked
 from dataframe.parallel import configured_workers, worker_count
 from dataframe.join_type import JOIN_FULL, JOIN_INNER, JOIN_LEFT, JOIN_RIGHT
@@ -486,6 +486,7 @@ def _emit_windows(
     nbuild: Int,
     outer: Bool,
     batches: PayloadSink,
+    probe_start: Int = 0,
 ) raises -> Tuple[_JoinTickets, _JoinTickets]:
     """Stream globally numbered ticket windows, including split duplicate runs."""
     from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
@@ -495,7 +496,7 @@ def _emit_windows(
     # a one-ticket budget cannot produce one output chunk per row.
     var capacity = total
     if batches:
-        width = min(width, 65536)
+        width = min(total, min(width, 65536))
         if width > 0:
             capacity = min(total, max(1, 4096 // width) * width)
     if (
@@ -544,10 +545,15 @@ def _emit_windows(
             scope.synchronize()
             scope.record_download(8 * size)
             if batches and (offset + size == capacity or first + size == total):
-                var probe = Span(a)[: offset + size]
-                var build = Span(b)[: offset + size]
-                validation.consume(probe, build, probes, nbuild, outer)
-                batches.value()[].consume(probe, build)
+                var count = offset + size
+                var build = Span(b)[:count]
+                validation.consume(
+                    Span(a)[:count], build, probes, nbuild, outer
+                )
+                if probe_start:
+                    for i in range(count):
+                        a[i] += UInt32(probe_start)
+                batches.value()[].consume(Span(a)[:count], build)
     except error:
         try:
             scope.synchronize()
@@ -919,6 +925,191 @@ def _sort_pairs(
         raise error^
 
 
+def _probe_width(
+    probe: DataFrame, names: List[String], build_rows: Int, budget: Int
+) raises -> Int:
+    # Return zero when ordinary full-input dispatch should decide.
+    if budget < 0:
+        return 0
+    var fields = len(names)
+    for name in names:
+        if probe.column(name).dtype() == DataType.STRING:
+            return 0
+    # Each key has two UInt64 code planes. Twelve more bytes per
+    # field cover the widest native upload, validity and packed staging.
+    # During the build, reserve both sort orders as well as the keys.
+    # During probing the build's native copies have been released.
+    var codes = checked_mul(16, fields)
+    var native = checked_mul(12, fields)
+    var fixed = checked_add(13, checked_mul(build_rows, codes + 8))
+    if budget < checked_add(fixed, checked_mul(build_rows, native)):
+        return 0
+    # Per probe: starts and counts, plus conservative scan scratch.
+    # Leave room for one output pair even in the last partial window.
+    var width = (budget - fixed - 16) // (codes + native + 16)
+    if width < 1 or width >= probe.height():
+        return 0
+    return width
+
+
+def _encode_side(
+    ctx: MetalContext,
+    scope: Scope,
+    frame: DataFrame,
+    names: List[String],
+    base: Int,
+    rows: Int,
+    build: Bool,
+    codes: DeviceBuffer[DType.uint64],
+    empty: DeviceBuffer[DType.uint8],
+    lut: DeviceBuffer[DType.uint64],
+    fault: DeviceBuffer[DType.uint32],
+    mut timings: HandoffTimings,
+) raises:
+    var started = Int(perf_counter_ns())
+    var inputs = JoinInputs()
+    try:
+        for k in range(len(names)):
+            var piece = frame.column(names[k]).slice(base, rows)
+            inputs._bind(piece, k, build, 0, scope, False, empty)
+        timings.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        # All views describe one side. No dummy full-sized second plane.
+        _encode_join_windows(
+            ctx, scope, inputs.windows, lut, codes, codes, fault, rows, rows
+        )
+        scope.synchronize()
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = inputs^
+        raise error^
+    _ = inputs^
+    timings.kernel_ns += Int(perf_counter_ns()) - started
+
+
+def _probe_windows(
+    scope: Scope,
+    probe: DataFrame,
+    build: DataFrame,
+    probe_keys: List[String],
+    build_keys: List[String],
+    width: Int,
+    outer: Bool,
+    batches: PayloadSink,
+    mut timings: HandoffTimings,
+) raises:
+    var ctx = scope.context()
+    var fields = len(probe_keys)
+    var planes = 2 * fields
+    var b = build.height()
+    var fixed = checked_add(13, checked_mul(b, 16 * fields + 8))
+    var reservation = _NativeReservation(scope, fixed, owned=fixed)
+    var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+    var lut = ctx.enqueue_create_buffer[DType.uint64](1)
+    var fault = ctx.enqueue_create_buffer[DType.uint32](1)
+    var build_codes = ctx.enqueue_create_buffer[DType.uint64](planes * b)
+    var first = ctx.enqueue_create_buffer[DType.uint32](b)
+    var second = ctx.enqueue_create_buffer[DType.uint32](b)
+    try:
+        ctx.enqueue_memset(fault, UInt32(0))
+        _encode_side(
+            ctx,
+            scope,
+            build,
+            build_keys,
+            0,
+            b,
+            True,
+            build_codes,
+            empty,
+            lut,
+            fault,
+            timings,
+        )
+        var start = Int(perf_counter_ns())
+        var order = sort_tickets(
+            ctx, scope, build_codes, b, planes, b, first, second
+        )
+        scope.synchronize()
+        timings.kernel_ns += Int(perf_counter_ns()) - start
+        for base in range(0, probe.height(), width):
+            var rows = min(width, probe.height() - base)
+            var bytes = checked_mul(rows, 16 * fields + 8)
+            var scratch = _NativeReservation(scope, bytes, owned=bytes)
+            var codes = ctx.enqueue_create_buffer[DType.uint64](planes * rows)
+            var starts = ctx.enqueue_create_buffer[DType.uint32](rows)
+            var counts = ctx.enqueue_create_buffer[DType.uint32](rows)
+            try:
+                _encode_side(
+                    ctx,
+                    scope,
+                    probe,
+                    probe_keys,
+                    base,
+                    rows,
+                    False,
+                    codes,
+                    empty,
+                    lut,
+                    fault,
+                    timings,
+                )
+                start = Int(perf_counter_ns())
+                ctx.enqueue_memset(counts, UInt32.max)
+                ctx.enqueue_function[locate_join_ranges](
+                    codes,
+                    build_codes,
+                    order,
+                    UInt32(rows),
+                    UInt32(b),
+                    UInt32(fields),
+                    starts,
+                    counts,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+                scope.record_launches()
+                var total = _scan_join_output(
+                    ctx, scope, starts, counts, fault, rows, b, outer
+                )
+                if total:
+                    var live, _, limit = scope.info()
+                    _ = _emit_windows(
+                        ctx,
+                        scope,
+                        starts,
+                        counts,
+                        order,
+                        rows,
+                        total,
+                        (limit - live) // 8,
+                        b,
+                        outer,
+                        batches,
+                        base,
+                    )
+                timings.kernel_ns += Int(perf_counter_ns()) - start
+            except error:
+                try:
+                    scope.synchronize()
+                except:
+                    pass
+                _ = (codes^, starts^, counts^, scratch^)
+                raise error^
+            _ = (codes^, starts^, counts^, scratch^)
+    except error:
+        try:
+            scope.synchronize()
+        except:
+            pass
+        _ = (first^, second^, build_codes^, empty^, lut^, fault^, reservation^)
+        raise error^
+    _ = (first^, second^, build_codes^, empty^, lut^, fault^, reservation^)
+
+
 def _pairs(
     probe: DataFrame,
     build: DataFrame,
@@ -936,6 +1127,21 @@ def _pairs(
     else:
         var p = probe.height()
         var b = build.height()
+        if batches:
+            var width = _probe_width(probe, probe_keys, b, scope.info()[2])
+            if width:
+                _probe_windows(
+                    scope,
+                    probe,
+                    build,
+                    probe_keys,
+                    build_keys,
+                    width,
+                    outer,
+                    batches,
+                    timings,
+                )
+                return (_JoinTickets(), _JoinTickets(), False)
         var fields = len(probe_keys)
         var planes = checked_mul(2, fields)
         var use_hash = (
