@@ -361,6 +361,17 @@ but cannot be a numeric measure itself.
 
 Both forms also accept a supported numeric `predicate` on a summary-compatible column. A single
 sum with a range on the same column retains the specialized sum kernel.
+When the full set of partial sums would exceed the memory limit, this
+kernel reuses the same device columns in windows. A single 256-row block
+needs 41 bytes of scratch for Int32 or Int64 and 25 bytes for Float32,
+including host staging. The final result applies the minimum valid count
+and the Int64 range check across all windows.
+
+Multi-field numeric summaries also use smaller windows when needed,
+including with a filter on a separate numeric column. The field grid
+evaluates the numeric predicate directly and carries the accumulated
+counts, extrema, sums and moment data across windows.
+
 General summaries upload query metadata and read partials for host finishing.
 They reuse the device columns. If precision checks require CPU evaluation,
 the snapshot raises an error. Use the original frame for CPU evaluation.
