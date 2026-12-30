@@ -536,7 +536,7 @@ def test_metal_find_trailing_dot() raises:
         assert_true(report.item(last, "result_used").bool())
         assert_true(report.item(last, "result_device").string() == "metal")
         assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
-    for unsupported in ["+", "a{80}"]:
+    for unsupported in ["+", "a{80,81}"]:
         assert_true(
             not plan_utf8_filter(frame.lazy().select(s.find(unsupported)))
         )
@@ -1539,6 +1539,7 @@ def test_metal_fixed_regex_literals() raises:
     for pattern in [
         "(ab){40}",
         "a{65}",
+        "a{80}",
         "((?:ab){8}){5}",
         "x(é\\.){70}y",
         "(🙂){64}",
