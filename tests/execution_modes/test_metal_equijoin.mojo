@@ -1350,7 +1350,7 @@ def test_metal_join_page_order_rejects_cross_page_errors() raises:
 # requires: metal
 def test_metal_join_reuses_build_across_probe_windows() raises:
     from dataframe_metal.metal import MetalRuntime
-    from dataframe_metal.equijoin import _probe_width
+    from dataframe_metal.equijoin import _window_sizes
     from dataframe.storage.boolean import BoolColumn
 
     _ = require_metal()
@@ -1386,7 +1386,9 @@ def test_metal_join_reuses_build_across_probe_windows() raises:
         var names: List[String] = ["k"]
         if composite:
             names.append("flag")
-        var width = _probe_width(large, names, small.height(), 4096)
+        var width, _ = _window_sizes(
+            large.height(), small.height(), len(names), 4096
+        )
         assert_true(0 < width and width < large.height() // 5)
         for how in ["left", "inner", "right", "full"]:
             var right = how == "right"
@@ -1441,7 +1443,7 @@ def test_metal_join_reuses_build_across_probe_windows() raises:
 # requires: metal
 def test_metal_join_spills_build_and_probe() raises:
     from dataframe_metal.metal import MetalRuntime
-    from dataframe_metal.equijoin import _spill_width
+    from dataframe_metal.equijoin import _window_sizes
 
     _ = require_metal()
     var n = 293
@@ -1473,7 +1475,9 @@ def test_metal_join_spills_build_and_probe() raises:
         var names: List[String] = ["k"]
         if composite:
             names.append("x")
-        var width = _spill_width(left, names, right.height(), 4096)
+        var _, width = _window_sizes(
+            left.height(), right.height(), len(names), 4096
+        )
         assert_true(0 < width and width < right.height() // 5)
         for how in ["inner", "left", "right", "full"]:
             var query = left.lazy().join(
@@ -1550,3 +1554,117 @@ def test_metal_join_spill_unmatched_and_late_hits() raises:
                 assert_equal(actual.item(1, "id").int32(), Int32(129))
                 assert_equal(actual.item(2, "id").int32(), Int32(262))
                 assert_true(actual.item(3, "id").is_null())
+
+
+# requires: metal
+def test_metal_join_string_domain_windows() raises:
+    from .test_metal_dictionary_group import _coded_key
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var vocab: List[String] = ["é", "é", "", "雪", "a\x00b", "a", "left"]
+    var reverse: List[String] = [
+        "right",
+        "a",
+        "a\x00b",
+        "雪",
+        "",
+        "é",
+        "é",
+        "é",
+    ]
+    var values = List[String]()
+    var codes = List[UInt32]()
+    var reversed_codes = List[UInt32]()
+    var valid = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(109):
+        values.append(vocab[i % 7])
+        codes.append(UInt32(i % 7))
+        reversed_codes.append(UInt32(7 if i % 11 == 1 else i % 7))
+        valid.append(i % 13 != 0)
+        ids.append(Int32(i))
+    var a = _coded_key("k", vocab, codes^, valid)
+    var b = _coded_key("k", reverse, reversed_codes^, valid)
+    var plain = Series("k", StringColumn(values^, valid))
+    var left = DataFrame(
+        [
+            Series._from_chunks([plain.slice(1, 44), a.slice(45, 59)]),
+            b.slice(2, 103).rename("s"),
+            Series("lid", Column[Int32](ids.copy())).slice(1, 103),
+        ]
+    )
+    var right = DataFrame(
+        [
+            b.slice(3, 101),
+            a.slice(6, 101).rename("s"),
+            Series("rid", Column[Int32](ids^)).slice(3, 101),
+        ]
+    )
+    for composite in [False, True]:
+        var names: List[String] = ["k"]
+        if composite:
+            names.append("s")
+        for reuse in [False, True]:
+            var short = right.slice(0, 9 if reuse else right.height())
+            for how in ["left", "right", "inner", "full"]:
+                var flip = how == "right"
+                var probe = short.copy() if flip else left.copy()
+                var build = left.copy() if flip else short.copy()
+                var q = probe.lazy().join(
+                    build.lazy(), on=names, how=how, coalesce=True
+                )
+                var reference = q.collect(
+                    engine="cpu", optimize=False, streaming=False
+                )
+                var whole = execute_equijoin(q, False)[0].copy()
+                var order: List[String] = ["lid", "rid"]
+                assert_true(
+                    whole.sort(order).equals(reference.sort(order)), how
+                )
+                var stats = ArcPointer(DeviceObservation())
+                q._plan._device_observation = stats
+                q._plan._device_memory_limit = 3072
+                var actual, timing = execute_equijoin(q)
+                assert_true(actual.equals(whole), how)
+                assert_equal(timing.join_spill_bytes > 0, not reuse)
+                assert_true(stats[].peak_reserved_bytes.load() <= 3072)
+                assert_true(stats[].completed_launches.load() > 1)
+                assert_equal(
+                    stats[].completed_launches.load(), stats[].launches.load()
+                )
+                if how == "full" and composite:
+                    var answer, report = q.profile(
+                        accelerator=MetalRuntime(memory_limit_bytes=3072)
+                    )
+                    assert_true(answer.equals(whole))
+                    _assert_used_key_operator(
+                        report, "JOIN ", "windowed string join"
+                    )
+
+
+# requires: metal
+def test_metal_join_build_staging_boundary() raises:
+    from dataframe_metal.equijoin import _window_sizes
+
+    _ = require_metal()
+    # 1600 bytes of build codes fit at every budget below. The two order
+    # arrays alone take another 800, before accounting for native inputs.
+    var probe = DataFrame([Series("k", Column[Int64]([1, 2, 3, 4]))])
+    var build = DataFrame(
+        [Series("k", Column[Int64](List[Int64](length=100, fill=3)))]
+    )
+    var query = probe.lazy().join(build.lazy(), on=["k"], how="left")
+    var reference = execute_equijoin(query, False)[0].copy()
+    for budget in [2048, 3612, 3613, 3805]:
+        var width, spill = _window_sizes(4, 100, 1, budget)
+        assert_equal(spill > 0, budget < 3613)
+        assert_equal(width, 4 if budget == 3613 else 0)
+        var observed = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observed
+        query._plan._device_memory_limit = budget
+        var actual, timing = execute_equijoin(query, False)
+        assert_true(actual.equals(reference))
+        assert_equal(timing.join_spill_bytes > 0, budget < 3613)
+        assert_true(observed[].peak_reserved_bytes.load() <= Int64(budget))
+        assert_true(observed[].completed_launches.load() > 0)
