@@ -7,7 +7,7 @@ from max.gpu.host import DeviceBuffer
 from dataframe import Column, DataFrame, DataType, Series
 from dataframe.frame import concat
 from dataframe.execution_observation import DeviceObservation
-from dataframe.expr import SUM
+from dataframe.expr import SUM, MEAN, LEN, NULL_COUNT, MIN, MAX
 from dataframe.vector.selection_batches import SelectionBatches
 from .accelerator.faults import data_fault
 from .accelerator.gpu.numeric_view import NumericView
@@ -20,8 +20,12 @@ from .accelerator.gpu.query_scope import (
 from .accelerator.gpu.selection_group import (
     INTS,
     RECORD_WORDS,
-    initialize_selected_float,
-    selected_group_sum,
+    EXTREMA_WORDS,
+    MIN_LOW,
+    MAX_LOW,
+    REPLAY_FAULT,
+    initialize_selected_state,
+    selected_group_reduce,
 )
 from .accelerator.gpu.group_state import GROUP_STATE_WORDS
 from .accelerator.gpu.selection_inputs import (
@@ -36,7 +40,7 @@ from .accelerator.gpu.typed_storage import _NativeReservation
 from .group_finish import _finish_group_float
 from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_FAULT
 from .group_output import GroupOutput, group_order
-from .selection_group_plan import SelectionGroupPlan
+from .selection_group_plan import SelectionGroupPlan, SelectedGroupField
 
 
 @fieldwise_init
@@ -238,10 +242,16 @@ def _append_keys[
     )
 
 
-def _width(field: DataType, sum_values: Bool) -> Int:
-    return (
-        GROUP_STATE_WORDS if field == DataType.FLOAT32 and sum_values else INTS
-    )
+def _width(field: SelectedGroupField) -> Int:
+    if field.dtype == DataType.FLOAT32 and field.needs_sum:
+        return GROUP_STATE_WORDS
+    if field.needs_extrema:
+        return EXTREMA_WORDS
+    return INTS + Int(field.needs_rows)
+
+
+def _wide_value(high: UInt32, low: UInt32) -> Int64:
+    return bitcast[DType.int64]((UInt64(high ^ 0x80000000) << 32) | UInt64(low))
 
 
 def _finish_groups(
@@ -267,15 +277,19 @@ def _finish_groups(
             )
     for output in plan.outputs:
         ref field = plan.fields[output.field]
-        var dest = GroupOutput(output, field.dtype, False, len(order))
-        var width = _width(field.dtype, field.needs_sum)
+        var dest = GroupOutput(
+            output, field.dtype, output.op in [LEN, NULL_COUNT], len(order)
+        )
+        var width = _width(field)
         for slot in order:
             ref words = states[output.field]
             var at = width * slot
             var count = Int(words[at])
             var total = Int128(0)
             var floating = Float64(0)
-            if output.op == SUM and count >= output.min_count:
+            if output.op == MEAN or (
+                output.op == SUM and count >= output.min_count
+            ):
                 if field.dtype == DataType.FLOAT32:
                     var bins = List[Int128](length=9, fill=0)
                     for bin in range(9):
@@ -297,7 +311,35 @@ def _finish_groups(
                     ) + Int128(
                         UInt64(words[at + 1]) | UInt64(words[at + 2]) << 32
                     )
-            dest.append(total, floating, count, 0, 0, 0, 0, 0)
+            var rows = 0
+            var minimum = Int64(0)
+            var maximum = Int64(0)
+            var numeric = 0
+            var flags = UInt32(0)
+            if output.op in [LEN, NULL_COUNT]:
+                rows = Int(words[at + width - 1])
+                if output.op == LEN:
+                    rows += count
+            elif output.op in [MIN, MAX]:
+                var lo = words[at + 4]
+                var hi = ~words[at + 5]
+                if field.dtype == DataType.INT64:
+                    minimum = _wide_value(lo, words[at + MIN_LOW])
+                    maximum = _wide_value(hi, ~words[at + MAX_LOW])
+                    numeric = count
+                elif field.dtype == DataType.INT32:
+                    minimum = Int64(bitcast[DType.int32](lo ^ 0x80000000))
+                    maximum = Int64(bitcast[DType.int32](hi ^ 0x80000000))
+                    numeric = count
+                else:
+                    minimum = Int64(lo)
+                    maximum = Int64(hi)
+                    numeric = Int(words[at + 7])
+                    var special = words[at + 6]
+                    flags = (special & 1) | ((special >> 2) & 6)
+            dest.append(
+                total, floating, count, minimum, maximum, numeric, flags, rows
+            )
         columns.append(dest^.finish())
     return DataFrame(columns^)
 
@@ -315,6 +357,7 @@ def _submit_windows(
     control: DeviceBuffer[DType.uint32],
     gpu_states: List[DeviceBuffer[DType.uint32]],
     capacity: Int,
+    replay: Bool,
 ) raises:
     var keys = len(plan.keys)
     for i in range(len(windows)):
@@ -324,6 +367,8 @@ def _submit_windows(
         for k in range(len(plan.fields)):
             ref v = views[w.owners[keys + k]]
             ref spec = plan.fields[k]
+            if replay and not spec.resolves_low_bits():
+                continue
             comptime for tag in range(3):
                 comptime D = DType.int32 if tag == 0 else (
                     DType.int64 if tag == 1 else DType.float32
@@ -332,7 +377,7 @@ def _submit_windows(
                     comptime for sum_flag in range(2):
                         if spec.needs_sum == Bool(sum_flag):
                             ctx.enqueue_function[
-                                selected_group_sum[D, Bool(sum_flag)]
+                                selected_group_reduce[D, Bool(sum_flag)]
                             ](
                                 k0.values,
                                 k0.bits,
@@ -349,6 +394,9 @@ def _submit_windows(
                                 UInt32(capacity),
                                 UInt32(w.first),
                                 UInt32(w.rows),
+                                UInt32(_width(spec)),
+                                UInt32(spec.needs_extrema),
+                                UInt32(replay),
                                 grid_dim=(w.rows + 255) // 256,
                                 block_dim=256,
                             )
@@ -368,6 +416,7 @@ def _submit_page(
     control: DeviceBuffer[DType.uint32],
     gpu_states: List[DeviceBuffer[DType.uint32]],
     capacity: Int,
+    replay: Bool,
 ) raises:
     var columns = _fields(plan)
     var rows = min(pages.width, pages.rows - base)
@@ -428,6 +477,7 @@ def _submit_page(
             control,
             gpu_states,
             capacity,
+            replay,
         )
         # All fields must finish before replacing the descriptors or the
         # packed values. Group records and sums live across every page.
@@ -555,12 +605,14 @@ def _try_group(
                         )
                     )
         var metadata = _metadata(plan, windows, views)
-        var dispatches = len(metadata)
+        var extra = 0
+        for f in plan.fields:
+            extra += Int(f.resolves_low_bits())
+        var chunks = len(windows)
         if pages:
             var width = pages.value()[].width
-            dispatches = checked_mul(
-                (rows + width - 1) // width, len(plan.fields)
-            )
+            chunks = (rows + width - 1) // width
+        var dispatches = checked_mul(chunks, len(plan.fields) + extra)
         if dispatches >= Int(UInt32.max):
             raise data_fault("Metal retained grouping has too many dispatches")
         var selection = ctx.enqueue_create_buffer[DType.uint32](
@@ -575,7 +627,7 @@ def _try_group(
             capacity *= 2
         var words_per_group = RECORD_WORDS + 2
         for f in plan.fields:
-            words_per_group += 2 * _width(f.dtype, f.needs_sum)
+            words_per_group += 2 * _width(f)
         var largest = GENERAL_TABLE_LIMIT
         if pages:
             # Reserve the page, including the widest native copies, as well
@@ -601,7 +653,7 @@ def _try_group(
             var gpu_states = List[DeviceBuffer[DType.uint32]]()
             var states = List[List[UInt32]]()
             for f in plan.fields:
-                var size = capacity * _width(f.dtype, f.needs_sum)
+                var size = capacity * _width(f)
                 gpu_states.append(ctx.enqueue_create_buffer[DType.uint32](size))
                 states.append(List[UInt32](length=size, fill=0))
             var host_first = List[UInt32](length=capacity, fill=0)
@@ -621,51 +673,55 @@ def _try_group(
                 ctx.enqueue_memset(control, UInt32(0))
                 for k in range(len(plan.fields)):
                     var words = len(states[k])
-                    if (
-                        _width(plan.fields[k].dtype, plan.fields[k].needs_sum)
-                        == GROUP_STATE_WORDS
-                    ):
-                        ctx.enqueue_function[initialize_selected_float](
+                    var stride = _width(plan.fields[k])
+                    if stride >= EXTREMA_WORDS:
+                        ctx.enqueue_function[initialize_selected_state](
                             gpu_states[k],
                             UInt32(words),
+                            UInt32(stride),
                             grid_dim=(words + 255) // 256,
                             block_dim=256,
                         )
                         scope.record_launches(1)
                     else:
                         ctx.enqueue_memset(gpu_states[k], UInt32(0))
-                if pages:
-                    ref stream = pages.value()[]
-                    for base in range(0, stream.rows, stream.width):
-                        _submit_page(
+                # The second pass only resolves tied high words of Int64
+                # extrema. It must see every page after the last winner.
+                for phase in range(1 + Int(extra > 0)):
+                    if pages:
+                        ref stream = pages.value()[]
+                        for base in range(0, stream.rows, stream.width):
+                            _submit_page(
+                                ctx,
+                                scope,
+                                plan,
+                                stream,
+                                base,
+                                empty,
+                                selection,
+                                records,
+                                first,
+                                control,
+                                gpu_states,
+                                capacity,
+                                Bool(phase),
+                            )
+                    else:
+                        _submit_windows(
                             ctx,
                             scope,
                             plan,
-                            stream,
-                            base,
-                            empty,
+                            windows,
+                            views,
+                            descriptors,
                             selection,
                             records,
                             first,
                             control,
                             gpu_states,
                             capacity,
+                            Bool(phase),
                         )
-                else:
-                    _submit_windows(
-                        ctx,
-                        scope,
-                        plan,
-                        windows,
-                        views,
-                        descriptors,
-                        selection,
-                        records,
-                        first,
-                        control,
-                        gpu_states,
-                        capacity,
-                    )
                 ctx.enqueue_copy(status.unsafe_ptr(), control)
                 ctx.enqueue_copy(host_first.unsafe_ptr(), first)
                 for k in range(len(states)):
@@ -701,6 +757,10 @@ def _try_group(
             scope.record_download(downloaded * 4)
             if Int(status[2]) != dispatches:
                 raise Error("Metal retained grouping did not complete")
+            if status[1] & REPLAY_FAULT:
+                raise Error(
+                    "Metal extrema replay could not find an existing group"
+                )
             if status[1] & GROUP_CAPACITY_FAULT:
                 if capacity >= largest:
                     scope.mark_success()
