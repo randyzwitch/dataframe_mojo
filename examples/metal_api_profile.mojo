@@ -3576,11 +3576,24 @@ def check_group_budgets() raises -> Int:
         col("v").max().alias("hi"),
         col("v").count().alias("present"),
         col("v").len().alias("rows"),
+        col("v").null_count().alias("v_missing"),
     ]
     var fails = check(
         "bounded_direct_groups",
         left.lazy().group_by("k", maintain_order=True).agg(summaries),
         nonstreaming_budget=8192,
+    )
+    fails += check(
+        "filtered_group_missing",
+        left.lazy()
+        .filter(col("k") < 10)
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").count().alias("present"),
+                col("v").null_count().alias("missing"),
+            ]
+        ),
     )
     # Repeated build keys force more than one page of pairs. Check the
     # terminal algorithm as well as the device to catch a materialized join.

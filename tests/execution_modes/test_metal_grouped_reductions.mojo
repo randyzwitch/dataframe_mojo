@@ -912,6 +912,7 @@ def test_metal_direct_group_spills_source_positions_under_budget() raises:
                 col("v").sum(min_count=1).alias("total"),
                 col("v").len().alias("rows"),
                 col("v").count().alias("valid"),
+                col("v").null_count().alias("missing"),
             ]
         )
     )
@@ -976,3 +977,80 @@ def test_metal_direct_group_beyond_one_table_in_input_order() raises:
     assert_true(times.group_spill_bytes >= 4 * n)
     assert_equal(result.item(0, "k").int32(), Int32(n))
     assert_equal(result.item(n - 1, "k").int32(), Int32(1))
+
+
+# requires: metal
+def test_metal_grouped_null_counts_share_selected_validity() raises:
+    from dataframe_metal.handoff import execute_timed, region_key
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var input = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int32](
+                    [4, 0, 4, 9, 9, 0, 4, 4],
+                    [True, False, True, True, True, False, True, True],
+                ),
+            ),
+            Series("keep", Column[Int32]([1, 1, 0, 0, 1, 1, 1, 1])),
+            Series(
+                "v",
+                Column[Int64](
+                    [1, 7, 0, 4, 0, 2, 9, 1],
+                    [True, False, False, True, False, True, True, False],
+                ),
+            ),
+        ]
+    )
+    var grouped = (
+        input.lazy().filter(col("keep") > 0).group_by("k", maintain_order=True)
+    )
+    var outputs: List[Expr] = [
+        col("v").null_count().alias("missing"),
+        col("v").count().alias("valid"),
+        col("v").len().alias("n"),
+        col("v").null_count().alias("again"),
+        col("v").sum(min_count=1).alias("s"),
+    ]
+    var q = grouped.agg(outputs)
+    var planned = plan_grouped(q)
+    assert_true(Bool(planned))
+    assert_equal(len(planned.value().selected.bundle.fields), 1)
+    var count = plan_grouped(grouped.agg(col("v").count()))
+    var nulls = grouped.agg(col("v").null_count())
+    var missing = plan_grouped(nulls)
+    assert_true(grouped_key(count.value()) != grouped_key(missing.value()))
+    assert_true(":null_count" in region_key(q))
+    assert_true("logical_reductions" not in region_key(q))
+    var expected = q.collect(engine="cpu")
+    for mapped in [False, True]:
+        var actual = execute_timed(q, mapped)[0].copy()
+        assert_true(actual.equals(expected))
+        assert_equal(actual.item(0, "missing").int64(), Int64(1))
+        assert_equal(actual.item(0, "n").int64(), Int64(3))
+        assert_equal(actual.item(1, "valid").int64(), Int64(1))
+        assert_equal(actual.item(2, "valid").int64(), Int64(0))
+        assert_equal(actual.item(2, "missing").int64(), Int64(1))
+        assert_true(actual.item(2, "s").is_null())
+    for query in [
+        q.copy(),
+        nulls.copy(),
+        grouped.agg((col("v") + 1).null_count().alias("derived")),
+        input.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").var(0).alias("variance"),
+                col("v").null_count().alias("missing"),
+            ]
+        ),
+    ]:
+        var answer, report = query.profile(accelerator=runtime, streaming=False)
+        assert_true(answer.equals(query.collect(engine="cpu", streaming=False)))
+        var last = report.height() - 1
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var empty = input.clear().lazy().group_by("k").agg(outputs)
+    assert_true(execute_timed(empty)[0].equals(empty.collect(engine="cpu")))

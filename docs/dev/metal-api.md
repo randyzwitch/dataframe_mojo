@@ -723,6 +723,21 @@ Patterns and replacements are limited to 256 bytes each. Compiled
 program limits and the [window budget](metal-memory.md#regex-program-storage)
 also apply.
 
+## Grouped missing values
+
+For supported grouped reductions, `col("x").null_count()` uses the
+same GPU validity count as `col("x").count()`. The host subtracts it
+from the number of rows in the group after filtering. For an all-null
+group the result equals the group length. A valid floating-point NaN
+still counts as present. Asking for both counts does not allocate a
+second field for the same expression.
+
+The [group planner](../../dataframe_metal/group_plan.mojo) applies the
+same expression and dtype checks as for a grouped count. Eligible
+dictionary-coded string keys can supply their own null counts. The
+[paged retry](metal-memory.md#standalone-grouping) supports direct
+numeric measurements under a finite device budget.
+
 ## Run the public routing checks
 
 The [profile example](../../examples/metal_api_profile.mojo) runs small public
