@@ -77,14 +77,14 @@ struct GroupTickets(Movable):
         # a split its source ticket also gives the original row order.
         if self.direct:
             if not self.partitioned:
-                var generated=List[UInt32]()
-                for row in range(first, min(first+self.width,self.rows)):
+                var generated = List[UInt32]()
+                for row in range(first, min(first + self.width, self.rows)):
                     generated.append(UInt32(row))
                 return generated^
-            return self._read(0,first)
-        return self._read(side,first)
+            return self._read(0, first)
+        return self._read(side, first)
 
-    def _read(self,side:Int,first:Int) raises -> List[UInt32]:
+    def _read(self, side: Int, first: Int) raises -> List[UInt32]:
         if not self.files:
             return self.pending[side].copy()
         var rows = min(self.rows - first, self.width)
@@ -187,7 +187,9 @@ struct GroupTickets(Movable):
             var b = List[UInt32]() if self.direct else self.page(1, base)
             for i in range(len(a)):
                 for k in range(len(keys)):
-                    var value = self._key(keys[k], a[i], UInt32(0) if self.direct else b[i])
+                    var value = self._key(
+                        keys[k], a[i], UInt32(0) if self.direct else b[i]
+                    )
                     if not base and not i:
                         initial.append(value)
                     elif value[0] != initial[k][0]:
@@ -226,10 +228,14 @@ struct GroupTickets(Movable):
             if self.partitioned and not self.direct:
                 original = self.page(2, base)
             for i in range(len(a)):
-                var valid, value = self._key(column, a[i], UInt32(0) if self.direct else b[i])
+                var valid, value = self._key(
+                    column, a[i], UInt32(0) if self.direct else b[i]
+                )
                 var which = Int(Bool(value & mask) if mask else valid)
                 var pos = original[i] if original else UInt32(base + i)
-                children[which][]._push(a[i], UInt32(0) if self.direct else b[i], pos)
+                children[which][]._push(
+                    a[i], UInt32(0) if self.direct else b[i], pos
+                )
         if (
             not children[0][].rows
             or not children[1][].rows
