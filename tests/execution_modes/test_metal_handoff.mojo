@@ -1985,10 +1985,12 @@ def test_priced_automatic_group_budget_fallback_and_paged_retry() raises:
                 )
                 assert_equal(launches, Int64(0))
         assert_equal(reports, 1)
-        # Completed work discarded by a limit must not prime the calibration.
+        # A rejected owner never launches. The successful paged retry
+        # spans two contexts because the failed table releases its lease.
+        # Neither is evidence of warm execution on one cached context.
         var saved = _snapshot(path, profile, key, "", fixture[0].height())
         assert_true(Bool(saved[1]))
-        if budget == 1:
+        if budget >= 0:
             assert_equal(saved[1].value().warm_generation, previous_generation)
             assert_equal(saved[1].value().sustained.last_ns, 0)
         else:
