@@ -20,7 +20,10 @@ from .accelerator.gpu.query_scope import (
 from .accelerator.gpu.selection_group import (
     INTS,
     RECORD_WORDS,
-    EXTREMA_WORDS, MIN_LOW, MAX_LOW, REPLAY_FAULT,
+    EXTREMA_WORDS,
+    MIN_LOW,
+    MAX_LOW,
+    REPLAY_FAULT,
     initialize_selected_state,
     selected_group_reduce,
 )
@@ -239,7 +242,7 @@ def _append_keys[
     )
 
 
-def _width(field:SelectedGroupField) -> Int:
+def _width(field: SelectedGroupField) -> Int:
     if field.dtype == DataType.FLOAT32 and field.needs_sum:
         return GROUP_STATE_WORDS
     if field.needs_extrema:
@@ -247,8 +250,8 @@ def _width(field:SelectedGroupField) -> Int:
     return INTS + Int(field.needs_rows)
 
 
-def _wide_value(high:UInt32, low:UInt32) -> Int64:
-    return bitcast[DType.int64]((UInt64(high ^ 0x80000000)<<32)|UInt64(low))
+def _wide_value(high: UInt32, low: UInt32) -> Int64:
+    return bitcast[DType.int64]((UInt64(high ^ 0x80000000) << 32) | UInt64(low))
 
 
 def _finish_groups(
@@ -274,7 +277,9 @@ def _finish_groups(
             )
     for output in plan.outputs:
         ref field = plan.fields[output.field]
-        var dest = GroupOutput(output, field.dtype, output.op in [LEN,NULL_COUNT], len(order))
+        var dest = GroupOutput(
+            output, field.dtype, output.op in [LEN, NULL_COUNT], len(order)
+        )
         var width = _width(field)
         for slot in order:
             ref words = states[output.field]
@@ -282,7 +287,9 @@ def _finish_groups(
             var count = Int(words[at])
             var total = Int128(0)
             var floating = Float64(0)
-            if output.op == MEAN or (output.op == SUM and count >= output.min_count):
+            if output.op == MEAN or (
+                output.op == SUM and count >= output.min_count
+            ):
                 if field.dtype == DataType.FLOAT32:
                     var bins = List[Int128](length=9, fill=0)
                     for bin in range(9):
@@ -304,33 +311,35 @@ def _finish_groups(
                     ) + Int128(
                         UInt64(words[at + 1]) | UInt64(words[at + 2]) << 32
                     )
-            var rows=0
-            var minimum=Int64(0)
-            var maximum=Int64(0)
-            var numeric=0
-            var flags=UInt32(0)
-            if output.op in [LEN,NULL_COUNT]:
-                rows=Int(words[at+width-1])
-                if output.op==LEN:
-                    rows+=count
-            elif output.op in [MIN,MAX]:
-                var lo=words[at+4]
-                var hi = ~words[at+5]
-                if field.dtype==DataType.INT64:
-                    minimum=_wide_value(lo,words[at+MIN_LOW])
-                    maximum=_wide_value(hi,~words[at+MAX_LOW])
-                    numeric=count
-                elif field.dtype==DataType.INT32:
-                    minimum=Int64(bitcast[DType.int32](lo ^ 0x80000000))
-                    maximum=Int64(bitcast[DType.int32](hi ^ 0x80000000))
-                    numeric=count
+            var rows = 0
+            var minimum = Int64(0)
+            var maximum = Int64(0)
+            var numeric = 0
+            var flags = UInt32(0)
+            if output.op in [LEN, NULL_COUNT]:
+                rows = Int(words[at + width - 1])
+                if output.op == LEN:
+                    rows += count
+            elif output.op in [MIN, MAX]:
+                var lo = words[at + 4]
+                var hi = ~words[at + 5]
+                if field.dtype == DataType.INT64:
+                    minimum = _wide_value(lo, words[at + MIN_LOW])
+                    maximum = _wide_value(hi, ~words[at + MAX_LOW])
+                    numeric = count
+                elif field.dtype == DataType.INT32:
+                    minimum = Int64(bitcast[DType.int32](lo ^ 0x80000000))
+                    maximum = Int64(bitcast[DType.int32](hi ^ 0x80000000))
+                    numeric = count
                 else:
-                    minimum=Int64(lo)
-                    maximum=Int64(hi)
-                    numeric=Int(words[at+7])
-                    var special=words[at+6]
-                    flags=(special & 1)|((special >> 2)&6)
-            dest.append(total, floating, count, minimum, maximum, numeric, flags, rows)
+                    minimum = Int64(lo)
+                    maximum = Int64(hi)
+                    numeric = Int(words[at + 7])
+                    var special = words[at + 6]
+                    flags = (special & 1) | ((special >> 2) & 6)
+            dest.append(
+                total, floating, count, minimum, maximum, numeric, flags, rows
+            )
         columns.append(dest^.finish())
     return DataFrame(columns^)
 
@@ -603,7 +612,7 @@ def _try_group(
         if pages:
             var width = pages.value()[].width
             chunks = (rows + width - 1) // width
-        var dispatches = checked_mul(chunks,len(plan.fields)+extra)
+        var dispatches = checked_mul(chunks, len(plan.fields) + extra)
         if dispatches >= Int(UInt32.max):
             raise data_fault("Metal retained grouping has too many dispatches")
         var selection = ctx.enqueue_create_buffer[DType.uint32](
@@ -664,8 +673,8 @@ def _try_group(
                 ctx.enqueue_memset(control, UInt32(0))
                 for k in range(len(plan.fields)):
                     var words = len(states[k])
-                    var stride=_width(plan.fields[k])
-                    if stride>=EXTREMA_WORDS:
+                    var stride = _width(plan.fields[k])
+                    if stride >= EXTREMA_WORDS:
                         ctx.enqueue_function[initialize_selected_state](
                             gpu_states[k],
                             UInt32(words),
@@ -678,7 +687,7 @@ def _try_group(
                         ctx.enqueue_memset(gpu_states[k], UInt32(0))
                 # The second pass only resolves tied high words of Int64
                 # extrema. It must see every page after the last winner.
-                for phase in range(1+Int(extra>0)):
+                for phase in range(1 + Int(extra > 0)):
                     if pages:
                         ref stream = pages.value()[]
                         for base in range(0, stream.rows, stream.width):
@@ -749,7 +758,9 @@ def _try_group(
             if Int(status[2]) != dispatches:
                 raise Error("Metal retained grouping did not complete")
             if status[1] & REPLAY_FAULT:
-                raise Error("Metal extrema replay could not find an existing group")
+                raise Error(
+                    "Metal extrema replay could not find an existing group"
+                )
             if status[1] & GROUP_CAPACITY_FAULT:
                 if capacity >= largest:
                     scope.mark_success()
