@@ -669,10 +669,35 @@ bounded intermediate storage. It needs space for one probe slice's file,
 at most four bytes per build row plus 20 bytes per probe in that slice
 per build slice. Both input frames, the final columns and a full join's
 matched build bitmap still need host memory. There is a UInt32 output
-limit. Grouped consumers still require both inputs' codes and the complete
-ticket vectors. See the
+limit. See the
 [batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
 and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
+
+## Grouping join results
+
+For an eligible inner join followed immediately by a grouped sum or count,
+the unlimited path reads both original inputs through row indices.
+A finite device budget enables [paged replay](../../dataframe_metal/join_group_pages.mojo).
+The same join windows used for materialized output produce validated
+pairs in join order. A single page stays in memory. Larger selections
+use two anonymous files, four bytes per match on each side. This is in
+addition to any match-range file used during the join.
+
+After the join releases its buffers, the host gathers just the referenced
+keys and measurements from up to 4,096 pairs at a time. The page size
+decreases with the budget and number of inputs. Each page updates the
+same GPU group table, including exact Float32 sum bins. The earliest
+position for each group is relative to the entire join. Replaying those
+positions recovers the group labels in first-seen order.
+
+The first table has 64 slots. If that fills, the reducer clears the
+partial state, doubles capacity and replays the input. A maximum of
+65,536 distinct groups is supported. The table, accumulators and one
+page must fit together. The host still needs both input frames, space
+for final results and enough temporary storage for the match count.
+The joined row count must be less than Int32.max. This path trades
+additional I/O and repeated uploads for bounded intermediate memory.
+It does not spill the group table itself.
 
 ## Diagnosing a rejected readback
 
