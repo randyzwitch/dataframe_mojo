@@ -675,7 +675,7 @@ and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo)
 
 ## Grouping join results
 
-For an eligible inner join followed immediately by a grouped sum or count,
+For an eligible inner join followed immediately by a grouped reduction,
 the unlimited path reads both original inputs through row indices.
 A finite device budget enables [paged replay](../../dataframe_metal/join_group_pages.mojo).
 The same join windows used for materialized output produce validated
@@ -689,6 +689,19 @@ decreases with the budget and number of inputs. Each page updates the
 same GPU group table, including exact Float32 sum bins. The earliest
 position for each group is relative to the entire join. Replaying those
 positions recovers the group labels in first-seen order.
+
+Retained selections and grouped inner joins share the same reduction
+kernels. A measurement can supply a sum, mean, minimum, maximum, count,
+null count and length. The host divides the wide total by the valid
+count for a mean. An all-null group has a null mean and null extrema.
+A sum below its minimum count is null even when the mean is valid.
+
+Int64 extrema require a second pass over the same rows. Metal first
+finds the winning signed high words, then compares unsigned low words
+only for matching high words. This can double page reads and uploads.
+The second pass looks up existing groups and leaves counts and sums
+unchanged. Ambiguous Float32 rounding, NaN payloads and signed-zero
+ties follow the same CPU adjudication rules as ordinary grouping.
 
 The first table has up to 64 slots. If that fills, the reducer clears the
 partial state, doubles capacity and replays the input, up to the largest
