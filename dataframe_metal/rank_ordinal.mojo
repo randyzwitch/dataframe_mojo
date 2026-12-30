@@ -401,12 +401,12 @@ def _unique_result(
             counts[Int(tickets[pick])] = UInt32(size)
         start = end
     if plan.op == EXPR_UNIQUE_COUNTS:
-        var frequencies = List[Int64]()
+        var frequencies = List[UInt32]()
         for count in counts:
             if count:
-                frequencies.append(Int64(count))
+                frequencies.append(count)
         return DataFrame(
-            [Series(plan.output.copy(), Column[Int64](frequencies^))]
+            [Series(plan.output.copy(), Column[UInt32](frequencies^))]
         )
     # Scan winners in input order, independently of the key order. This
     # also satisfies the unspecified output order of maintain_order=False.

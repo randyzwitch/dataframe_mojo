@@ -318,16 +318,22 @@ var totals = snapshot.filter(col("label").str().starts_with("EU-")).select(
 )
 ```
 
-For a bundle like this one with an ordinary sum, the
-[snapshot](../../dataframe_metal/resident.mojo) builds one device selection
-for the entire call. Ordinary reductions read it as a zero-or-one
-input. [Covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
-use the same buffer directly. Each distinct ordered pair adds one reduction
-launch. Only partial results are read back. Each live mask needs four bytes
-per snapshot row in addition to the predicate descriptors and reduction
-scratch. It must fit the budget for the whole call. There is no row gather
-or transfer of the mask. Text can filter the numeric fields but cannot be
-a numeric measure itself.
+For a bundle like this one, ordinary reductions read zero-or-one flags
+and [covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
+use the same flags directly. With a finite memory limit the
+[snapshot](../../dataframe_metal/resident.mojo) chooses a row window
+that fits the live masks, metadata and largest reduction buffer. Each mask
+uses four bytes per row in the current window. Each distinct ordered pair
+adds one reduction launch per window. The host reads partial results and
+combines integer totals, exact Float32 bins and moment sums before rounding
+or applying sample corrections. Neither row payloads nor masks return to
+the host.
+
+Direct counts share these windows. A null count of a supported computed
+expression subtracts its valid count from the selected row count.
+Without a memory limit, mixed summaries
+share one selection for the entire call. Text can filter the numeric fields
+but cannot be a numeric measure itself.
 
 Both forms also accept a supported numeric `predicate` on a summary-compatible column. A single
 sum with a range on the same column retains the specialized sum kernel.

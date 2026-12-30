@@ -16,8 +16,15 @@ from dataframe.expr import (
 )
 from dataframe.window_quantile import _method_code, rank_method_code
 from dataframe.lazy import SCAN_FRAME, SELECT
-from dataframe.kernels.temporal import Offset
-from dataframe.time.windows import positive_period, closed_sides, negate_period
+from dataframe.kernels.temporal import Offset, ZonedOffset
+from dataframe.time.temporal import zone_of
+from .rolling_clock import RollingCalendar
+from dataframe.time.windows import (
+    positive_period,
+    closed_sides,
+    negate_period,
+    _position,
+)
 from dataframe.storage.column import Column
 from .rolling_extrema_plan import order_values_supported
 from .row_filter_plan import _physical_predicate_buffers
@@ -35,6 +42,7 @@ struct RollingByPlan(Copyable, Movable):
     var output: String
     var op: Int
     var offset: Int64
+    var calendar: Optional[RollingCalendar]
     var min_samples: Int
     var ddof: Int
     var quantile: Float64
@@ -105,7 +113,6 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         return None
     if (
         not (dtype.is_date() or dtype.is_datetime())
-        or (dtype.is_datetime() and dtype.time_zone().byte_length())
         or len(source) != len(index)
         or len(source) >= Int(Int32.max)
         or index.is_chunked()
@@ -128,21 +135,33 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     for row in range(1, len(times)):
         if clock._get(row) < clock._get(row - 1):
             return None
-    var shifted = Offset(dtype, negate_period(op.text))
-    # A negative shift is a fixed tick delta. A positive shift counts
-    # whole months to subtract on Date. Month-end clamping preserves
-    # order for days, but not necessarily for sub-day timestamps.
-    var shift = shifted.ticks
-    if shifted.months:
-        if not dtype.is_date() or shift != 0 or shifted.months >= 0:
-            return None
-        # The full Int64 day domain spans fewer than 2^60 months.
-        # Bound the signed month arithmetic before calling Offset.apply.
-        if shifted.months < -(Int64(1) << 60):
-            return None
-        shift = -shifted.months
+    var period = negate_period(op.text)
+    var zoned = dtype.is_datetime() and dtype.time_zone().byte_length() > 0
+    var shifted = Offset.unused(dtype)
+    var local = ZonedOffset.unused(dtype)
+    if zoned:
+        local = ZonedOffset(dtype, period)
+    else:
+        shifted = Offset(dtype, period)
+    # Negative shifts are elapsed ticks. Positive shifts are whole Date
+    # months. Zero selects a second plane of per-row calendar starts.
+    var shift = local.ticks if zoned else shifted.ticks
+    var months = local.months if zoned else shifted.months
+    if months > 0 or months < -(Int64(1) << 60):
+        return None
+    var calendar = Optional[RollingCalendar]()
+    if months and dtype.is_date() and not shift:
+        shift = -months
+    elif months or local.days:
+        shift = 0
+        calendar = RollingCalendar(
+            shifted.copy(), local^, zone_of(dtype), dtype.name() + ":" + op.text
+        )
     elif shift >= 0:
         return None
+    elif zoned:
+        # Validate the zone even for a fixed duration, as on the CPU.
+        _ = zone_of(dtype)
     var rows = len(times)
     var lo = 0
     var hi = 0
@@ -153,20 +172,30 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
     for row in range(rows):
         var tick = clock._get(row)
         var start_wide: Int128
-        if shifted.months:
+        if calendar or months:
             try:
-                start_wide = Int128(shifted.apply(tick))
+                start_wide = Int128(
+                    calendar.value().apply(tick) if calendar else shifted.apply(
+                        tick
+                    )
+                )
             except:
                 return None
         else:
-            start_wide = Int128(tick) + Int128(shifted.ticks)
+            start_wide = Int128(tick) + Int128(shift)
         if start_wide < Int128(Int64.min) or start_wide > Int128(Int64.max):
             return None
         if sides[1] and tick == Int64.max:
             return None
         var start = Int64(start_wide)
+        if start >= tick:
+            return None
         var below = start if sides[0] else start + 1
         var until = tick + 1 if sides[1] else tick
+        # A repeated local hour or a shorter destination month can move
+        # the start backwards. Recompute the halo from the earlier row.
+        if calendar and lo and clock._get(lo - 1) >= below:
+            lo = _position(clock._ptr(), 0, lo, below)
         while lo < rows and clock._get(lo) < below:
             lo += 1
         hi = max(hi, lo)
@@ -240,6 +269,7 @@ def plan_rolling_by(region: LazyFrame) raises -> Optional[RollingByPlan]:
         expr._name.copy(),
         op.op,
         shift,
+        calendar^,
         min_samples,
         op.min_count,
         quantile,

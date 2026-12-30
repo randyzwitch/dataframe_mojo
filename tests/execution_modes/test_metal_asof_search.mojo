@@ -687,3 +687,190 @@ def test_metal_asof_nearest_nulls_interrupt_duplicates() raises:
                         query.collect(engine="cpu")
                     )
                 )
+
+
+def _native_comparisons(
+    left: DataFrame, right: DataFrame, by: List[String], bounds: List[Float64]
+) raises:
+    from dataframe import AnyValue
+    from std.testing import assert_equal
+
+    for strategy in ["backward", "forward", "nearest"]:
+        for exact in [False, True]:
+            for i in range(-1, len(bounds)):
+                var tolerance = Optional[AnyValue]()
+                if i >= 0:
+                    tolerance = AnyValue(bounds[i])
+                var q = left.lazy().join_asof(
+                    right.lazy(),
+                    on="k",
+                    by=by.copy(),
+                    strategy=strategy,
+                    allow_exact_matches=exact,
+                    tolerance=tolerance^,
+                )
+                var expected = q.collect(
+                    engine="cpu", optimize=False, streaming=False
+                )
+                var plan = plan_asof_search(q)
+                assert_true(Bool(plan))
+                for mapped in [True, False]:
+                    var observation = ArcPointer(DeviceObservation())
+                    q._plan._device_observation = observation
+                    var actual = execute_asof_search(q, mapped)[0].copy()
+                    assert_true(
+                        actual.equals(expected),
+                        strategy
+                        + " "
+                        + left.column("k").dtype().name()
+                        + " tolerance "
+                        + String(i)
+                        + " exact "
+                        + String(exact),
+                    )
+                    assert_true(observation[].completed_launches.load() > 0)
+                    assert_equal(
+                        observation[].download_bytes.load(),
+                        Int64(4 * left.height()),
+                    )
+
+
+# requires: metal
+def test_metal_asof_native_integers_preserve_distances() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    comptime widths: Array[DType, 8] = [
+        DType.int8,
+        DType.int16,
+        DType.int32,
+        DType.int64,
+        DType.uint8,
+        DType.uint16,
+        DType.uint32,
+        DType.uint64,
+    ]
+    comptime for pos in range(len(widths)):
+        comptime D = widths[pos]
+        var lo = Scalar[D].min
+        var hi = Scalar[D].max
+        var mid = Scalar[D](0)
+        comptime if D.is_unsigned():
+            mid = hi // 2
+        var keys = Series(
+            "k",
+            Column[Scalar[D]](
+                [lo, lo, lo + 1, mid, mid + 1, hi - 1, hi, lo],
+                [True, True, True, True, True, True, True, False],
+            ),
+        ).slice(1, 7)
+        var a = Series(
+            "k", Column[Scalar[D]]([mid, lo, mid - 1, mid + 1, mid + 1, hi])
+        ).slice(1, 5)
+        var left = DataFrame(
+            [keys.copy(), Series("g", Column[Int32]([1, 2, 1, 2, 1, 2, 1]))]
+        )
+        var right = DataFrame(
+            [
+                Series._from_chunks([a.slice(0, 2), a.slice(2, 3)]),
+                Series("g", Column[Int32]([2, 1, 1, 1, 2])),
+                Series("id", Column[Int32]([0, 1, 2, 3, 4])),
+            ]
+        )
+        _native_comparisons(left, right, [], [0, 1])
+        _native_comparisons(
+            left, right.take([3, 2, 0, 4, 1]), ["g"], [1, Float64(UInt64.max)]
+        )
+
+
+# requires: metal
+def test_metal_asof_floating_clocks_and_tolerance() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.memory import bitcast
+    from std.testing import assert_equal
+
+    var runtime = require_metal()
+    var nan = Float64("nan")
+    var inf = Float64("inf")
+    var left_values = Series(
+        "k",
+        Column[Float64](
+            [0, -inf, -1, -0.0, 0, 0.25, 0.5, 1, 2, inf, nan, 0],
+            [
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                False,
+            ],
+        ),
+    ).slice(1, 11)
+    var right_values = Series(
+        "k", Column[Float64]([1, -inf, -0.0, 0.0, 0.5, 0.5, 1.5, inf, nan])
+    ).slice(1, 8)
+    for dtype in [DataType.FLOAT16, DataType.FLOAT32, DataType.FLOAT64]:
+        var left = DataFrame(
+            [
+                left_values.cast(dtype),
+                Series("g", Column[Int32]([1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1])),
+            ]
+        )
+        var right = DataFrame(
+            [
+                right_values.cast(dtype),
+                Series("g", Column[Int32]([1, 2, 2, 1, 1, 2, 1, 2])),
+                Series("id", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7])),
+            ]
+        )
+        _native_comparisons(left, right, [], [-0.0, 0.249, 0.25, inf])
+        var shuffled = right.take([7, 3, 0, 4, 5, 6, 1, 2])
+        var unordered = left.lazy().join_asof(shuffled.lazy(), on="k")
+        assert_true(plan_asof_search(unordered).value().indexed)
+        _native_comparisons(left, shuffled, ["g"], [0.25, inf])
+        var public_query = left.lazy().join_asof(
+            shuffled.lazy(), on="k", strategy="nearest", tolerance=Float64(0.25)
+        )
+        var result, report = public_query.profile(accelerator=runtime)
+        assert_true(result.equals(public_query.collect(engine="cpu")))
+        assert_equal(
+            report.item(report.height() - 1, "result_device").string(), "metal"
+        )
+    var mixed = Series(
+        "k",
+        Column[Float64](
+            [1, 1, 7, 1, 2, nan, 3], [True, True, False, True, True, True, True]
+        ),
+    )
+    var nullable = DataFrame(
+        [mixed.copy(), Series("id", Column[Int32]([0, 1, 2, 3, 4, 5, 6]))]
+    )
+    _native_comparisons(
+        DataFrame([left_values.copy()]), nullable, [], [0.5, inf]
+    )
+    # Discriminating subnormals cannot depend on the GPU's floating mode.
+    var small = bitcast[DType.float64](UInt64(1))
+    var half = bitcast[DType.float16](UInt16(1))
+    var single = bitcast[DType.float32](UInt32(1))
+    for key in [
+        Series("k", Column[Float16]([-half, 0, half])),
+        Series("k", Column[Float32]([-single, 0, single])),
+        Series("k", Column[Float64]([-small, 0, small])),
+        Series("k", Column[Float64]([-1e308, 0, 1e308])),
+    ]:
+        var l = DataFrame([key.copy()])
+        var r = DataFrame([key.copy(), Series("id", Column[Int32]([0, 1, 2]))])
+        _native_comparisons(l, r, [], [0, small, inf])
+        var q = l.lazy().join_asof(r.lazy(), on="k", strategy="nearest")
+        var observed = ArcPointer(DeviceObservation())
+        q._plan._device_observation = observed
+        q._plan._device_memory_limit = 1
+        with assert_raises(contains="budget"):
+            _ = execute_asof_search(q)
+        assert_equal(observed[].launches.load(), Int64(0))
