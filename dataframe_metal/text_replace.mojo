@@ -4,7 +4,7 @@ from dataframe import DataFrame, DataType, LazyFrame, Series, StringColumn
 from dataframe.storage.string import StringBuilder
 from dataframe.text.functions import _end_row
 from dataframe.text.regex_adapter import is_literal_pattern
-from dataframe.expr import COL, STR_REPLACE
+from dataframe.expr import COL, STR_REPLACE, STR_REPLACE_ROWS
 from dataframe.lazy import SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -17,6 +17,7 @@ from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.gpu.text_replace import literal_replace_starts
 from .row_selection_layout import row_scan_frame
+from .row_text import _bounded_strings
 from .text_windows import TextWindow, TEXT_CASE_WINDOW, text_windows
 
 
@@ -27,6 +28,8 @@ struct TextReplacePlan(Copyable, Movable):
     var pattern: List[UInt8]
     var replacement: String
     var limit: Int64
+    var value_column: Optional[String]
+    var value_width: Int
 
 
 def plan_text_replace(region: LazyFrame) raises -> Optional[TextReplacePlan]:
@@ -42,13 +45,17 @@ def plan_text_replace(region: LazyFrame) raises -> Optional[TextReplacePlan]:
         return None
     ref expression = nodes[1].exprs[0]
     ref tree = expression._nodes
-    if len(tree) != 2 or tree[0].op != COL:
+    if len(tree) not in [2, 3] or tree[0].op != COL:
         return None
-    ref root = tree[1]
+    ref root = tree[len(tree) - 1]
+    var per_row = len(tree) == 3
+    if per_row:
+        if root.op != STR_REPLACE_ROWS or root.right != 1 or tree[1].op != COL:
+            return None
+    elif root.op != STR_REPLACE or root.right >= 0:
+        return None
     if (
-        root.op != STR_REPLACE
-        or root.left != 0
-        or root.right >= 0
+        root.left != 0
         or not root.text.byte_length()
         or root.text.byte_length() > 256
         or root.text2.byte_length() > 256
@@ -59,6 +66,30 @@ def plan_text_replace(region: LazyFrame) raises -> Optional[TextReplacePlan]:
     ref name = tree[0].text
     if name not in frame.columns() or frame.height() >= Int(Int32.max):
         return None
+    var value_column = Optional[String]()
+    var value_width = root.text2.byte_length()
+    if per_row:
+        if tree[1].text not in frame.columns():
+            return None
+        var values = frame.column(tree[1].text)
+        if not _bounded_strings(values, 256):
+            return None
+        value_column = tree[1].text.copy()
+        # Use the largest actual value to bound expansion.
+        for part in values.chunks():
+            if not len(part):
+                continue
+            ref column = part._data[StringColumn]
+            var offsets = column.unsafe_offsets().unsafe_offset(
+                column.validity_offset()
+            )
+            for i in range(len(part)):
+                value_width = max(
+                    value_width,
+                    Int(
+                        offsets[unsafe_offset=i + 1] - offsets[unsafe_offset=i]
+                    ),
+                )
     var source = frame.column(name)
     if source.dtype() != DataType.STRING:
         return None
@@ -82,6 +113,8 @@ def plan_text_replace(region: LazyFrame) raises -> Optional[TextReplacePlan]:
         pattern^,
         root.text2.copy(),
         root.integer,
+        value_column^,
+        value_width,
     )
 
 
@@ -90,6 +123,7 @@ def _replace_window(
     column: StringColumn,
     plan: TextReplacePlan,
     mut times: HandoffTimings,
+    values: Optional[StringColumn] = None,
 ) raises -> Series:
     comptime if not METAL_TARGET:
         raise Error("Literal replacement requires Metal")
@@ -159,7 +193,9 @@ def _replace_window(
         var result = StringBuilder(rows, count)
         var replacement = plan.replacement.as_bytes()
         for i in range(rows):
-            if not column.is_valid(i):
+            if not column.is_valid(i) or (
+                values and not values.value().is_valid(i)
+            ):
                 result.append_null()
                 continue
             var row = column._row_bytes(i)
@@ -168,7 +204,10 @@ def _replace_window(
             for at in range(len(row)):
                 if host[base + at]:
                     result._bytes.extend(row[copied:at])
-                    result._bytes.extend(replacement)
+                    if values:
+                        result._bytes.extend(values.value()._row_bytes(i))
+                    else:
+                        result._bytes.extend(replacement)
                     copied = at + width
             result._bytes.extend(row[copied : len(row)])
             _end_row(result)
@@ -204,7 +243,7 @@ def execute_text_replace(
         available = max(0, available - width)
     # Bound even a dense expansion to at most 1 MiB of output payload
     # per window. The final Series can contain many such chunks.
-    var growth = max(1, (plan.replacement.byte_length() + width - 1) // width)
+    var growth = max(1, (plan.value_width + width - 1) // width)
     var cap = 3 * (1048576 // growth)
     available = min(available, cap) if available >= 0 else cap
     # Skip every launch if any later chunk has an indivisible oversized row.
@@ -213,14 +252,37 @@ def execute_text_replace(
         windows.append(
             text_windows(part._data[StringColumn], available, TEXT_CASE_WINDOW)
         )
+    var values = List[Series]()
+    if plan.value_column:
+        values = frame.column(plan.value_column.value()).chunks()
+    var index = 0
+    var offset = 0
     var parts = List[Series]()
     var chunk = 0
     for part in source.chunks():
         for window in windows[chunk]:
-            var portion = part._data[StringColumn].slice(
-                window.start, window.rows
-            )
-            parts.append(_replace_window(scope, portion, plan, times))
+            # A replacement chunk may end in the middle of a source
+            # window. Split there without copying or rechunking either side.
+            var consumed = 0
+            while consumed < window.rows:
+                var rows = window.rows - consumed
+                var replacement = Optional[StringColumn]()
+                if plan.value_column:
+                    while offset == len(values[index]):
+                        index += 1
+                        offset = 0
+                    rows = min(rows, len(values[index]) - offset)
+                    replacement = (
+                        values[index]._data[StringColumn].slice(offset, rows)
+                    )
+                    offset += rows
+                var portion = part._data[StringColumn].slice(
+                    window.start + consumed, rows
+                )
+                parts.append(
+                    _replace_window(scope, portion, plan, times, replacement)
+                )
+                consumed += rows
         chunk += 1
     var result = DataFrame([Series._from_chunks(parts)])
     scope.mark_success()

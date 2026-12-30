@@ -675,6 +675,15 @@ def _operator_region_key(region: LazyFrame) raises -> String:
         )
     var replace = plan_text_replace(region)
     if replace:
+        if replace.value().value_column:
+            return (
+                String("utf8_replace_rows:v1:width=")
+                + String(len(replace.value().pattern))
+                + ":output="
+                + String(replace.value().value_width)
+                + ":limit="
+                + String(replace.value().limit)
+            )
         return (
             String("utf8_replace_literal:v1:width=")
             + String(len(replace.value().pattern))
