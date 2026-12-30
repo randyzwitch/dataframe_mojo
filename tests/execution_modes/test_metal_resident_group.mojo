@@ -433,3 +433,143 @@ def test_metal_resident_grouped_moment_limits_and_faults() raises:
     assert_equal(
         unstable.group_by("k").agg(v.count()).item(0, "v").int64(), Int64(3)
     )
+
+
+# requires: metal
+def test_metal_resident_grouped_selection_retry() raises:
+    from dataframe import StringColumn
+
+    var labels = List[String]()
+    var valid = List[Bool]()
+    var keys = List[Int32]()
+    var values = List[Int32]()
+    for i in range(2157):
+        labels.append("猫a" if i % 3 else "no")
+        valid.append(i % 11 != 0)
+        keys.append(Int32(i % 307))
+        values.append(Int32(i % 73))
+    var source = Series("s", StringColumn(labels^, valid))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [source.slice(3, 117), source.slice(120, 2031)]
+            ),
+            Series("k", Column[Int32](keys^)).slice(3, 2148),
+            Series("__resident_mask", Column[Int32](values^)).slice(3, 2148),
+        ]
+    )
+    var keep = col("s").str().starts_with("猫")
+    var v = col("__resident_mask")
+    var fields: List[Expr] = [v.sum().alias("sum"), v.len().alias("n")]
+    var expected = (
+        frame.lazy()
+        .filter(keep)
+        .group_by("k", maintain_order=True)
+        .agg(fields)
+        .collect(engine="cpu")
+    )
+    assert_equal(expected.height(), 307)
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        var grouped = snapshot.filter(keep).group_by("k", maintain_order=True)
+        var before = snapshot.transfers()
+        assert_true(grouped.agg(fields).equals(expected))
+        var after = snapshot.transfers()
+        # One filter, two table initializations and scans, one key gather.
+        assert_equal(after[2] - before[2], 6)
+        assert_true(after[0] - before[0] < 4096)
+        assert_equal(snapshot.memory_info().live_reserved, live)
+        var peak = snapshot.memory_info().peak_reserved
+        var exact = ResidentFrame(
+            frame, map_input=mapped, memory_limit_bytes=peak
+        )
+        assert_true(
+            exact.filter(keep)
+            .group_by("k", maintain_order=True)
+            .agg(fields)
+            .equals(expected)
+        )
+        var limited = ResidentFrame(
+            frame, map_input=mapped, memory_limit_bytes=peak - 1
+        )
+        with assert_raises(contains="budget"):
+            _ = limited.filter(keep).group_by("k").agg(fields)
+        assert_equal(limited.memory_info().live_reserved, live)
+        assert_true(
+            limited.filter(keep).selected_indices()
+            == snapshot.filter(keep).selected_indices()
+        )
+        var launches = snapshot.transfers()[2]
+        with assert_raises(contains="Unsupported"):
+            _ = snapshot.filter(keep).group_by("__resident_mask_").agg(fields)
+        with assert_raises(contains="Unknown resident"):
+            _ = grouped.agg(col("__resident_mask_").sum())
+        assert_equal(snapshot.transfers()[2], launches)
+        assert_equal(snapshot.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_grouped_selection_moments() raises:
+    from dataframe import StringColumn
+
+    var frame = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(
+                    ["a", "abc", "b", "a", "z", "x", "ab", "aaa"],
+                    [True, True, True, False, True, False, True, True],
+                ),
+            ),
+            Series(
+                "k",
+                Column[Int32](
+                    [1, 1, 1, 2, 2, 2, 3, 3],
+                    [True, True, True, True, True, True, False, False],
+                ),
+            ),
+            Series("v", Column[Int32]([2, 6, 10, 4, 8, 10, 7, 9])),
+        ]
+    )
+    var keep = col("s").str().starts_with("a") | col("s").is_null()
+    var condition = col("v") > 0
+    var v = col("v")
+    var fields: List[Expr] = [
+        v.sum().alias("total"),
+        v.var(0).alias("variance"),
+        v.std(1).alias("sd"),
+        v.len().alias("rows"),
+    ]
+    for drop in [False, True]:
+        var expected = (
+            frame.lazy()
+            .filter(keep)
+            .filter(condition)
+            .group_by("k", maintain_order=True, drop_null_keys=drop)
+            .agg(fields)
+            .collect(engine="cpu")
+        )
+        var grouped = (
+            ResidentFrame(frame, map_input=True)
+            .filter(keep)
+            .filter(condition)
+            .group_by("k", maintain_order=True, drop_null_keys=drop)
+        )
+        var actual = grouped.agg(fields)
+        assert_true(actual.equals(expected))
+        assert_equal(actual.item(1, "variance").float64(), Float64(9))
+    var empty = (
+        frame.clear().lazy().group_by("k").agg(fields).collect(engine="cpu")
+    )
+    var none = col("s").str().starts_with("never")
+    assert_true(
+        ResidentFrame(frame)
+        .filter(none)
+        .group_by("k")
+        .agg(fields)
+        .equals(empty)
+    )
+    var zero = ResidentFrame(frame.clear(), memory_limit_bytes=0)
+    assert_true(zero.filter(keep).group_by("k").agg(fields).equals(empty))
+    assert_equal(zero.transfers()[2], 0)

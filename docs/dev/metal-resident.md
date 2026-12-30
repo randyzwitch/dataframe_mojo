@@ -458,7 +458,15 @@ An out-of-range code in a selected group raises an error.
 Key equality uses the physical storage of the column. This does not
 enable arithmetic on categorical codes or temporal ticks. The numeric
 group planner accepts up to four distinct Int32, Int64 or Float32 measures.
-Use supported numeric filters, sums, means, extrema, counts, null counts,
+Simple numeric filters run inside the group scan. For other supported
+resident filters, including string and binary matches and null tests, Metal
+computes a selection once and reuses it if the group table grows. For
+example, `snapshot.filter(col("city").str().starts_with("San")).group_by("store").agg(col("sales").sum())`
+groups only matching rows. Allow four bytes per row for each live predicate
+mask in addition to the table and predicate metadata. If a later table
+reservation fails, the query releases the masks and the snapshot stays usable.
+
+Use sums, means, extrema, counts, null counts,
 lengths, variance and standard deviation. For example, include
 `col("units").var(0).alias("population_variance")` and
 `col("units").std(1).alias("sample_sd")` in the same aggregation.

@@ -66,12 +66,25 @@ def _group_scan_segments(
     empty: DeviceBuffer[DType.uint8],
     mut owners: List[NativeColumnAny],
     resident: Dict[String, NativeColumnAny],
+    selection: Optional[DeviceBuffer[DType.uint32]],
+    filter_column: String,
 ) raises -> List[List[NumericView]]:
     var columns = List[List[NumericView]]()
     var first = List[NumericView]()
     var segmented = False
     for name in names:
         if resident:
+            if selection and name == filter_column:
+                # The resident predicate emits a zero/one Int32 word per row.
+                if name in resident:
+                    raise Error("Resident selection shadows a group input")
+                ref flags = selection.value()
+                var rows = len(flags)
+                var payload = flags.create_sub_buffer[DType.uint8](0, 4 * rows)
+                first.append(
+                    NumericView(payload^, empty.copy(), 0, rows, 0, False)
+                )
+                continue
             if name not in resident:
                 raise Error("Missing resident group input")
             first.append(resident_group_view(resident[name], empty))
@@ -119,6 +132,7 @@ def scan_general_groups[
     ](),
     *,
     resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
+    selection: Optional[DeviceBuffer[DType.uint32]] = None,
     drop_null_keys: Bool = False,
 ) raises -> GroupedPartials:
     comptime if not METAL_TARGET:
@@ -159,6 +173,12 @@ def scan_general_groups[
                 needs_resolver |= (
                     bundle.fields[output.field].dtype == DataType.INT64
                 )
+        if selection and (
+            not resident
+            or bundle.predicate.filter_dtype != DataType.INT32
+            or len(selection.value()) != resident[plan.keys.names[0]].length
+        ):
+            raise Error("Invalid resident group selection")
         var segments = _group_scan_segments(
             frame,
             names,
@@ -168,6 +188,8 @@ def scan_general_groups[
             empty,
             owners,
             resident,
+            selection,
+            bundle.predicate.filter_column,
         )
         # A snapshot binds an empty schema and one retained device span.
         var height = segments[0][0].rows if resident else frame.height()

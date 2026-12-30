@@ -15,7 +15,7 @@ from dataframe.expr import (
     STR_MATCH_ROWS,
 )
 from .resident_plan import resident_region
-from .accelerator.gpu.erased_input import NumericView
+from .accelerator.gpu.erased_input import NumericView, resident_view
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
 from .resident_counts import _validity
@@ -613,3 +613,49 @@ def enqueue_resident_mask[
         raise error^
     var flags = stages[0].flags.copy()
     return ResidentMask(stages^, flags^)
+
+
+struct SummarySelection(Movable):
+    """Retain one full-width selection across scans, retries and queue drains."""
+
+    var dummy: _NativeReservation
+    var bits: DeviceBuffer[DType.uint8]
+    var inputs: List[NumericView]
+    var mask: ResidentMask
+
+    def __init__(
+        out self,
+        scope: Scope,
+        plan: ResidentPredicate,
+        columns: Dict[String, NativeColumnAny],
+        text: Dict[String, ArcPointer[ResidentText]],
+        rows: Int,
+    ) raises:
+        var dummy = _NativeReservation(scope, 1, owned=1)
+        var ctx = scope.context()
+        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
+        var inputs = List[NumericView]()
+        for name in plan.inputs:
+            inputs.append(resident_view(columns[name], bits))
+        var mask = enqueue_resident_mask(
+            ctx,
+            scope,
+            plan,
+            inputs,
+            bits,
+            columns,
+            text,
+            0,
+            rows,
+        )
+        self.dummy = dummy^
+        self.bits = bits^
+        self.inputs = inputs^
+        self.mask = mask^
+
+    def drain(self, scope: Scope):
+        # A later binding or reservation error can precede the first sync.
+        try:
+            scope.synchronize()
+        except:
+            pass
