@@ -49,6 +49,11 @@ def expected_devices(source):
             raise ValueError("Unfinished Metal profile call")
         if not args[-1]:
             args.pop()
+        if (call == "check" and len(args) >= 3
+                and args[-1][:2] == ["nonstreaming_budget", "="]):
+            budget = args.pop()
+            if len(budget) != 3 or not re.fullmatch(r"[1-9][0-9]*", budget[2]):
+                raise ValueError("Expected a literal positive memory budget")
         if len(args) not in (2, 3) or len(args[0]) != 1 or not args[1]:
             raise ValueError("Expected a named Metal profile query")
         label = args[0][0]
