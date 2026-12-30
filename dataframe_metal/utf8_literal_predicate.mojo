@@ -631,7 +631,13 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
 def literal_key(plan: LiteralFilter) -> String:
     if plan.replacement:
         return (
-            (String("utf8_replace_rows:v1:words=") if plan.replacement.value().value_column else String("utf8_replace:v1:words="))
+            (
+                String(
+                    "utf8_replace_rows:v1:words="
+                ) if plan.replacement.value().value_column else String(
+                    "utf8_replace:v1:words="
+                )
+            )
             + String(plan.result_words())
             + ":states="
             + String(Int(plan.literal[0]))

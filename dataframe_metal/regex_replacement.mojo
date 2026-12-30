@@ -16,17 +16,27 @@ struct RegexReplacement(Copyable, Movable):
     var value_column: Optional[String]
     var literal: Bool
 
-    def add_groups(mut self, template: Template, mut program: List[UInt8]) raises:
+    def add_groups(
+        mut self, template: Template, mut program: List[UInt8]
+    ) raises:
         # Use one capture plane per referenced group across all rows.
         for i in range(0, len(template.pieces), 2):
             var group = template.pieces[i + 1]
-            if template.pieces[i] < 0 and group > 0 and group not in self.groups:
+            if (
+                template.pieces[i] < 0
+                and group > 0
+                and group not in self.groups
+            ):
                 if group > 255:
-                    raise Error("Metal regex replacement group exceeds one byte")
+                    raise Error(
+                        "Metal regex replacement group exceeds one byte"
+                    )
                 self.groups.append(group)
                 program.append(UInt8(group))
 
-    def bind_values(mut self, values: Series, name: String, mut program: List[UInt8]) raises:
+    def bind_values(
+        mut self, values: Series, name: String, mut program: List[UInt8]
+    ) raises:
         self.value_column = name.copy()
         if self.literal:
             return
@@ -38,8 +48,10 @@ struct RegexReplacement(Copyable, Movable):
             ref column = part._data[StringColumn]
             for row in range(len(column)):
                 if column.is_valid(row) and "$" in column._get(row):
-                    var template = self.regex.template(String(column._get(row)), True)
-                    self.add_groups(template,program)
+                    var template = self.regex.template(
+                        String(column._get(row)), True
+                    )
+                    self.add_groups(template, program)
 
 
 def replacement_template(
@@ -53,9 +65,14 @@ def replacement_template(
     var regex = compile_pattern(pattern, literal)
     var template = regex.template(value, not literal)
     var result = RegexReplacement(
-        regex^, template.copy(), List[Int](), 1 if limit == 0 and not literal else limit, None, literal
+        regex^,
+        template.copy(),
+        List[Int](),
+        1 if limit == 0 and not literal else limit,
+        None,
+        literal,
     )
-    result.add_groups(template,program)
+    result.add_groups(template, program)
     return result^
 
 
@@ -73,7 +90,9 @@ struct ReplacedStrings(Movable):
     var offset: Int
     var template: Template
 
-    def __init__(out self, plan: RegexReplacement, rows: Int, var values: List[Series]):
+    def __init__(
+        out self, plan: RegexReplacement, rows: Int, var values: List[Series]
+    ):
         self.matcher = Matcher(plan.regex)
         self.strings = StringBuilder(rows)
         self.values = values^
@@ -91,7 +110,9 @@ struct ReplacedStrings(Movable):
         self.offset += 1
         if not column.is_valid(row):
             return False
-        self.template = plan.regex.template(String(column._get(row)), not plan.literal)
+        self.template = plan.regex.template(
+            String(column._get(row)), not plan.literal
+        )
         return True
 
     def append(
