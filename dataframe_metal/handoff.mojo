@@ -54,6 +54,7 @@ from .row_filter_reduce import execute_row_filter
 from .text_split import plan_text_split, execute_text_split
 from .join_text import plan_join_text, execute_join_text
 from .text_lengths import plan_text_length, execute_text_length
+from .row_text import plan_row_text, execute_row_text
 from .text_like import plan_text_like, execute_text_like
 from .text_fill_null import (
     plan_text_fill_null,
@@ -328,6 +329,7 @@ def supports(
             or Bool(plan_text_split(region))
             or plan_join_text(region)
             or Bool(plan_text_length(region))
+            or Bool(plan_row_text(region))
             or Bool(plan_text_like(region))
             or Bool(plan_text_fill_null(region))
             or Bool(plan_text_replace(region))
@@ -580,6 +582,17 @@ def _operator_region_key(region: LazyFrame) raises -> String:
     var row_filter = plan_row_filter(region, allow_page=True)
     if row_filter:
         return row_filter_key(row_filter.value())
+    var row_text = plan_row_text(region)
+    if row_text:
+        ref spec = row_text.value()
+        return (
+            String("utf8_row_match:v1:mode=")
+            + String(spec.mode)
+            + ":project="
+            + String(spec.project)
+            + ":invert="
+            + String(spec.invert)
+        )
     var text_like = plan_text_like(region)
     if text_like:
         return String("utf8_text_like:v1")
@@ -1459,6 +1472,7 @@ def _derive_layout_keys(
         or plan_text_length(region)
         or plan_text_replace(region)
         or plan_text_integer(region)
+        or plan_row_text(region)
         or plan_text_like(region)
         or plan_text_fill_null(region)
         or plan_text_recode(region)
@@ -2079,6 +2093,8 @@ def _impl_execute_timed(
     else:
         if plan_row_filter(region, allow_page=True):
             return execute_row_filter(region, zero_copy)
+        if plan_row_text(region):
+            return execute_row_text(region)
         if plan_text_like(region):
             return execute_text_like(region, zero_copy)
         if plan_text_split(region):

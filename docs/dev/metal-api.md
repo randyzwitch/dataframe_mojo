@@ -45,7 +45,7 @@ inventory into this guide. Keep the full generated files under `build/`.
 
 ## Reading the results
 
-<!-- Ordered signature and route inventory SHA-256 553921d4c2feed1e238b623bea5192c2fa954bdf75e2eb3777ad0195345bb12e -->
+<!-- Ordered signature and route inventory SHA-256 4d4d9051945b29e902669adce7191d61139b94cdd4e0c6d84fcd138cfaea4015 -->
 
 The reviewed API includes 1,970 signatures and aliases across 1,460
 qualified names. The classification is per signature. A single supported
@@ -53,20 +53,29 @@ argument combination qualifies a signature for a conditional route.
 
 | Classification | Count | What to expect |
 |---|---:|---|
-| Conditional | 700 | At least one shape can reach Metal. Check the dtype, input layout, row and memory limits, and surrounding plan. |
+| Conditional | 703 | At least one shape can reach Metal. Check the dtype, input layout, row and memory limits, and surrounding plan. |
 | Eager | 747 | No public device request on this call. This includes LazyFrame.describe, which collects internally. |
-| Host | 383 | Includes I/O, storage, opaque callbacks, and operations that change metadata or layout. |
+| Host | 380 | Includes I/O, storage, opaque callbacks, and operations that change metadata or layout. |
 | Planning | 134 | Builds or inspects expressions, types or plans. |
 | Dispatch | 6 | Requests an engine or profiles execution. |
 
-The string overloads added in [#2387](https://github.com/randyzwitch/dataframe_mojo/pull/2387)
-include ten eager Series methods and five expression methods. Passing a
-column as the prefix, suffix, search pattern or replacement produces a
-row-dependent operation. For example, `col("body").str().starts_with(col("part"))`
-runs on the CPU. The same applies to per-row literal or regex searches and
-per-row replacement values. The public profiles check the output against
-CPU execution and require zero launches for these standalone projections.
-The fixed-argument overloads keep their existing conditional routes.
+Of the 15 string overloads added in [#2387](https://github.com/randyzwitch/dataframe_mojo/pull/2387),
+ten are eager Series methods. Three expression overloads can run on
+Metal when both arguments are direct UTF-8 columns. For example,
+`col("body").str().starts_with(col("part"))` compares each row with its
+own prefix. Suffix checks and `contains(col("part"), literal=True)` work
+the same way. A null on either side gives a null result. A filter drops
+these rows even when the predicate is negated.
+
+The [row matcher](../../dataframe_metal/row_text.mojo) accepts a single
+projection or filter over a frame with raw UTF-8 arrays. Filters require
+flat payloads. Chunks can start at different rows. Each source value may
+use up to 65,536 bytes and each pattern up to 256. The device compares
+bytes in batches of at most 65,536 rows and 8 MiB, returning one flag per
+row. The host applies validity, gathers filtered rows in input order and
+reserves four ticket bytes per input row for a filter. Automatic placement
+has no cost estimate. Row-dependent regexes, computed patterns and the two
+replacement overloads with per-row values remain on CPU.
 
 The three new overloads of `list` in [#2406](https://github.com/randyzwitch/dataframe_mojo/pull/2406)
 keep a list operand as a single nested element. They currently run on CPU.
