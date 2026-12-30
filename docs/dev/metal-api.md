@@ -676,6 +676,13 @@ automatic and forced placement and prints the final operator's device, status, s
 launches and fallback reason. Read the device and status together. A filter
 can launch on Metal while its parent reduction finishes on CPU.
 
+Two non-streaming checks compare the same plan under CPU, automatic
+and forced execution. `bounded_direct_groups` gives Metal 8 KiB for
+113 groups with repeated keys. `bounded_grouped_join` gives Metal
+16 KiB for 1,017 matched rows. It also verifies the final algorithm so
+a materialized join followed by a separate GPU aggregation cannot pass
+as a fused grouped join. These limits apply to the forced device runs.
+
 From the repository root on an Apple silicon Mac, build once and run the
 example with your normal calibration settings.
 
