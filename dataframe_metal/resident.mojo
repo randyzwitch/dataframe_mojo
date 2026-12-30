@@ -72,6 +72,7 @@ from .resident_rank import RankBuffers
 from .topk_plan import MAX_TOPK, TOPK_TYPES, ranking_type
 from .resident_payload import read_selected
 from .resident_plan import resident_region
+from .resident_group import ResidentGroupBy
 from .accelerator.gpu.topk import CLASS_BIT, NO_TICKET
 
 
@@ -213,6 +214,37 @@ struct ResidentFrame(Movable):
         for predicate in self._filters:
             region = region.filter(predicate)
         return region^
+
+    def group_by(
+        self,
+        keys: List[String],
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
+    ) -> ResidentGroupBy:
+        """Group retained columns and apply summaries with agg()."""
+        return ResidentGroupBy(
+            self._scope.copy(),
+            self._schema.copy(),
+            self._columns.copy(),
+            self._backing.copy(),
+            self._rows,
+            self._region(),
+            keys.copy(),
+            maintain_order,
+            drop_null_keys,
+        )
+
+    def group_by(
+        self,
+        key: String,
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
+    ) -> ResidentGroupBy:
+        return self.group_by(
+            [key], maintain_order=maintain_order, drop_null_keys=drop_null_keys
+        )
 
     def selected_indices(self) raises -> List[Int]:
         """Return original positions in input order, for use with DataFrame.take.
