@@ -415,6 +415,34 @@ def test_more_subqueries_that_read_the_row() raises:
     )
 
 
+def test_subqueries_that_read_two_levels_out() raises:
+    """A subquery inside a subquery may read the outermost query: its rows
+    are paired with the middle query's rows, and the inner subquery reads
+    each pair."""
+    _gives(
+        "SELECT i FROM t a WHERE EXISTS (SELECT 1 FROM u WHERE u.g = a.g AND"
+        " EXISTS (SELECT 1 FROM u v WHERE v.i = u.i AND v.k < a.j * 20)) ORDER"
+        " BY i",
+        "i / 1 / ",
+    )
+    # A count over no pairs is 0.
+    _gives(
+        "SELECT i, (SELECT count(*) FROM u WHERE EXISTS (SELECT 1 FROM u v"
+        " WHERE v.i = a.i AND v.g = u.g)) c FROM t a ORDER BY i, j",
+        "i,c / 1,2 / 2,3 / 2,3 / 4,0 / 7,0 / ,0",
+    )
+    _gives(
+        "SELECT i FROM t a WHERE i NOT IN (SELECT u.i FROM u WHERE EXISTS"
+        " (SELECT 1 FROM u v WHERE v.g = u.g AND v.k > a.j)) ORDER BY i",
+        "i / 4 / 7",
+    )
+    _gives(
+        "SELECT i, (SELECT max(k) FROM u WHERE u.g = a.g AND k > (SELECT"
+        " min(v.k) FROM u v WHERE v.i < a.i)) m FROM t a ORDER BY i, j",
+        "i,m / 1, / 2,200 / 2, / 4, / 7, / ,",
+    )
+
+
 def test_aggregates_of_constants() raises:
     """A constant has a value at every row of the aggregate's input: the
     rows of the table, of a group, or those a FILTER keeps."""
@@ -532,6 +560,34 @@ def test_errors_name_the_form() raises:
         " g",
         11,
         "the column 'i' must be in GROUP BY or inside an aggregate",
+    )
+    # An outer query's table read where no plan reaches it names the form,
+    # not a missing table.
+    _fails(
+        "SELECT i FROM t a WHERE EXISTS (SELECT 1 FROM (SELECT * FROM u WHERE"
+        " u.i = a.i) x)",
+        76,
+        "reading 'a', a table of an outer query, from a subquery in FROM",
+    )
+    _fails(
+        "SELECT i FROM t a WHERE EXISTS (SELECT u.i FROM u WHERE u.i = a.i"
+        " UNION SELECT 1 FROM u WHERE u.k = a.j)",
+        63,
+        "a set operation, a join's ON or ORDER BY inside a subquery, is not"
+        " supported yet",
+    )
+    _fails(
+        "SELECT i FROM t a WHERE EXISTS (SELECT 1 FROM u WHERE EXISTS (SELECT"
+        " 1 FROM u v LEFT JOIN u w ON w.k = v.k AND w.i = a.i))",
+        118,
+        "reading 'a', a table of an outer query",
+    )
+    _fails(
+        "SELECT (SELECT sum(k) FROM u WHERE EXISTS (SELECT 1 FROM u v WHERE"
+        " v.i = a.i) GROUP BY u.g) FROM t a",
+        8,
+        "or reads it from a subquery inside, and has GROUP BY, HAVING or"
+        " LIMIT is not supported yet",
     )
     _fails(
         "SELECT g, (SELECT count(*) FROM u WHERE u.g = a.g AND u.i < max(a.i))"
