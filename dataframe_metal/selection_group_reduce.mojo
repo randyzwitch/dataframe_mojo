@@ -315,7 +315,7 @@ def _finish_groups(
                     rows+=count
             elif output.op in [MIN,MAX]:
                 var lo=words[at+4]
-                var hi=~words[at+5]
+                var hi = ~words[at+5]
                 if field.dtype==DataType.INT64:
                     minimum=_wide_value(lo,words[at+MIN_LOW])
                     maximum=_wide_value(hi,~words[at+MAX_LOW])
@@ -491,42 +491,56 @@ def execute_selection_group(
     *,
     zero_copy: Bool = True,
 ) raises -> DataFrame:
-    var positions=List[UInt32]()
-    var result=_try_group(plan,batches,observation,budget,positions,zero_copy=zero_copy)
+    var positions = List[UInt32]()
+    var result = _try_group(
+        plan, batches, observation, budget, positions, zero_copy=zero_copy
+    )
     if not result:
         raise data_fault("Metal retained grouping exceeded its group limit")
     return result.take()
 
 
 def execute_join_group(
-    plan:SelectionGroupPlan,schema:DataFrame,pages:ArcPointer[GroupTickets],
-    observation:Optional[ArcPointer[DeviceObservation]],budget:Int,
-) raises -> Tuple[DataFrame,Int]:
-    var batches=SelectionBatches(schema)
-    var stack=List[ArcPointer[GroupTickets]]()
+    plan: SelectionGroupPlan,
+    schema: DataFrame,
+    pages: ArcPointer[GroupTickets],
+    observation: Optional[ArcPointer[DeviceObservation]],
+    budget: Int,
+) raises -> Tuple[DataFrame, Int]:
+    var batches = SelectionBatches(schema)
+    var stack = List[ArcPointer[GroupTickets]]()
     stack.append(pages.copy())
-    var positions=List[UInt32]()
-    var pieces=List[DataFrame]()
-    var written=0
+    var positions = List[UInt32]()
+    var pieces = List[DataFrame]()
+    var written = 0
     while stack:
-        var part=stack.pop()
-        var result=_try_group(plan,batches,observation,budget,positions,pages=Optional(part.copy()))
+        var part = stack.pop()
+        var result = _try_group(
+            plan,
+            batches,
+            observation,
+            budget,
+            positions,
+            pages=Optional(part.copy()),
+        )
         if result:
-            if len(part[].pending)==2:
-                return (result.take(),0)
+            if len(part[].pending) == 2:
+                return (result.take(), 0)
             pieces.append(result.take())
         else:
             # The last attempt has drained and released its device buffers.
             # Keep each key wholly in one child. No sum is rounded between
             # partitions, and no partial aggregate needs to cross the boundary.
-            written+=part[].partition(plan.keys,len(plan.keys)+len(plan.fields),budget,stack)
-    var collected=concat(pieces)
-    if collected.height()!=len(positions):
+            written += part[].partition(
+                plan.keys, len(plan.keys) + len(plan.fields), budget, stack
+            )
+    var collected = concat(pieces)
+    if collected.height() != len(positions):
         raise Error("Incomplete Metal partitioned group result")
-    var order=group_order(positions)
-    if len(order)!=len(positions):
+    var order = group_order(positions)
+    if len(order) != len(positions):
         raise Error("Invalid Metal partitioned group position")
-    return (collected.take(order),written)
+    return (collected.take(order), written)
 
 
 def _try_group(
@@ -534,7 +548,7 @@ def _try_group(
     batches: SelectionBatches,
     observation: Optional[ArcPointer[DeviceObservation]],
     budget: Int,
-    mut positions:List[UInt32],
+    mut positions: List[UInt32],
     *,
     zero_copy: Bool = True,
     pages: GroupPages = None,
@@ -602,20 +616,22 @@ def _try_group(
         var capacity = 512
         while capacity < min(batches.rows, 4096):
             capacity *= 2
-        var words_per_group=RECORD_WORDS+2
+        var words_per_group = RECORD_WORDS + 2
         for f in plan.fields:
-            words_per_group+=2*_width(f)
-        var largest=GENERAL_TABLE_LIMIT
+            words_per_group += 2 * _width(f)
+        var largest = GENERAL_TABLE_LIMIT
         if pages:
             # Reserve the page, including the widest native copies, as well
             # as the descriptor pairs, scratch control words and placeholders.
-            var fields=len(plan.keys)+len(plan.fields)
-            var fixed=5+24+64+16*fields+128*len(plan.fields)
-            fixed+=min(rows,pages.value()[].width)*(8+18*fields)
-            while largest>1 and fixed+4*words_per_group*largest>budget:
-                largest//=2
-            capacity=min(64,largest)
-        var attempt=0
+            var fields = len(plan.keys) + len(plan.fields)
+            var fixed = 5 + 24 + 64 + 16 * fields + 128 * len(plan.fields)
+            fixed += min(rows, pages.value()[].width) * (8 + 18 * fields)
+            while (
+                largest > 1 and fixed + 4 * words_per_group * largest > budget
+            ):
+                largest //= 2
+            capacity = min(64, largest)
+        var attempt = 0
         while True:
             var scratch = _NativeReservation(
                 scope, 4 * (capacity * words_per_group + 6)
@@ -734,15 +750,17 @@ def _try_group(
                 raise Error("Metal retained grouping did not complete")
             if status[1] & REPLAY_FAULT:
                 raise Error("Metal extrema replay could not find an existing group")
-            if status[1]&GROUP_CAPACITY_FAULT:
-                if capacity>=largest:
+            if status[1] & GROUP_CAPACITY_FAULT:
+                if capacity >= largest:
                     scope.mark_success()
                     return None
-                capacity=min(capacity*2,largest) if pages else largest
-                attempt+=1
+                capacity = min(capacity * 2, largest) if pages else largest
+                attempt += 1
                 continue
-            if pages and len(pages.value()[].pending)==3:
-                var original=pages.value()[].locate(2,group_order(host_first),host_first)
+            if pages and len(pages.value()[].pending) == 3:
+                var original = pages.value()[].locate(
+                    2, group_order(host_first), host_first
+                )
                 for row in original:
                     positions.append(UInt32(row))
             var finishing = Int(perf_counter_ns())

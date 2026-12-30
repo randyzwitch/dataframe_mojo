@@ -1888,10 +1888,14 @@ def execute_equijoin_group(
         timings.join_spill_bytes += pages.value()[].finish()
         timings.finish_ns += Int(perf_counter_ns()) - begin
         _ = pairs^
-        var grouped,extra=execute_join_group(
-             planned.group,planned.schema,pages.value(),region._plan._device_observation,budget
+        var grouped, extra = execute_join_group(
+            planned.group,
+            planned.schema,
+            pages.value(),
+            region._plan._device_observation,
+            budget,
         )
-        timings.join_spill_bytes+=extra
+        timings.join_spill_bytes += extra
         return (grouped^, timings^)
     var rows = pairs[0].length
     if rows >= Int(Int32.max):
