@@ -359,10 +359,25 @@ runs, the host selects those ranks after merging the prefixes. The same
 sorter supports ordinal rank, ordered payloads, value counts, grouped
 quantiles and grouped head and tail.
 
-The input and final frame remain on the host. A full order can still need
-memory proportional to the input row count for intermediate and final row
-positions. There is no disk spill. The separate filtered Top-K path has
-its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
+When several runs are needed, the sorter estimates retained ticket bytes
+as four times the smaller of the input length and K times the number of
+merge levels, counting the initial run level. The host merge threshold
+is the finite device budget clamped to 48 KiB through 64 MiB. Below or
+at that threshold, one sorted prefix per level stays in memory.
+
+Above the threshold, [temporary files](../../dataframe_metal/ticket_file.mojo)
+hold only UInt32 row positions. The host merges adjacent sorted prefixes
+in passes, using two 4,096-ticket input pages and one output page. At most
+two anonymous files coexist. Allow up to eight bytes of temporary storage
+per input row, plus filesystem overhead. The files close on success and
+error. Creation, seek, flush and short I/O failures raise errors.
+The merge reads the original keys to break ties in input order. Quantiles
+read just the requested final positions, including duplicates.
+
+The input, requested output tickets and final frame still need host memory.
+The device limit covers GPU allocations and their charged staging buffers.
+It does not cap host merge pages, operating system file caches or final
+results. The separate filtered Top-K path has its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
 and [ordering tests](../../tests/execution_modes/test_metal_general_sort.mojo).
 
 ## String join keys
