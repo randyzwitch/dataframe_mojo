@@ -1,4 +1,4 @@
-"""Replay bounded inner-join ticket pages for grouped reduction."""
+"""Replay bounded pages of input rows or joined pairs for grouped reduction."""
 
 from std.memory import ArcPointer, bitcast
 from dataframe import Column, Series, DataType
@@ -11,6 +11,8 @@ struct GroupTickets(Movable):
 
     var columns: List[Series]
     var split: Int
+    var direct: Bool
+    var partitioned: Bool
     var width: Int
     var rows: Int
     var pending: List[List[UInt32]]
@@ -24,15 +26,18 @@ struct GroupTickets(Movable):
         budget: Int,
         *,
         partitioned: Bool = False,
+        direct: Bool = False,
     ):
         self.columns = columns.copy()
         self.split = split
+        self.direct = direct
+        self.partitioned = partitioned
         # Leave room for the hash table, both ticket arrays, and copies
         # of the widest native values plus validity on host and device.
         self.width = max(1, min(TICKET_PAGE, budget // (4 * (8 + 18 * fields))))
         self.rows = 0
         self.pending = List[List[UInt32]]()
-        for _ in range(3 if partitioned else 2):
+        for _ in range(1 if direct else 3 if partitioned else 2):
             self.pending.append(List[UInt32](capacity=self.width))
         self.files = List[TicketFile]()
 
@@ -64,10 +69,22 @@ struct GroupTickets(Movable):
         for i in range(len(self.files)):
             self.files[i].finish()
             if self.files[i].length != self.rows:
-                raise Error("Incomplete Metal grouped join tickets")
+                raise Error("Incomplete Metal grouped tickets")
         return self.rows * 4 * len(self.files)
 
     def page(self, side: Int, first: Int) raises -> List[UInt32]:
+        # A standalone scan needs no initial file or row vector. After
+        # a split its source ticket also gives the original row order.
+        if self.direct:
+            if not self.partitioned:
+                var generated=List[UInt32]()
+                for row in range(first, min(first+self.width,self.rows)):
+                    generated.append(UInt32(row))
+                return generated^
+            return self._read(0,first)
+        return self._read(side,first)
+
+    def _read(self,side:Int,first:Int) raises -> List[UInt32]:
         if not self.files:
             return self.pending[side].copy()
         var rows = min(self.rows - first, self.width)
@@ -87,7 +104,7 @@ struct GroupTickets(Movable):
         for ticket in tickets:
             var i = Int(ticket)
             if i >= len(source):
-                raise Error("Metal grouped join ticket outside source")
+                raise Error("Metal grouped ticket outside source")
             if source.is_constant():
                 var present = source.constant_valid()
                 valid.append(present)
@@ -107,7 +124,7 @@ struct GroupTickets(Movable):
         var indices = self.locate(Int(column >= self.split), order, first)
         for index in indices:
             if index >= len(self.columns[column]):
-                raise Error("Invalid Metal grouped join key ticket")
+                raise Error("Invalid Metal grouped key ticket")
         return self.columns[column].take(indices)
 
     def locate(
@@ -121,7 +138,7 @@ struct GroupTickets(Movable):
         for slot in order:
             var row = Int(first[slot])
             if row >= self.rows or row < base:
-                raise Error("Invalid Metal grouped join first position")
+                raise Error("Invalid Metal grouped first position")
             if base < 0 or row >= base + len(page):
                 base = (row // self.width) * self.width
                 page = self.page(side, base)
@@ -133,8 +150,9 @@ struct GroupTickets(Movable):
         if len(self.pending[0]) == self.width:
             self._flush()
         self.pending[0].append(probe)
-        self.pending[1].append(build)
-        self.pending[2].append(original)
+        if not self.direct:
+            self.pending[1].append(build)
+            self.pending[2].append(original)
         self.rows += 1
 
     def _key(
@@ -143,7 +161,7 @@ struct GroupTickets(Movable):
         var row = Int(probe if column < self.split else build)
         ref source = self.columns[column]
         if row >= len(source):
-            raise Error("Invalid Metal join partition ticket")
+            raise Error("Invalid Metal group partition ticket")
         comptime for d in range(2):
             comptime D = DType.int32 if d == 0 else DType.int64
             if source.dtype() == DataType.of(D):
@@ -157,7 +175,7 @@ struct GroupTickets(Movable):
                 elif col.is_valid(row):
                     return (True, bitcast[DType.uint64](Int64(col._get(row))))
                 return (False, UInt64(0))
-        raise Error("Unsupported Metal join partition key")
+        raise Error("Unsupported Metal group partition key")
 
     def _split_bit(self, keys: List[Int]) raises -> Tuple[Int, UInt64]:
         # A capacity fault proves that two distinct keys exist. Use a
@@ -166,10 +184,10 @@ struct GroupTickets(Movable):
         var initial = List[Tuple[Bool, UInt64]]()
         for base in range(0, self.rows, self.width):
             var a = self.page(0, base)
-            var b = self.page(1, base)
+            var b = List[UInt32]() if self.direct else self.page(1, base)
             for i in range(len(a)):
                 for k in range(len(keys)):
-                    var value = self._key(keys[k], a[i], b[i])
+                    var value = self._key(keys[k], a[i], UInt32(0) if self.direct else b[i])
                     if not base and not i:
                         initial.append(value)
                     elif value[0] != initial[k][0]:
@@ -197,20 +215,21 @@ struct GroupTickets(Movable):
                         fields,
                         budget,
                         partitioned=True,
+                        direct=self.direct,
                     )
                 )
             )
         for base in range(0, self.rows, self.width):
             var a = self.page(0, base)
-            var b = self.page(1, base)
+            var b = List[UInt32]() if self.direct else self.page(1, base)
             var original = List[UInt32]()
-            if len(self.pending) == 3:
+            if self.partitioned and not self.direct:
                 original = self.page(2, base)
             for i in range(len(a)):
-                var valid, value = self._key(column, a[i], b[i])
+                var valid, value = self._key(column, a[i], UInt32(0) if self.direct else b[i])
                 var which = Int(Bool(value & mask) if mask else valid)
                 var pos = original[i] if original else UInt32(base + i)
-                children[which][]._push(a[i], b[i], pos)
+                children[which][]._push(a[i], UInt32(0) if self.direct else b[i], pos)
         if (
             not children[0][].rows
             or not children[1][].rows

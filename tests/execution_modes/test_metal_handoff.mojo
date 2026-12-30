@@ -1905,7 +1905,7 @@ def test_composed_typed_native_float_sums_adjudicate_underflow_without_affecting
 
 
 # requires: metal
-def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state() raises:
+def test_priced_automatic_group_budget_fallback_and_paged_retry() raises:
     from dataframe_metal.accelerator.gpu.identity import runtime_build_id
     from dataframe_metal.calibration import _snapshot
     from dataframe_metal.handoff import layout_key
@@ -1944,7 +1944,8 @@ def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state(
     assert_true(Bool(before[1]))
     var previous_generation = before[1].value().warm_generation
     # 4 MiB admits the first 512-slot per-block state and rejects the
-    # 131072-slot global retry. The one-byte limit rejects the input owner.
+    # 131072-slot global retry. A compact paged table must then finish
+    # on Metal. One byte cannot hold even a single slot.
     for budget in [1, 4 * 1024 * 1024, -1]:
         var limited = ScopedEnvironment(
             "DATAFRAME_ACCEL_MEMORY_LIMIT",
@@ -1966,12 +1967,15 @@ def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state(
             assert_equal(
                 measured[1].item(r, "gpu_completed_launches").int64(), launches
             )
-            if budget < 0:
+            if budget != 1:
                 assert_equal(device, "metal")
                 assert_equal(
                     measured[1].item(r, "device_status").string(), "completed"
                 )
-                assert_equal(launches, 4)
+                if budget < 0:
+                    assert_equal(launches, 4)
+                else:
+                    assert_true(launches > 4)
             else:
                 assert_equal(reason, "device_memory_budget")
                 assert_equal(device, "cpu")
@@ -1979,12 +1983,12 @@ def test_priced_automatic_memory_budget_discards_initial_or_retried_group_state(
                     measured[1].item(r, "device_status").string(),
                     "cpu_fallback",
                 )
-                assert_equal(launches, Int64(0 if budget == 1 else 2))
+                assert_equal(launches, Int64(0))
         assert_equal(reports, 1)
         # Completed work discarded by a limit must not prime the calibration.
         var saved = _snapshot(path, profile, key, "", fixture[0].height())
         assert_true(Bool(saved[1]))
-        if budget >= 0:
+        if budget == 1:
             assert_equal(saved[1].value().warm_generation, previous_generation)
             assert_equal(saved[1].value().sustained.last_ns, 0)
         else:

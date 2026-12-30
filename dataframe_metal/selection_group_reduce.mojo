@@ -240,6 +240,8 @@ def _append_keys[
 
 
 def _width(field:SelectedGroupField) -> Int:
+    # A mixed Float32 sum and extrema needs all nine bins, even if
+    # extrema are requested first. The last word stays free for nulls.
     if field.dtype == DataType.FLOAT32 and field.needs_sum:
         return GROUP_STATE_WORDS
     if field.needs_extrema:
@@ -422,7 +424,7 @@ def _submit_page(
         owned=desc_bytes,
     )
     var tickets = List[List[UInt32]]()
-    for side in range(2):
+    for side in range(1 if pages.direct else 2):
         tickets.append(pages.page(side, base))
     var reservations = List[_NativeReservation]()
     var views = List[NumericView]()
@@ -500,7 +502,7 @@ def execute_selection_group(
     return result.take()
 
 
-def execute_join_group(
+def execute_paged_group(
     plan: SelectionGroupPlan,
     schema: DataFrame,
     pages: ArcPointer[GroupTickets],
@@ -524,7 +526,7 @@ def execute_join_group(
             pages=Optional(part.copy()),
         )
         if result:
-            if len(part[].pending) == 2:
+            if not part[].partitioned:
                 return (result.take(), 0)
             pieces.append(result.take())
         else:
@@ -757,7 +759,7 @@ def _try_group(
                 capacity = min(capacity * 2, largest) if pages else largest
                 attempt += 1
                 continue
-            if pages and len(pages.value()[].pending) == 3:
+            if pages and pages.value()[].partitioned:
                 var original = pages.value()[].locate(
                     2, group_order(host_first), host_first
                 )
