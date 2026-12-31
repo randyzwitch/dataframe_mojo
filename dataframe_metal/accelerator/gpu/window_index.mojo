@@ -31,7 +31,7 @@ def clock_bounds(
         Int(offset),
         0,
         Int(length),
-        window_start(tick, shift),
+        window_start(ticks, Int(offset) + row, Int(length), tick, shift),
         closed_left == 0,
     )
     var hi = _bound[DType.int64](

@@ -305,7 +305,7 @@ def test_series_sort_unique_and_value_counts_return_complete_typed_rows() raises
     for sort in [False, True]:
         var actual = source.value_counts(sort=sort, name="frequency")
         assert_equal(actual.columns(), ["x", "frequency"])
-        assert_equal(actual.dtypes(), [DataType.INT64, DataType.INT64])
+        assert_equal(actual.dtypes(), [DataType.INT64, DataType.UINT32])
         assert_equal(actual.height(), 4)
         for row in range(4):
             assert_equal(actual.item(row, "x").is_null(), row == 3)
@@ -314,6 +314,6 @@ def test_series_sort_unique_and_value_counts_return_complete_typed_rows() raises
                     actual.item(row, "x").int64(), Int64([2, -1, 4][row])
                 )
             assert_equal(
-                actual.item(row, "frequency").int64(),
-                Int64(2 if row == 0 else 1),
+                actual.item(row, "frequency").uint32(),
+                UInt32(2 if row == 0 else 1),
             )

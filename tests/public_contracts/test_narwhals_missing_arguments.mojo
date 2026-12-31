@@ -565,12 +565,11 @@ def test_pivot_maintain_order_keeps_first_appearance() raises:
 def test_value_counts_parallel_gives_the_same_counts() raises:
     var series = _nullable_ints("x", [3, 1, 3, 0], [True, True, True, False])
     # Polars value_counts(sort=True, parallel=True): x=[3, 1, None],
-    # count=[2, 1, 1]. Polars' counts are UInt32; Series counts are Int64
-    # here (#2404).
+    # count=[2, 1, 1] as UInt32.
     var expected = DataFrame(
         [
             _nullable_ints("x", [3, 1, 0], [True, True, False]),
-            _ints("count", [2, 1, 1]),
+            Series("count", Column[UInt32]([2, 1, 1])),
         ]
     )
     assert_frame(series.value_counts(sort=True, parallel=True), expected)

@@ -2167,13 +2167,13 @@ def test_metal_resident_validity_pages_and_transfers() raises:
             rows.append(i)
     assert_equal(missing.selected_indices(), rows)
     assert_true(missing.collect().equals(numeric.take(rows)))
-    with assert_raises(contains="memory budget"):
-        _ = missing.select(col("id").sum())
+    var bounded = missing.select(col("id").sum().alias("total"))
     var unbounded = ResidentFrame(numeric)
     var result = unbounded.filter(col("x").is_null()).select(
         col("id").sum().alias("total")
     )
     assert_equal(result.item(0, "total").int64(), Int64(105987))
+    assert_true(bounded.equals(result))
     assert_equal(tight.memory_info().live_reserved, live)
 
 
@@ -2383,3 +2383,250 @@ def test_metal_resident_packed_pair_windows() raises:
     assert_true(one.select(cov(x, y)).equals(base.select(cov(x, y))))
     assert_equal(one.transfers()[1] - start[1], 72)
     assert_equal(one.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_mixed_summary_windows() raises:
+    from dataframe import StringColumn, Expr, corr, cov
+
+    var a = List[Int32]()
+    var b = List[Int32]()
+    var wide = List[Int64]()
+    var readings = List[Float32]()
+    var labels = List[String]()
+    var valid = List[Bool]()
+    var present = List[Bool]()
+    for i in range(5006):
+        a.append(Int32(i % 17 - 8))
+        b.append(Int32(3 * (i % 17 - 8) + 1))
+        wide.append((Int64(1) << 36) + Int64(i))
+        readings.append(Float32(i % 8 - 3))
+        labels.append("ok" if i % 3 else "skip")
+        valid.append(i % 13 != 2)
+        present.append(i % 7 != 4)
+    var frame = DataFrame(
+        [
+            # Finish staging the text before placing the fixed-width columns.
+            Series("s", StringColumn(labels^, present)),
+            Series("x", Column[Int32](a^, valid)),
+            Series("y", Column[Int32](b^)),
+            Series("f", Column[Float32](readings^, valid)),
+            Series("__resident_mask", Column[Int64](wide^, present)),
+        ]
+    ).slice(3, 5003)
+    var x = col("x")
+    var y = col("y")
+    var f = col("f")
+    var s = col("s")
+    var wide_key = col("__resident_mask")
+    var exprs: List[Expr] = [
+        f.var(ddof=0).alias("var"),
+        x.len().alias("n"),
+        x.sum().alias("sx"),
+        cov(x, y, ddof=0).alias("cov"),
+        wide_key.sum().alias("sum64"),
+        f.mean().alias("mean"),
+        x.min().alias("min"),
+        corr(x, y).alias("corr"),
+        f.null_count().alias("missing"),
+        f.std().alias("std"),
+        s.count().alias("labels"),
+        wide_key.max().alias("max"),
+    ]
+    var base = ResidentFrame(frame)
+    var live = base.memory_info().live_reserved
+    # Even one unpacked mask of the full column needs 20,012 bytes.
+    var limited = ResidentFrame(frame, memory_limit_bytes=live + 8192)
+    for predicate in [
+        s.str().starts_with("ok") & (y > -10),
+        s.is_null() | x.is_null(),
+    ]:
+        var expected = (
+            frame.lazy()
+            .filter(predicate)
+            .select_exprs(exprs)
+            .collect(engine="cpu")
+        )
+        var before = limited.transfers()
+        var answer = limited.filter(predicate).select(exprs)
+        var after = limited.transfers()
+        assert_true(after[2] - before[2] > 10)
+        assert_equal(answer.columns(), expected.columns())
+        for name in ["sx", "n", "sum64", "min", "missing", "labels", "max"]:
+            assert_true(answer.column(name).equals(expected.column(name)), name)
+        for name in ["var", "std", "mean", "cov", "corr"]:
+            assert_true(
+                abs(
+                    answer.item(0, name).float64()
+                    - expected.item(0, name).float64()
+                )
+                < 1e-10
+            )
+        assert_equal(limited.memory_info().live_reserved, live)
+        assert_true(limited.memory_info().peak_reserved <= live + 8192)
+        var derived = (x + y).null_count().alias("__resident_selected")
+        var derived_result = limited.filter(predicate).select(derived)
+        assert_equal(
+            derived_result.item(0, "__resident_selected").int64(),
+            expected.item(0, "missing").int64(),
+        )
+        # The same scan without moments also has to retain exact sums.
+        var sums: List[Expr] = [
+            x.sum().alias("sx"),
+            f.mean().alias("mean"),
+            wide_key.max().alias("max"),
+        ]
+        assert_true(
+            limited.filter(predicate)
+            .select(sums)
+            .equals(base.filter(predicate).select(sums))
+        )
+    var none = limited.filter(s.str().starts_with("never")).select(exprs)
+    assert_equal(none.item(0, "n").int64(), Int64(0))
+    assert_true(none.item(0, "var").is_null())
+    assert_true(none.item(0, "max").is_null())
+    var tiny = ResidentFrame(frame, memory_limit_bytes=live + 128)
+    var before = tiny.transfers()
+    with assert_raises(contains="budget"):
+        _ = tiny.filter(s.is_null()).select(exprs)
+    assert_equal(tiny.transfers()[2], before[2])
+    assert_equal(tiny.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_windowed_float_proof() raises:
+    var values = List[Float32](length=8193, fill=0)
+    # Each window's sum is exact in Float64. The combined exponent
+    # range cannot prove CPU accumulation order safe.
+    values[0] = 1e25
+    values[8192] = 1
+    var frame = DataFrame(
+        [
+            Series("f", Column[Float32](values^)),
+        ]
+    )
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    var base = ResidentFrame(frame, memory_limit_bytes=live + 8192)
+    var view = base.filter(col("f").is_not_null())
+    with assert_raises(contains="accumulation order"):
+        _ = view.select(col("f").mean())
+    assert_equal(base.memory_info().live_reserved, live)
+    assert_equal(
+        view.select(col("f").count()).item(0, "f").int64(), Int64(8193)
+    )
+
+
+# requires: metal
+def test_metal_resident_row_text() raises:
+    from dataframe import StringColumn
+
+    var words = List[String]()
+    var patterns = List[String]()
+    var valid = List[Bool]()
+    var present = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(1036):
+        words.append(["", "aa", "aé", "🙂b", "a\x00b", "éa", "abc"][i % 7])
+        patterns.append(["a", "b", "", "é", "🙂", "\x00", "abc", "xyz"][i % 8])
+        valid.append(i % 13 != 1)
+        present.append(i % 17 != 2)
+        ids.append(Int32(i - 3))
+    var text = Series("s", StringColumn(words^, valid))
+    var keys = Series("p", StringColumn(patterns^, present))
+    var frame = DataFrame(
+        [
+            Series._from_chunks([text.slice(3, 39), text.slice(42, 994)]),
+            Series._from_chunks([keys.slice(3, 114), keys.slice(117, 919)]),
+            Series("id", Column[Int32](ids^)).slice(3, 1033),
+        ]
+    )
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var a = col("s").str()
+    var p = col("p")
+    var prefix = a.starts_with(p)
+    var suffix = a.ends_with(p)
+    var contains = a.contains(p, literal=True)
+    for expr in [
+        prefix.copy(),
+        ~suffix,
+        contains.copy(),
+        ~contains,
+        prefix | suffix,
+        ~(contains & (col("id") > 400)),
+        (prefix | col("s").is_null()) & ~suffix,
+        a.starts_with(col("s")),
+    ]:
+        var expected = frame.lazy().filter(expr).collect(engine="cpu")
+        var selected = List[Int]()
+        for row in range(expected.height()):
+            selected.append(Int(expected.item(row, "id").int32()))
+        var view = snapshot.filter(expr)
+        var before = view.transfers()
+        assert_equal(view.selected_indices(), selected)
+        assert_true(view.transfers()[2] > before[2])
+        assert_true(
+            view.collect(offset=2, limit=10).equals(expected.slice(2, 10))
+        )
+        var top = List[Int]()
+        for i in range(min(len(selected), 7)):
+            top.append(selected[len(selected) - 1 - i])
+        assert_equal(view.topk_indices("id", 7), top)
+        for summary in [col("id").sum(), col("s").count()]:
+            var want = (
+                frame.lazy().filter(expr).select(summary).collect(engine="cpu")
+            )
+            assert_true(view.select(summary).equals(want))
+        assert_equal(snapshot.memory_info().live_reserved, live)
+    var direct = snapshot.filter(contains)
+    var before = direct.transfers()
+    _ = direct.selected_indices()
+    # No pattern descriptors. Only a four-byte prefix per 256 rows.
+    assert_true(direct.transfers()[0] - before[0] <= 20)
+    var expected = (
+        frame.lazy().filter(prefix).filter(~suffix).collect(engine="cpu")
+    )
+    assert_true(
+        snapshot.filter(prefix).filter(~suffix).collect().equals(expected)
+    )
+    var empty = ResidentFrame(frame.clear())
+    assert_equal(len(empty.filter(contains).selected_indices()), 0)
+
+
+# requires: metal
+def test_metal_resident_row_text_limits() raises:
+    from dataframe import StringColumn
+
+    var cond = col("s").str().contains(col("p"), literal=True)
+    for width in [256, 257]:
+        var key = String("a") * width
+        var frame = DataFrame(
+            [
+                Series("s", StringColumn(["x", key.copy()])),
+                Series("p", StringColumn(["x", key.copy()])),
+            ]
+        )
+        var base = ResidentFrame(frame)
+        var before = base.transfers()
+        var query = base.filter(col("s").is_not_null() & cond)
+        if width == 256:
+            assert_equal(query.selected_indices(), List[Int]([0, 1]))
+        else:
+            with assert_raises(contains="byte limits"):
+                _ = query.selected_indices()
+            assert_equal(base.transfers()[2], before[2])
+    var labels = List[String](length=1025, fill="a")
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(labels.copy())),
+            Series("p", StringColumn(labels^)),
+        ]
+    )
+    var limited = ResidentFrame(frame, memory_limit_bytes=16000)
+    var live = limited.memory_info().live_reserved
+    var view = limited.filter(cond)
+    for _ in range(2):
+        var before = view.transfers()
+        assert_equal(len(view.selected_indices()), 1025)
+        assert_true(view.transfers()[0] - before[0] < 100)
+        assert_equal(limited.memory_info().live_reserved, live)

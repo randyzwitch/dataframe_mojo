@@ -1,5 +1,6 @@
 """Plan direct as-of searches and prepare stable partitions for Metal."""
 from std.collections import Optional
+from std.memory import bitcast
 from dataframe import DataFrame, Column, DataType, LazyFrame, Series
 from dataframe.lazy import ASOF, SCAN_FRAME
 from .row_selection_layout import row_scan_frame
@@ -8,6 +9,21 @@ from dataframe.query_execution.asof_sink import asof_outputs
 from dataframe.asof import asof_buckets, asof_key_checks
 from dataframe.categorical import unify
 from dataframe.kernels.hashing import encode_rows
+
+
+comptime ASOF_TYPES: Array[DType, 11] = [
+    DType.int8,
+    DType.int16,
+    DType.int32,
+    DType.int64,
+    DType.uint8,
+    DType.uint16,
+    DType.uint32,
+    DType.uint64,
+    DType.float16,
+    DType.float32,
+    DType.float64,
+]
 
 
 @fieldwise_init
@@ -44,6 +60,9 @@ def _ordered_right[D: DType](series: Series) raises -> Bool:
             var current = values._get(row)
             if have and current < previous:
                 return False
+            comptime if D.is_floating_point():
+                if have and previous != previous and current == current:
+                    return False
             previous = current
             have = True
     return True
@@ -136,15 +155,18 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
     if left_series.dtype() != right_series.dtype():
         return None
     var dtype = left_series.dtype()
-    if dtype not in [DataType.INT32, DataType.INT64] and not (
-        dtype.is_date() or dtype.is_datetime() or dtype.is_duration()
+    if not (
+        (dtype.is_integer() and dtype.bit_width() <= 64)
+        or dtype in [DataType.FLOAT16, DataType.FLOAT32, DataType.FLOAT64]
+        or dtype.is_date()
+        or dtype.is_datetime()
+        or dtype.is_duration()
     ):
         return None
     if left.height() >= Int(Int32.max) or right.height() >= Int(Int32.max):
         return None
-    comptime widths: Array[DType, 2] = [DType.int32, DType.int64]
-    comptime for i in range(len(widths)):
-        comptime D = widths[i]
+    comptime for i in range(len(ASOF_TYPES)):
+        comptime D = ASOF_TYPES[i]
         if dtype.physical() == DataType.of(D):
             if not _native_input[D](left_series) or not _native_input[D](
                 right_series
@@ -180,9 +202,8 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
                 return None
             by.append(name.copy())
     else:
-        comptime widths: Array[DType, 2] = [DType.int32, DType.int64]
-        comptime for i in range(len(widths)):
-            comptime D = widths[i]
+        comptime for i in range(len(ASOF_TYPES)):
+            comptime D = ASOF_TYPES[i]
             if dtype.physical() == DataType.of(D):
                 indexed = not _ordered_right[D](right_series)
     # CPU key validation and right-column naming, including suffix collisions.
@@ -190,7 +211,13 @@ def plan_asof_search(region: LazyFrame) raises -> Optional[AsOfSearchPlan]:
         left_series, right_series, node.text, node.asof_tolerance
     )
     var tolerance = UInt64(0)
-    if checked_tolerance[0]:
+    if checked_tolerance[0] and dtype.is_float():
+        # Treat negative zero as a zero threshold. Validation already
+        # excluded negative numbers and NaN.
+        tolerance = bitcast[DType.uint64](checked_tolerance[2]) & UInt64(
+            0x7FFFFFFFFFFFFFFF
+        )
+    elif checked_tolerance[0]:
         tolerance = (
             UInt64.max if checked_tolerance[1]
             >= Int128(UInt64.max) else checked_tolerance[1].cast[DType.uint64]()
