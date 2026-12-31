@@ -409,7 +409,7 @@ ROUTES = {
     "StructField": "Select one or more physical Int32 fields from a nullable struct or expand all its Int32 fields. Metal intersects parent and child validity. Host copies values.",
     "MultiPattern": "Up to 32 case-sensitive UTF-8 literal patterns with either priority. Device finds matches and host assembles at most 1 MiB per window.",
     "SplitText": "Direct UTF-8 split. The ASCII fast path marks one-byte delimiters. Bounded regex programs cover inclusive, multibyte and regex separators, including empty regex code point splits. The host builds lists.",
-    "ListPair": "Two direct Int32 scalar columns. Nulls become null children. Nested values and wider lists remain on the host.",
+    "ListPair": "Two direct Int32 or two List(Int32) columns. Each operand becomes one element, including nulls. At most 1,048,576 rows and 4,194,304 stored leaf values across both inputs.",
     "ListConcat": "Two direct Int32 lists or scalar columns, up to 1,048,576 parents and 4,194,304 source children. Host prepares offsets and tickets.",
     "NestedJoin": "Join raw UTF-8 children with a literal separator of up to 256 bytes. Metal computes lengths and null status. Host packs at most 64 MiB.",
     "NestedSets": "Paired Int32 lists with at most 64 combined items per row. Device flags membership and duplicates. Host gathers ordered results.",

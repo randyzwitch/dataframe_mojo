@@ -359,10 +359,25 @@ runs, the host selects those ranks after merging the prefixes. The same
 sorter supports ordinal rank, ordered payloads, value counts, grouped
 quantiles and grouped head and tail.
 
-The input and final frame remain on the host. A full order can still need
-memory proportional to the input row count for intermediate and final row
-positions. There is no disk spill. The separate filtered Top-K path has
-its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
+When several runs are needed, the sorter estimates retained ticket bytes
+as four times the smaller of the input length and K times the number of
+merge levels, counting the initial run level. The host merge threshold
+is the finite device budget clamped to 48 KiB through 64 MiB. Below or
+at that threshold, one sorted prefix per level stays in memory.
+
+Above the threshold, [temporary files](../../dataframe_metal/ticket_file.mojo)
+hold only UInt32 row positions. The host merges adjacent sorted prefixes
+in passes, using two 4,096-ticket input pages and one output page. At most
+two anonymous files coexist. Allow up to eight bytes of temporary storage
+per input row, plus filesystem overhead. The files close on success and
+error. Creation, seek, flush and short I/O failures raise errors.
+The merge reads the original keys to break ties in input order. Quantiles
+read just the requested final positions, including duplicates.
+
+The input, requested output tickets and final frame still need host memory.
+The device limit covers GPU allocations and their charged staging buffers.
+It does not cap host merge pages, operating system file caches or final
+results. The separate filtered Top-K path has its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
 and [ordering tests](../../tests/execution_modes/test_metal_general_sort.mojo).
 
 ## String join keys
@@ -372,9 +387,18 @@ an exact label lookup for that pair. The lookup charges the UTF-8 byte
 length plus 32 bytes per distinct label against a 32 MiB allowance.
 This limits bytes and cardinality. The allocator and hash table can use
 additional host memory. Exceeding the allowance requests CPU replay.
-Materialized joins encode both inputs as nullable Int32 IDs, so the
-host arrays scale with the combined row count. Match tickets and
-payload gathers can be much larger when keys repeat.
+The whole-input route uses nullable Int32 IDs for both inputs. With
+a finite device budget, [windowed joins](#duplicate-key-joins) use the
+same label allowance per String field. Each field has its own lookup.
+When the build fits, its labels define the lookup once. When both sides
+are sliced, each probe slice defines a fresh lookup for all build slices
+it visits. The other side can only look up IDs. Labels absent from the
+lookup receive a reserved ID that cannot match the defining side.
+
+The windowed route reads the actual UTF-8 values even for dictionary
+chunks. Codes local to one chunk are never compared with codes from
+another. This can add host work when the dictionaries already agree.
+Only the current slices need temporary ID arrays.
 
 For semi and anti joins, only build labels enter the lookup. Each probe
 window uses those IDs, reserving a separate value for an unknown label.
@@ -616,16 +640,44 @@ A sorted equijoin can have a small input and a large result. For example,
 128 rows on each side with the same key produce 16,384 matches. Their two
 UInt32 row-index arrays occupy 131,072 bytes before gathering any columns.
 
-With a finite device budget, the sorted path can divide these arrays into
-batches when the remaining reservation cannot fit both at once. Each pair
-needs eight bytes. A batch can start partway through one key's matches.
-It writes to the corresponding positions in the host arrays, preserving
-the same probe order, duplicate order and unmatched rows as a single launch.
+With a finite device budget, the sorted path divides the pairs into
+batches when both arrays cannot fit together. Materialized joins also use
+batches above 65,536 pairs. Each pair needs eight bytes. A batch can
+start partway through one key's matches. The host validates probe order,
+duplicate order and unmatched rows across boundaries. It gathers one page
+at a time into output column chunks, reusing the ticket arrays. Small
+device batches share a page to avoid creating a chunk for every row.
+The two host ticket arrays together use at most 512 KiB on this path.
 
-The input keys, sort buffers, prefix data and at least one output pair must
-fit on the device. Both host index arrays must fit in the available process
-headroom at allocation time. The final columns and any unmatched rows of a
-full join still need host memory. There is no disk spill. See the
+For materialized joins on supported keys, the probe input can itself
+exceed the device budget. When the build fits, the device encodes and sorts
+it once. Each successive slice of the probe reuses that order. The host
+restores global probe positions before gathering. Right joins probe from
+the right. Full joins defer the unmatched build tail until all slices have
+finished. Uniqueness validation still runs over the original inputs.
+
+This route budgets for both UInt64 comparison planes per field, native
+uploads and bitmaps, both build sort buffers, a probe slice, its scan
+scratch and at least one output pair.
+
+The planner also accounts for native inputs while encoding the build.
+If that peak or the cost of keeping the build alongside one probe row
+exceeds the device budget, the join can slice both inputs. For each probe slice
+Metal visits build slices in reverse order, sorting each one and locating
+matching ranges. A [temporary file](../../dataframe_metal/join_ranges.mojo)
+holds the build positions for each slice with hits and a 20-byte link for
+each matching probe and slice. Each probe keeps just one link in memory.
+Reading those links restores ascending build order. The host gathers up
+to 4,096 pairs at once and emits an unmatched probe only after checking
+every build slice. The file closes before the next probe slice.
+
+This path trades repeated sorting, disk I/O and additional launches for
+bounded intermediate storage. It needs space for one probe slice's file,
+at most four bytes per build row plus 20 bytes per probe in that slice
+per build slice. Both input frames, the final columns and a full join's
+matched build bitmap still need host memory. There is a UInt32 output
+limit. Grouped consumers still require both inputs' codes and the complete
+ticket vectors. See the
 [batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
 and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
 

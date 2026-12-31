@@ -704,6 +704,7 @@ struct ResidentFrame(Movable):
                     counts
                     or Bool(plan.value().text)
                     or Bool(plan.value().validity)
+                    or Bool(plan.value().pairs)
                 )
                 if masked or (packed and pairs):
                     if not self._rows:

@@ -175,6 +175,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_row_text":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_row_text_limits":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_mixed_summary_windows":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_windowed_float_proof":
@@ -245,6 +249,10 @@ def contracts():
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_ascii_class_regex_groups_anchors_and_suffixes":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_disk_merge_stability_and_prefixes":
+            "tests.execution_modes.test_metal_sort_runs",
+        "test_metal_disk_merge_rank_order_and_io":
+            "tests.execution_modes.test_metal_sort_runs",
         "test_metal_sort_runs_fragmented_boolean_and_float_keys":
             "tests.execution_modes.test_metal_sort_runs",
         "test_metal_sort_runs_global_ranks_and_group_consumers":
@@ -260,6 +268,20 @@ def contracts():
         "test_metal_plain_text_membership_windows":
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_plain_text_joins_share_ids_across_chunks":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_string_domain_windows":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_build_staging_boundary":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_spills_build_and_probe":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_spill_unmatched_and_late_hits":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_reuses_build_across_probe_windows":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_streams_payload_pages":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_page_order_rejects_cross_page_errors":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_validation_empty_and_late_fanout_budget":
             "tests.execution_modes.test_metal_equijoin",

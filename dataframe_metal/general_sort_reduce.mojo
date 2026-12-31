@@ -30,6 +30,7 @@ from .general_sort_plan import (
 )
 from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
+from .ticket_file import TicketFile, TicketReader, TICKET_PAGE
 from .ticket_sort import sort_tickets, ticket_capacity
 
 
@@ -417,6 +418,100 @@ def _compare_rows(key: Series, a: Int, b: Int, field: SortField) raises -> Int:
     )
 
 
+def _right_first(
+    keys: List[Series],
+    plan: GeneralSort,
+    left: UInt32,
+    right: UInt32,
+) raises -> Bool:
+    # Every left run precedes its right sibling in source order.
+    for k in range(len(keys)):
+        var order = _compare_rows(
+            keys[k], Int(left), Int(right), plan.fields[k]
+        )
+        if order:
+            return order > 0
+    return False
+
+
+def _spill_needed(rows: Int, window: Int, limit: Int, budget: Int) -> Bool:
+    # A binary carry holds at most one K-prefix per level. Small top-K
+    # queries therefore need no disk even on very large inputs.
+    var levels = 1
+    var span = window
+    while span < rows:
+        levels += 1
+        span *= 2
+    var retained = min(rows, levels * limit)
+    var threshold = max(3 * TICKET_PAGE * 4, min(budget, 64 * 1024 * 1024))
+    return 4 * retained > threshold
+
+
+def _merge_spilled(
+    keys: List[Series],
+    plan: GeneralSort,
+    var source: TicketFile,
+    rows: Int,
+    var width: Int,
+    limit: Int,
+    ranks: List[Int],
+    mut times: HandoffTimings,
+) raises -> List[UInt32]:
+    # Each run covers width input rows (except the last) and holds
+    # min(width, K) tickets. Reconstruct boundaries without an in-memory
+    # run directory. Only two streams coexist regardless of run count.
+    source.finish()
+    times.sort_spill_bytes += source.length * 4
+    while width < rows:
+        var output = TicketFile()
+        var start = 0
+        var page = List[UInt32](capacity=TICKET_PAGE)
+        for base in range(0, rows, 2 * width):
+            var left_count = min(limit, min(width, rows - base))
+            var right_count = min(
+                limit, max(0, min(width, rows - base - width))
+            )
+            var left = TicketReader(start, left_count)
+            var right = TicketReader(start + left_count, right_count)
+            start += left_count + right_count
+            for _ in range(min(limit, left_count + right_count)):
+                var take_right = left.remaining == 0
+                if not take_right and right.remaining:
+                    take_right = _right_first(
+                        keys, plan, left.front(source), right.front(source)
+                    )
+                if take_right:
+                    page.append(right.front(source))
+                    right.advance()
+                else:
+                    page.append(left.front(source))
+                    left.advance()
+                if len(page) == TICKET_PAGE:
+                    output.append(page)
+                    page.clear()
+        if start != source.length:
+            raise Error("Unexpected temporary Metal sort run length")
+        output.append(page)
+        output.finish()
+        times.sort_spill_bytes += output.length * 4
+        source = output^
+        width *= 2
+    if source.length != limit:
+        raise Error("Incomplete temporary Metal sort prefix")
+    if ranks:
+        # Quantiles need only the requested global positions. Preserve
+        # arbitrary order and repeated ranks without materializing K.
+        var selected = List[UInt32](capacity=len(ranks))
+        var one = List[UInt32](length=1, fill=0)
+        for rank in ranks:
+            source.read(rank, one, 1)
+            selected.append(one[0])
+        return selected^
+    var result = List[UInt32](length=limit, fill=0)
+    source.read(0, result, limit)
+    return result^
+
+
 def _merge_key_runs(
     keys: List[Series],
     plan: GeneralSort,
@@ -444,13 +539,7 @@ def _merge_key_runs(
     while len(output) < count:
         var take_right = i == len(left)
         if not take_right and j < len(right):
-            for k in range(len(keys)):
-                var order = _compare_rows(
-                    keys[k], Int(left[i]), Int(right[j]), plan.fields[k]
-                )
-                if order:
-                    take_right = order > 0
-                    break
+            take_right = _right_first(keys, plan, left[i], right[j])
         if take_right:
             output.append(right[j])
             j += 1
@@ -518,6 +607,9 @@ def _sorted_rows[
         )
         _ = staging^
         return result^
+    var spill = Optional[TicketFile]()
+    if _spill_needed(frame.height(), window, limit, info[2]):
+        spill = TicketFile()
     var runs = List[List[UInt32]]()
     for start in range(0, frame.height(), min(window, frame.height())):
         var count = min(window, frame.height() - start)
@@ -535,6 +627,10 @@ def _sorted_rows[
         var began = Int(perf_counter_ns())
         for i in range(len(tickets)):
             tickets[i] += UInt32(start)
+        if spill:
+            spill.value().append(tickets)
+            times.finish_ns += Int(perf_counter_ns()) - began
+            continue
         # Binary carry keeps just one merged prefix per level. A ticket
         # outside a run's first K positions cannot make the global top K.
         var level = 0
@@ -548,6 +644,19 @@ def _sorted_rows[
             runs[level] = tickets^
         times.finish_ns += Int(perf_counter_ns()) - began
     var began = Int(perf_counter_ns())
+    if spill:
+        var merged = _merge_spilled(
+            keys,
+            plan,
+            spill.take(),
+            frame.height(),
+            window,
+            limit,
+            ranks,
+            times,
+        )
+        times.finish_ns += Int(perf_counter_ns()) - began
+        return merged^
     var result = List[UInt32]()
     for level in range(len(runs)):
         if runs[level]:
