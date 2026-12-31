@@ -536,8 +536,129 @@ def test_metal_dynamic_overlapping_ranges_and_boundary_rules() raises:
     var calendar = (
         frame.lazy().group_by_dynamic("t", "1mo", period="2mo").agg(v.sum())
     )
-    assert_false(Bool(plan_time_aggregate(calendar)))
+    assert_true(Bool(plan_time_aggregate(calendar)))
     var invalid = (
         frame.lazy().group_by_dynamic("t", "2ms", closed="bad").agg(v.sum())
     )
     assert_false(Bool(plan_time_aggregate(invalid)))
+
+
+# requires: metal
+def test_metal_calendar_ranges_variable_days_and_clamped_offsets() raises:
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var v = col("v")
+    var measures: List[Expr] = [
+        v.sum().alias("total"),
+        v.mean().alias("average"),
+        v.min().alias("low"),
+        v.max().alias("high"),
+    ]
+    for dtype in [DataType.DATE, DataType.datetime("us")]:
+        var day = Int64(1) if dtype.is_date() else dtype.per_second() * 86400
+        var clock = Series(
+            "t",
+            Column[Int64](
+                [
+                    19751 * day,
+                    19753 * day,
+                    19782 * day,
+                    19811 * day,
+                    19812 * day,
+                    19813 * day,
+                    19843 * day,
+                ]
+            ),
+        ).with_dtype(dtype)
+        var frame = DataFrame(
+            [clock^, Series("v", Column[Int32]([1, 2, 4, 8, 16, 32, 64]))]
+        )
+        for closed in ["left", "right", "both", "none"]:
+            for label in ["left", "right", "datapoint"]:
+                var query = (
+                    frame.lazy()
+                    .group_by_dynamic(
+                        "t",
+                        "1mo",
+                        period="2mo",
+                        offset="30d",
+                        closed=closed,
+                        label=label,
+                    )
+                    .agg(measures)
+                )
+                assert_true(Bool(plan_time_aggregate(query)))
+                var output = execute_time_aggregate(query)[0].copy()
+                assert_true(
+                    output.equals(query.collect(engine="cpu")),
+                    closed + " " + label,
+                )
+                if closed == "left" and label == "left":
+                    # January 31 advances to leap day, then to March 31.
+                    # Stepping from the clamped February start loses two days.
+                    assert_equal(output.item(1, "t").to_physical(), 19753 * day)
+                    assert_equal(output.item(2, "t").to_physical(), 19782 * day)
+                    assert_equal(output.item(3, "t").to_physical(), 19813 * day)
+                    assert_equal(output.item(1, "total").int64(), Int64(30))
+        var backward = (
+            frame.lazy()
+            .group_by_dynamic(
+                "t", "1mo", period="10d", offset="-5d", label="right"
+            )
+            .agg(measures)
+        )
+        assert_true(
+            execute_time_aggregate(backward)[0].equals(
+                backward.collect(engine="cpu")
+            )
+        )
+    for autumn in [False, True]:
+        var start = Int64(1730606400 if autumn else 1710046800)
+        var stop = start + Int64(25 if autumn else 23) * 3600
+        var dtype = DataType.datetime("ms", "America/New_York")
+        var stamps = Series(
+            "t",
+            Column[Int64](
+                [
+                    start * 1000,
+                    stop * 1000 - 1,
+                    stop * 1000,
+                    (stop + 86400) * 1000,
+                    (stop + 172800) * 1000,
+                ]
+            ),
+        ).with_dtype(dtype)
+        var frame = DataFrame(
+            [
+                stamps^,
+                Series(
+                    "v",
+                    Column[Int32](
+                        [1, 2, 4, 8, 16], [True, True, True, False, True]
+                    ),
+                ),
+            ]
+        )
+        var q = (
+            frame.lazy()
+            .group_by_dynamic("t", "1d", period="2d", label="right")
+            .agg(measures)
+        )
+        var got = q.profile(accelerator=MetalRuntime(memory_limit_bytes=96))
+        assert_true(got[0].equals(q.collect(engine="cpu")))
+        assert_equal(got[0].item(0, "t").to_physical(), (stop + 86400) * 1000)
+        assert_equal(got[0].item(0, "total").int64(), Int64(7))
+        var last = got[1].height() - 1
+        assert_equal(got[1].item(last, "result_device").string(), "metal")
+        assert_true(got[1].item(last, "gpu_completed_launches").int64() >= 8)
+        assert_true(got[1].item(last, "peak_reserved_bytes").int64() <= 96)
+        var mixed = (
+            frame.lazy()
+            .group_by_dynamic("t", "24h", period="2d", closed="both")
+            .agg(v.sum())
+        )
+        assert_true(
+            execute_time_aggregate(mixed)[0].equals(mixed.collect(engine="cpu"))
+        )
