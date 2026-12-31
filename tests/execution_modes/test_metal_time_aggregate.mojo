@@ -760,3 +760,86 @@ def test_metal_dynamic_temporal_extrema() raises:
     assert_true(
         execute_time_aggregate(grid)[0].equals(grid.collect(engine="cpu"))
     )
+
+
+# requires: metal
+def test_metal_dynamic_window_pages() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var ticks = List[Int64]()
+    var values = List[Int32]()
+    var times = List[Int64]()
+    var valid = List[Bool]()
+    for row in range(65536):
+        ticks.append(Int64(row // 2048))
+        values.append(Int32.max if row % 3 else Int32.min)
+        times.append(Int64(row) * 1000000000 - 5000000000000)
+        valid.append((row < 2048 or row >= 6144) and row % 7 != 0)
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^)).with_dtype(DataType.DATE),
+            Series("v", Column[Int32](values^, valid)),
+            Series("event", Column[Int64](times^, valid)).with_dtype(
+                DataType.duration("ns")
+            ),
+        ]
+    )
+    var v = col("v")
+    var e = col("event")
+    var fields: List[Expr] = [
+        v.sum().alias("total"),
+        v.sum(min_count=3000).alias("threshold"),
+        v.mean().alias("average"),
+        v.min().alias("low"),
+        v.max().alias("high"),
+        e.min().alias("first"),
+        e.max().alias("last"),
+    ]
+    var full = frame.lazy().group_by_dynamic("t", "32d").agg(fields)
+    assert_true(Bool(plan_time_aggregate(full)))
+    var expected = full.collect(engine="cpu")
+    assert_equal(expected.height(), 1)
+    for mapped in [True, False]:
+        assert_true(execute_time_aggregate(full, mapped)[0].equals(expected))
+    # A single window spans several 4,096-row partials and the next
+    # overlapping window can start before the previous partial.
+    var data = frame.slice(3, 12287)
+    var overlap = (
+        data.lazy().group_by_dynamic("t", "1d", period="4d").agg(fields)
+    )
+    var oracle = overlap.collect(engine="cpu")
+    assert_true(execute_time_aggregate(overlap)[0].equals(oracle))
+    for budget in [8192, 30000]:
+        var result, report = overlap.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=budget)
+        )
+        assert_true(result.equals(oracle))
+        var last = report.height() - 1
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_true(
+            report.item(last, "peak_reserved_bytes").int64() <= Int64(budget)
+        )
+        assert_true(
+            report.item(last, "gpu_completed_launches").int64()
+            > Int64(len(fields))
+        )
+    var small = (
+        frame.slice(2049, 19)
+        .lazy()
+        .group_by_dynamic("t", "1d", period="2d")
+        .agg(fields)
+    )
+    var limited, stats = small.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=58)
+    )
+    assert_true(limited.equals(small.collect(engine="cpu")))
+    assert_true(limited.item(0, "first").is_null())
+    assert_true(limited.item(0, "average").is_null())
+    assert_true(
+        stats.item(stats.height() - 1, "peak_reserved_bytes").int64() <= 58
+    )
+    small._plan._device_memory_limit = 48
+    with assert_raises(contains="budget"):
+        _ = execute_time_aggregate(small)

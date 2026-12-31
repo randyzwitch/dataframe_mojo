@@ -429,17 +429,23 @@ resolution and time zone. The GPU compares stored ticks and ignores
 nulls. A window with no valid observations returns null.
 
 Pages share one contiguous input slice and shrink under a memory limit.
-One window must still fit.
-Each group supports up to 65,536 source rows and nonempty windows, 4,096
-rows per window and 32 million row visits per measure.
+A window can span several pages. Each Metal thread reduces up to 4,096
+observations. The host combines partial counts and integer sums before
+applying a minimum count or computing a mean. For extrema the host
+ignores partials without valid inputs. The budget must cover at least
+one observation, its validity and the bounds and partial result.
+
+Each group supports up to 65,536 source rows and nonempty windows and
+32 million row visits per measure. A window may cover the entire group.
 
 ### Calendar windows
 
 Use `group_by_dynamic("time", "1d")` for local days on a zoned clock.
 The host derives boundaries from the initial local midnight so a day
 can span 23 or 25 hours. Months, quarters and years also work on Date
-and naive Datetime. For default tumbling windows the GPU receives a consecutive day number for each
-nonempty bucket and reduces rows sharing that number. The result keeps
+and naive Datetime. Small tumbling windows without a memory limit can use a
+consecutive day number for each nonempty bucket. Metal then reduces
+rows sharing that number. The result keeps
 the original left labels, timestamp resolution and timezone.
 
 For a two-month sum starting every month, use

@@ -2446,6 +2446,21 @@ def check_partitions() raises -> Int:
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
     )
+    var dense_clock = List[Int64]()
+    var dense_values = List[Int32]()
+    for row in range(4097):
+        dense_clock.append(Int64(row // 4096))
+        dense_values.append(Int32(row))
+    var dense_bucket = DataFrame(
+        [
+            Series("t", Column[Int64](dense_clock^)).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](dense_values^)),
+        ]
+    )
+    fails += check(
+        "bucket_dense",
+        dense_bucket.lazy().group_by_dynamic("t", "2d").agg(x.sum()),
+    )
     var zoned_observations = DataFrame(
         [
             Series(
