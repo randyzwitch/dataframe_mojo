@@ -32,7 +32,16 @@ def reduce_dynamic_ranges[
                 validity[unsafe_offset=Int(bit >> 3)] >> UInt8(bit & 7)
             ) & 1 == 0:
                 continue
-        var value = Int64(values[unsafe_offset=Int(value_offset) + i])
+        var value: Int64
+        comptime if dtype == DType.uint8:
+            # Packed Boolean values and their validity can start on
+            # different bits when the input is a mapped slice.
+            var at = value_offset + UInt64(i)
+            value = Int64(
+                (UInt8(values[unsafe_offset=Int(at >> 3)]) >> UInt8(at & 7)) & 1
+            )
+        else:
+            value = Int64(values[unsafe_offset=Int(value_offset) + i])
         if not extrema:
             total += value
         elif not count or (value > total if largest else value < total):

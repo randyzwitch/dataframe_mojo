@@ -980,3 +980,108 @@ def test_metal_rolling_window_ranges() raises:
         assert_true(
             execute_time_aggregate(q)[0].equals(q.collect(engine="cpu"))
         )
+
+
+# requires: metal
+def test_metal_boolean_time_ranges() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var ticks = List[Int64]()
+    var flags = List[Bool]()
+    var valid = List[Bool]()
+    var keys = List[Int32]()
+    for i in range(111):
+        ticks.append(Int64(i // 3))
+        flags.append(i % 7 in [1, 2, 3])
+        valid.append(i % 5 != 0 and (i < 12 or i >= 21))
+        keys.append(Int32(i % 2))
+    var data = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^)).with_dtype(DataType.DATE),
+            Series("ok", Column[Bool](flags^, valid)),
+            Series("g", Column[Int32](keys^)),
+        ]
+    ).slice(3, 103)
+    var b = col("ok")
+    var measures: List[Expr] = [
+        b.any().alias("some"),
+        b.all().alias("every"),
+        b.any(False).alias("kleene_any"),
+        b.all(False).alias("kleene_all"),
+        b.min().alias("low"),
+        b.max().alias("high"),
+        b.sum().alias("yes"),
+        b.sum(min_count=4).alias("enough"),
+        b.mean().alias("rate"),
+        b.count().alias("valid"),
+        b.null_count().alias("nulls"),
+        b.len().alias("rows"),
+    ]
+    var daily = data.lazy().group_by_dynamic("t", "1d").agg(measures)
+    var overlap = (
+        data.lazy().group_by_dynamic("t", "2d", period="5d").agg(measures)
+    )
+    var trailing = data.lazy().rolling("t", "2d").agg(measures)
+    var forward = (
+        data.lazy().rolling("t", "1d", offset="0d", closed="none").agg(measures)
+    )
+    for q in [daily^, overlap^, trailing^, forward^]:
+        var expected = q.collect(engine="cpu")
+        for mapped in [True, False]:
+            var result = execute_time_aggregate(q, mapped)[0].copy()
+            assert_true(result.equals(expected))
+        var got, stats = q.profile(accelerator=runtime)
+        assert_true(got.equals(expected))
+        var end = stats.height() - 1
+        assert_equal(stats.item(end, "result_device").string(), "metal")
+        # Even all twelve reductions need just one count pair per range.
+        assert_equal(
+            stats.item(end, "gpu_completed_launches").int64(), Int64(1)
+        )
+        var limited, report = q.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=57)
+        )
+        assert_true(limited.equals(expected))
+        var last = report.height() - 1
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_true(report.item(last, "peak_reserved_bytes").int64() <= 57)
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 1)
+    var grouped = (
+        data.lazy().rolling("t", "3d", offset="-1d", group_by="g").agg(measures)
+    )
+    assert_true(
+        execute_time_aggregate(grouped)[0].equals(grouped.collect(engine="cpu"))
+    )
+    var projected = data.lazy().select(
+        b.any(False).rolling("t", "4d", offset="-2d").alias("hit")
+    )
+    assert_true(
+        execute_time_aggregate(projected)[0].equals(
+            projected.collect(engine="cpu")
+        )
+    )
+    var blank = data.clear().lazy().group_by_dynamic("t", "1d").agg(measures)
+    assert_true(
+        execute_time_aggregate(blank)[0].equals(blank.collect(engine="cpu"))
+    )
+    var q = data.lazy().group_by_dynamic("t", "40d").agg(measures)
+    q._plan._device_memory_limit = 52
+    with assert_raises(contains="budget"):
+        _ = execute_time_aggregate(q)
+    var mixed = (
+        data.lazy()
+        .rolling("t", "1d", offset="0d")
+        .agg(
+            [
+                b.any(False).alias("ok"),
+                col("g").sum().alias("n"),
+                b.mean().alias("rate"),
+                col("t").max().alias("day"),
+            ]
+        )
+    )
+    assert_true(
+        execute_time_aggregate(mixed)[0].equals(mixed.collect(engine="cpu"))
+    )

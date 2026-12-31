@@ -1,7 +1,22 @@
 """Bounded integer reductions for dynamic and rolling time ranges."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import COL, SUM, MIN, MAX, MEAN
+from dataframe.expr import (
+    COL,
+    SUM,
+    MIN,
+    MAX,
+    MEAN,
+    ANY,
+    ALL,
+    COUNT,
+    NULL_COUNT,
+    LEN,
+    Expr,
+)
+from dataframe.storage.boolean import BoolColumn
+from max.gpu.host import DeviceBuffer
+from .accelerator.gpu.packed_bool_input import place_packed_bool
 from dataframe.kernels.temporal import Truncation
 from dataframe.time.temporal import parse_interval, zone_of
 from dataframe.time.timezone import TimeZone
@@ -20,7 +35,7 @@ from .accelerator.gpu.dynamic_ranges import reduce_dynamic_ranges
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
-from .accelerator.gpu.typed_storage import _NativeReservation
+from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
 from .row_filter_plan import _physical_predicate_buffers
 from .row_selection_layout import row_scan_frame
 
@@ -79,13 +94,19 @@ def _range_fields(
         if (
             top.left != 0
             or top.right >= 0
-            or top.op not in [SUM, MIN, MAX, MEAN]
             or (top.op == SUM and top.min_count < 0)
             or field not in frame.columns()
         ):
             return False
         var values = frame.column(field)
-        if (
+        if values.dtype() == DataType.BOOL:
+            if (
+                top.op
+                not in [SUM, MEAN, MIN, MAX, ANY, ALL, COUNT, NULL_COUNT, LEN]
+                or values.is_chunked()
+            ):
+                return False
+        elif top.op not in [SUM, MIN, MAX, MEAN] or (
             (
                 values.dtype() != DataType.INT32
                 and not (
@@ -104,6 +125,8 @@ def _range_fields(
         key += ":" + String(top.op) + "/" + String(top.min_count)
         if values.dtype() != DataType.INT32:
             key += "/" + values.dtype().name()
+        if top.op in [ANY, ALL]:
+            key += "/" + String(top.integer)
     return True
 
 
@@ -357,11 +380,37 @@ def _page[
         # per input row. Bind a nonempty slice for the unused buffer.
         var base = min(lo, len(source) - 1)
         var piece = source.slice(base, max(1, hi - base))
-        var input = _place[dtype](scope, piece, zero_copy)
-        var bits = input.validity()
-        var bitmap = bits.take() if bits else ctx.enqueue_create_buffer[
-            DType.uint8
-        ](1)
+        var owners = List[NativeColumnAny]()
+        var data: DeviceBuffer[dtype]
+        var bitmap: DeviceBuffer[DType.uint8]
+        var value_offset: UInt64
+        var bit_offset: UInt64
+        var nullable: UInt32
+        comptime if dtype == DType.uint8:
+            var views = place_packed_bool(
+                piece,
+                scope,
+                zero_copy and _physical_predicate_buffers(piece),
+                owners,
+                True,
+            )
+            ref view = views[0]
+            data = rebind[DeviceBuffer[dtype]](view.values.copy())
+            bitmap = view.bits.copy()
+            value_offset = UInt64(view.value_bit_offset)
+            bit_offset = UInt64(view.bit_offset)
+            nullable = UInt32(view.nullable)
+        else:
+            var input = _place[dtype](scope, piece, zero_copy)
+            var bits = input.validity()
+            data = input.values()
+            bitmap = bits.take() if bits else ctx.enqueue_create_buffer[
+                DType.uint8
+            ](1)
+            value_offset = UInt64(input.value_offset)
+            bit_offset = UInt64(input.validity_bit_offset)
+            nullable = UInt32(input.has_validity())
+            owners.append(NativeColumnAny(input))
         var bounds = ctx.enqueue_create_buffer[DType.uint32](2 * groups)
         var output = ctx.enqueue_create_buffer[DType.int64](2 * groups)
         var results = List[Int64](length=2 * groups, fill=0)
@@ -370,14 +419,14 @@ def _page[
         try:
             scope.enqueue_upload(ctx, bounds, pairs.unsafe_ptr())
             ctx.enqueue_function[reduce_dynamic_ranges[dtype]](
-                input.values(),
+                data,
                 bitmap,
                 bounds,
                 UInt32(base),
                 UInt32(groups),
-                UInt64(input.value_offset),
-                UInt64(input.validity_bit_offset),
-                UInt32(input.has_validity()),
+                value_offset,
+                bit_offset,
+                nullable,
                 UInt32(op == MIN or op == MAX),
                 UInt32(op == MAX),
                 output,
@@ -392,11 +441,70 @@ def _page[
                 scope.synchronize()
             except:
                 pass
-            _ = (piece^, input^, bitmap^, bounds^, output^, hold^, results^)
+            _ = (
+                piece^,
+                owners^,
+                data^,
+                bitmap^,
+                bounds^,
+                output^,
+                hold^,
+                results^,
+            )
             raise error^
-        _ = (piece^, input^, bitmap^, bounds^, output^, hold^)
+        _ = (piece^, owners^, data^, bitmap^, bounds^, output^, hold^)
         times.kernel_ns += Int(perf_counter_ns()) - started
         return results^
+
+
+def _bool_result(
+    expr: Expr, pairs: List[UInt32], counts: List[Int64]
+) raises -> Series:
+    # One reduction per source counts both true and non-null values.
+    # Finish all requested aggregates after merging every partial.
+    ref top = expr._nodes[1]
+    var valid = List[Bool]()
+    var flags = List[Bool]()
+    var sums = List[UInt32]()
+    var means = List[Float64]()
+    var totals = List[Int64]()
+    for i in range(len(counts) // 2):
+        var yes = counts[2 * i]
+        var present = counts[2 * i + 1]
+        var rows = Int64(pairs[2 * i + 1] - pairs[2 * i])
+        if top.op == SUM:
+            sums.append(UInt32(yes))
+            valid.append(present >= Int64(top.min_count))
+        elif top.op == MEAN:
+            means.append(
+                Float64(yes) / Float64(present) if present else Float64(0)
+            )
+            valid.append(present > 0)
+        elif top.op in [LEN, COUNT, NULL_COUNT]:
+            totals.append(
+                rows if top.op
+                == LEN else present if top.op
+                == COUNT else rows - present
+            )
+        else:
+            var some = top.op == ANY or top.op == MAX
+            var value = yes > 0 if some else yes == present
+            flags.append(value)
+            if top.op == MIN or top.op == MAX:
+                valid.append(present > 0)
+            else:
+                # Under Kleene logic a true settles any and a false
+                # settles all, even when some values are missing.
+                valid.append(
+                    Bool(top.integer) or present == rows or value == some
+                )
+    if top.op == SUM:
+        return Series(expr._name, Column[UInt32](sums^, valid))
+    if top.op == MEAN:
+        return Series(expr._name, Column[Float64](means^, valid))
+    if top.op in [LEN, COUNT, NULL_COUNT]:
+        return Series(expr._name, Column[Int64](totals^))
+    return Series(expr._name, BoolColumn(flags^, valid))
 
 
 def execute_dynamic_ranges(
@@ -417,12 +525,18 @@ def execute_dynamic_ranges(
         times.context_ns = Int(perf_counter_ns()) - started
     var live, _, budget = scope.info()
     ref pairs = plan.pairs
+    var boolean_counts = Dict[String, List[Int64]]()
     for expr in region._plan._nodes[1].exprs:
-        var source = frame.column(expr._nodes[0].text)
+        ref field = expr._nodes[0].text
+        if field in boolean_counts:
+            columns.append(_bool_result(expr, pairs, boolean_counts[field]))
+            continue
+        var source = frame.column(field)
         if plan.order:
             source = source.take(plan.order)
         var logical = source.dtype()
-        var wide = logical != DataType.INT32
+        var packed = logical == DataType.BOOL
+        var wide = not packed and logical != DataType.INT32
         if logical.is_temporal():
             source = source.with_dtype(DataType.INT64)
         ref top = expr._nodes[1]
@@ -455,12 +569,22 @@ def execute_dynamic_ranges(
                     var available = (
                         budget - live - 1 - 48 * (len(bounds) // 2 + 1)
                     )
-                    if (max(hi, stop) - start) * width > available:
+                    var span = max(1, max(hi, stop) - start)
+                    # Device and staging each hold two packed bitmaps.
+                    var required = (
+                        4 * ((span + 7) // 8) if packed else span * width
+                    )
+                    if required > available:
                         if bounds:
                             break
                         # The exact reservation in _page decides whether
                         # even a single input and its validity fit.
-                        stop = min(stop, cursor + max(1, available // width))
+                        var fits = (
+                            (available // 4)
+                            * 8 if packed else available
+                            // width
+                        )
+                        stop = min(stop, cursor + max(1, fits))
                 lo = start
                 hi = max(hi, stop)
                 bounds.append(UInt32(cursor))
@@ -471,7 +595,18 @@ def execute_dynamic_ranges(
                     if window < rows:
                         cursor = Int(pairs[2 * window])
             var page: List[Int64]
-            if wide:
+            if packed:
+                page = _page[DType.uint8](
+                    scope,
+                    source,
+                    bounds,
+                    lo,
+                    hi,
+                    SUM,
+                    zero_copy and budget < 0,
+                    times,
+                )
+            elif wide:
                 page = _page[DType.int64](
                     scope,
                     source,
@@ -498,7 +633,9 @@ def execute_dynamic_ranges(
                 var seen = page[2 * i + 1]
                 if seen:
                     var part = page[2 * i]
-                    if top.op == MIN:
+                    if packed:
+                        value += part
+                    elif top.op == MIN:
                         value = min(value, part) if count else part
                     elif top.op == MAX:
                         value = max(value, part) if count else part
@@ -508,7 +645,10 @@ def execute_dynamic_ranges(
                     count += seen
                 if bounds[2 * i + 1] != pairs[2 * finished + 1]:
                     continue
-                if top.op == SUM:
+                if packed:
+                    integers.append(value)
+                    integers.append(count)
+                elif top.op == SUM:
                     valid.append(count >= Int64(top.min_count))
                     integers.append(value)
                 elif wide:
@@ -526,7 +666,10 @@ def execute_dynamic_ranges(
                 count = 0
                 value = 0
             times.finish_ns += Int(perf_counter_ns()) - started
-        if top.op == SUM or wide:
+        if packed:
+            columns.append(_bool_result(expr, pairs, integers))
+            boolean_counts[field] = integers^
+        elif top.op == SUM or wide:
             var result = Series(expr._name, Column[Int64](integers^, valid))
             if logical.is_temporal():
                 result = result.with_dtype(logical)
