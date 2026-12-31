@@ -40,6 +40,7 @@ from .accelerator.gpu.erased_input import (
     NumericView,
     numeric_views,
     resident_view,
+    selection_view,
     single_native_span,
 )
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
@@ -469,19 +470,17 @@ def _scan_host(
         var predicate_input = -1
         for name in names:
             if selection and name == bundle.predicate.filter_column:
-                # The caller owns the word mask for the entire scan. Each
-                # word is zero or one, so it is also an exact Int32 input.
-                if (
-                    name in resident
-                    or len(selection.value()) != rows
-                    or bundle.predicate.filter_dtype != DataType.INT32
-                ):
-                    raise Error("Invalid resident summary selection")
-                var flags = selection.value().create_sub_buffer[DType.uint8](
-                    0, 4 * rows
-                )
+                if name in resident:
+                    raise Error("Resident selection shadows a summary input")
                 inputs.append(
-                    [NumericView(flags^, empty.copy(), 0, rows, 0, False)]
+                    [
+                        selection_view(
+                            selection.value(),
+                            empty,
+                            bundle.predicate.filter_dtype,
+                            rows,
+                        )
+                    ]
                 )
             elif resident:
                 inputs.append([resident_view(resident[name], empty)])

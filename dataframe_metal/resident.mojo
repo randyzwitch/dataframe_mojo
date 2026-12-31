@@ -747,7 +747,7 @@ struct ResidentFrame(Movable):
                             True,
                             None,
                         )
-                    if packed:
+                    if METAL_SIMD32:
                         return self._selection_windows[True](
                             plan.value(), expressions
                         )
@@ -766,9 +766,8 @@ struct ResidentFrame(Movable):
     ](
         self, plan: ResidentPredicate, expressions: List[Expr]
     ) raises -> DataFrame:
-        # Reuse one mask across every reduction in the window. Counts
-        # and pairs can consume packed flags. The numeric field grid reads
-        # one Int32 per row, so mixed queries use ordinary flags.
+        # Reuse one mask across every reduction in the window. The
+        # numeric grid binds SIMD votes through its Bool predicate reader.
         var groups, fields = group_pairs(expressions)
         var counts = List[Expr]()
         var ordinary = List[Expr]()
@@ -790,11 +789,9 @@ struct ResidentFrame(Movable):
         var binding = Optional[PredicateComposition]()
         var carry = Optional[ComposedScan]()
         if ordinary:
-            if packed:
-                raise Error("Numeric summaries need unpacked resident flags")
-            var query = masked_region(self._schema, ordinary).select_exprs(
-                ordinary
-            )
+            var query = masked_region(
+                self._schema, ordinary, packed=packed
+            ).select_exprs(ordinary)
             moments = plan_moments(query)
             if moments:
                 binding = moments.value().selected.copy()
@@ -828,7 +825,9 @@ struct ResidentFrame(Movable):
                         grid.bundle, grid.program, Bool(moments), mid
                     )
                     if (
-                        fixed + mid * per_word + max(scratch, needed)
+                        fixed
+                        + ((mid + lanes - 1) // lanes) * per_word
+                        + max(scratch, needed)
                         <= budget - live
                     ):
                         low = mid

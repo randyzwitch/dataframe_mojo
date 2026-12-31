@@ -206,8 +206,8 @@ limits apply to the underlying tests. Simple conjunctions intersect
 each text result with one selection buffer. A nested Boolean expression
 reuses buffers when a subexpression has been consumed. For instance,
 `(a | b) | c` needs two buffers, and `a | (b | c)` needs three.
-Each live buffer uses one bit per row for a packed page gather or
-four bytes per row for index selection, summaries and Top-K. Preflight
+On SIMD32, packed page gathers and windowed summaries use one bit per
+row in each live buffer. Unpacked masks use four bytes per row. Preflight
 counts all descriptors and the maximum number of live buffers before
 the first launch. An unsupported resident request raises an error
 because the snapshot has no host execution fallback.
@@ -323,7 +323,8 @@ and [covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
 use the same flags directly. With a finite memory limit the
 [snapshot](../../dataframe_metal/resident.mojo) chooses a row window
 that fits the live masks, metadata and largest reduction buffer. Each mask
-uses four bytes per row in the current window. Each distinct ordered pair
+uses one bit per row on SIMD32, rounded up to a whole 32-bit word,
+or four bytes per row otherwise. Each distinct ordered pair
 adds one reduction launch per window. The host reads partial results and
 combines integer totals, exact Float32 bins and moment sums before rounding
 or applying sample corrections. Neither row payloads nor masks return to
@@ -331,8 +332,8 @@ the host.
 
 Direct counts share these windows. A null count of a supported computed
 expression subtracts its valid count from the selected row count.
-Without a memory limit, mixed summaries
-share one selection for the entire call. Text can filter the numeric fields
+On SIMD32, mixed summaries share one selection for up to 4,194,304
+rows per window even without an explicit memory limit. Text can filter the numeric fields
 but cannot be a numeric measure itself.
 
 Both forms also accept a supported numeric `predicate` on a summary-compatible column. A single

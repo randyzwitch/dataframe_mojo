@@ -2396,7 +2396,7 @@ def test_metal_resident_mixed_summary_windows() raises:
     var labels = List[String]()
     var valid = List[Bool]()
     var present = List[Bool]()
-    for i in range(5006):
+    for i in range(65570):
         a.append(Int32(i % 17 - 8))
         b.append(Int32(3 * (i % 17 - 8) + 1))
         wide.append((Int64(1) << 36) + Int64(i))
@@ -2413,7 +2413,7 @@ def test_metal_resident_mixed_summary_windows() raises:
             Series("f", Column[Float32](readings^, valid)),
             Series("__resident_mask", Column[Int64](wide^, present)),
         ]
-    ).slice(3, 5003)
+    ).slice(3, 65567)
     var x = col("x")
     var y = col("y")
     var f = col("f")
@@ -2435,7 +2435,7 @@ def test_metal_resident_mixed_summary_windows() raises:
     ]
     var base = ResidentFrame(frame)
     var live = base.memory_info().live_reserved
-    # Even one unpacked mask of the full column needs 20,012 bytes.
+    # Even one packed mask of the full column needs 8,196 bytes.
     var limited = ResidentFrame(frame, memory_limit_bytes=live + 8192)
     for predicate in [
         s.str().starts_with("ok") & (y > -10),
@@ -2495,11 +2495,11 @@ def test_metal_resident_mixed_summary_windows() raises:
 
 # requires: metal
 def test_metal_resident_windowed_float_proof() raises:
-    var values = List[Float32](length=8193, fill=0)
+    var values = List[Float32](length=65567, fill=0)
     # Each window's sum is exact in Float64. The combined exponent
     # range cannot prove CPU accumulation order safe.
     values[0] = 1e25
-    values[8192] = 1
+    values[65566] = 1
     var frame = DataFrame(
         [
             Series("f", Column[Float32](values^)),
@@ -2512,5 +2512,53 @@ def test_metal_resident_windowed_float_proof() raises:
         _ = view.select(col("f").mean())
     assert_equal(base.memory_info().live_reserved, live)
     assert_equal(
-        view.select(col("f").count()).item(0, "f").int64(), Int64(8193)
+        view.select(col("f").count()).item(0, "f").int64(), Int64(65567)
     )
+
+
+# requires: metal
+def test_metal_resident_numeric_bitmap_boundaries() raises:
+    from dataframe import StringColumn, Expr
+    from dataframe_metal.accelerator.gpu.target import METAL_SIMD32
+
+    var labels = List[String]()
+    var valid = List[Bool]()
+    var numbers = List[Int32]()
+    for i in range(32780):
+        labels.append("x" if i % 3 == 0 else "y")
+        valid.append(i % 7 != 1)
+        numbers.append(Int32(i % 17 - 9))
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(labels^, valid)),
+            Series("__resident_mask", Column[Int32](numbers^, valid)),
+        ]
+    ).slice(3, 32771)
+    var x = col("__resident_mask")
+    var s = col("s")
+    var keep = (s.str().starts_with("x") | (x < -3)) & s.is_not_null()
+    var fields: List[Expr] = [
+        x.sum().alias("sum"),
+        x.min().alias("min"),
+        x.len().alias("n"),
+        (x + 1).null_count().alias("missing"),
+    ]
+    for size in [1, 31, 32, 33, 63, 64, 65, 32771]:
+        var part = frame.slice(0, size)
+        var expected = (
+            part.lazy().filter(keep).select_exprs(fields).collect(engine="cpu")
+        )
+        var snapshot = ResidentFrame(part)
+        var live = snapshot.memory_info().live_reserved
+        var actual = snapshot.filter(keep).select(fields)
+        assert_true(actual.equals(expected))
+        assert_equal(snapshot.memory_info().live_reserved, live)
+        if size == 32771:
+            comptime if METAL_SIMD32:
+                assert_true(
+                    snapshot.memory_info().peak_reserved - live < 4 * size
+                )
+            var bounded = ResidentFrame(part, memory_limit_bytes=live + 4096)
+            assert_true(bounded.filter(keep).select(fields).equals(expected))
+            assert_equal(bounded.memory_info().live_reserved, live)
+            assert_true(bounded.memory_info().peak_reserved <= live + 4096)
