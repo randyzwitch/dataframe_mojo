@@ -106,9 +106,8 @@ buffer to finish before releasing the tensor.
 - The smaller of the explicit and configured device limits applies to
   each export. The reservation lives until release. Simultaneous exports
   have separate budgets. The CPU matrix and packing costs are additional.
-- This interface exports a dense matrix. It does not transfer a validity
-  bitmap or expose an existing resident frame.
-  Choose the matrix's null policy before exporting.
+- Choose the matrix's null policy before exporting. A dense DLPack
+  tensor has no validity bitmap.
 
 Run the [native consumer](../../tests/tooling/metal_dlpack.m) on a Mac
 with the Apple command line tools installed. The check reads the buffer
@@ -120,6 +119,29 @@ containing `dataframe_metal.mojoc` as the script's first argument.
 ```sh
 pixi run --locked bash scripts/check_metal_dlpack.sh
 ```
+
+## Exporting resident columns
+
+For an existing [snapshot](metal-resident.md), select non-null Float32
+or Float64 columns of the same type in the desired order. For example,
+
+```mojo
+from dataframe_metal.dlpack import export_resident_dlpack
+
+var handle = export_resident_dlpack(snapshot, ["height", "weight"])
+```
+
+The result uses the same ownership and device contract as the matrix
+export above. It is a dense, column-major copy. The provider copies each
+column into the shared Metal buffer and waits before returning. These
+copies count as downloads because the destination is accessible to the
+host. No intermediate CPU dataframe or feature matrix is created.
+
+The snapshot's memory limit covers all outstanding exports together
+with the original columns. Each copy counts as retained output until
+the consumer calls its deleter. The consumer may outlive the snapshot.
+A filtered view, a missing column, mixed types, nulls or an empty name
+list raises an error. An unfiltered snapshot with zero rows is valid.
 
 ## Metal DLPack import
 

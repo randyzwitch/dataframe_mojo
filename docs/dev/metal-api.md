@@ -95,7 +95,9 @@ allocations between libraries. To send a CPU feature matrix to a Metal
 consumer, [export a DLPack copy](feature-matrix.md#metal-dlpack-export).
 The provider allocates a new buffer. In the reverse direction,
 [import a synchronized Metal buffer](feature-matrix.md#metal-dlpack-import)
-into owned dataframe columns. Direct resident exchange remains unsupported.
+into owned dataframe columns. A snapshot can also
+[export selected float columns](feature-matrix.md#exporting-resident-columns)
+as a column-major copy. These interfaces do not share existing allocations.
 
 | Workload | Candidate shape | Common boundary | Planner and test |
 |---|---|---|---|

@@ -1,6 +1,11 @@
 """Produce independent Metal DLPack tensors for a native consumer."""
-from dataframe import Column, DataFrame, Series, FeatureMatrix
-from dataframe_metal.dlpack import export_metal_dlpack, import_metal_dlpack
+from dataframe import Column, DataFrame, Series, FeatureMatrix, col
+from dataframe_metal.dlpack import (
+    export_metal_dlpack,
+    import_metal_dlpack,
+    export_resident_dlpack,
+)
+from dataframe_metal.resident import ResidentFrame
 
 
 @export
@@ -51,3 +56,65 @@ def example_read_metal_tensor(address: Int) abi("C") -> Int:
         return frame.column("x").dtype().bit_width()
     except:
         return -1 if handle else 0
+
+
+@export
+def example_resident_tensor(mode: Int, limit: Int) abi("C") -> Int:
+    try:
+        var frame = DataFrame(
+            [
+                Series("y", Column[Float32]([98, 4, 5, 6])),
+                Series("x", Column[Float32]([99, 1, 2, 3])),
+            ]
+        ).slice(1, 3)
+        if mode == 1:
+            frame = DataFrame(
+                [
+                    Series("y", Column[Float64]([98, 4, 5, 6])),
+                    Series("x", Column[Float64]([99, 1, 2, 3])),
+                ]
+            ).slice(1, 3)
+        if mode == 2:
+            frame = frame.clear()
+        if mode == 3:
+            frame = DataFrame(
+                [
+                    Series("x", Column[Float32]([1, 2, 3])),
+                    Series(
+                        "y", Column[Float32]([4, 5, 6], [True, False, True])
+                    ),
+                ]
+            )
+        if mode == 4:
+            frame = DataFrame(
+                [
+                    Series("x", Column[Float32]([1, 2, 3])),
+                    Series("y", Column[Float64]([4, 5, 6])),
+                ]
+            )
+        var snapshot = ResidentFrame(
+            frame, memory_limit_bytes=limit, map_input=mode == 1
+        )
+        if mode == 5:
+            return export_resident_dlpack(
+                snapshot.filter(col("x") > 1), ["x", "y"]
+            )
+        if mode == 6:
+            return export_resident_dlpack(snapshot, ["x", "absent"])
+        if mode == 7:
+            return export_resident_dlpack(snapshot, [])
+        if mode == 8:
+            # The reservation is shared with the frame and released by the
+            # tensor deleter. Round-trip once, then reuse the exact budget.
+            var handle = export_resident_dlpack(snapshot, ["x", "y"])
+            var retained = snapshot.memory_info().retained_output
+            var result = import_metal_dlpack(handle, ["x", "y"])
+            if (
+                retained != 24
+                or snapshot.memory_info().retained_output
+                or not result.select(["y", "x"]).equals(frame)
+            ):
+                return 0
+        return export_resident_dlpack(snapshot, ["x", "y"])
+    except:
+        return 0
