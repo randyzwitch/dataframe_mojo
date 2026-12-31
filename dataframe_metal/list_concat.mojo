@@ -39,8 +39,8 @@ def plan_list_concat(region: LazyFrame) raises -> Bool:
         return False
     ref tree = root.exprs[0]._nodes
     # list(a, b) first wraps a as a single element. A subsequent
-    # LIST_CONCAT appends b whole. Only scalars have the same layout as
-    # concat_list(a, b). A list operand must produce nested children.
+    # LIST_CONCAT appends b whole. Two lists need an extra offset and
+    # validity level. Mixed nesting or coercion stays on the CPU.
     var whole = len(tree) == 4
     if not whole and len(tree) != 3:
         return False
@@ -64,6 +64,7 @@ def plan_list_concat(region: LazyFrame) raises -> Bool:
     if frame.height() > 1_048_576:
         return False
     var total = 0
+    var lists_seen = 0
     for i in [0, second]:
         if tree[i].op != COL or tree[i].text not in frame.columns():
             return False
@@ -71,9 +72,9 @@ def plan_list_concat(region: LazyFrame) raises -> Bool:
         if child.is_chunked():
             return False
         if child.dtype().is_list():
+            lists_seen += 1
             if (
-                whole
-                or child.dtype().inner() != DataType.INT32
+                child.dtype().inner() != DataType.INT32
                 or not child._data.isa[ListColumn]()
             ):
                 return False
@@ -96,7 +97,7 @@ def plan_list_concat(region: LazyFrame) raises -> Bool:
             or total > 4_194_304
         ):
             return False
-    return True
+    return not whole or lists_seen != 1
 
 
 def _concat_child(
@@ -232,6 +233,10 @@ def execute_list_concat(
         ref expr = region._plan._nodes[1].exprs[0]
         var frame = row_scan_frame(region, 0)
         var rows = frame.height()
+        var nested = (
+            len(expr._nodes) == 4
+            and frame.column(expr._nodes[0].text).dtype().is_list()
+        )
         var left = _as_lists(
             frame.column(expr._nodes[0].text), DataType.INT32, rows
         )
@@ -245,14 +250,20 @@ def execute_list_concat(
         var parent_valid = List[Bool]()
         offsets.append(0)
         for row in range(rows):
+            # In a nested pair, each operand owns one middle slot even
+            # when null. Ordinary concat instead nulls the complete row.
             var valid = left._valid(row) and right._valid(row)
-            parent_valid.append(valid)
-            if valid:
+            if valid or (nested and left._valid(row)):
                 for i in range(left._start(row), left._end(row)):
                     indices.append(Int64(i))
+            if nested:
+                parent_valid.append(left._valid(row))
+                offsets.append(Int64(len(indices)))
+            if valid or (nested and right._valid(row)):
                 # Negative indices encode the right child, including index zero.
                 for i in range(right._start(row), right._end(row)):
                     indices.append(Int64(-1 - i))
+            parent_valid.append(right._valid(row) if nested else valid)
             offsets.append(Int64(len(indices)))
         var child_rows = len(indices)
         var timings = HandoffTimings()
@@ -280,8 +291,23 @@ def execute_list_concat(
             )
             scope.mark_success()
         var parent_bits = _pack_bits(parent_valid)
-        var output = Series(
-            expr._name,
-            ListColumn(offsets^, out_child^, parent_bits^),
-        )
+        var lists = ListColumn(offsets^, out_child^, parent_bits^)
+        if nested:
+            # Each outer row is a present pair, even [null, null].
+            var outer = List[Int64](capacity=rows + 1)
+            for row in range(rows + 1):
+                outer.append(Int64(2 * row))
+            return (
+                DataFrame(
+                    [
+                        Series(
+                            expr._name,
+                            ListColumn(outer^, Series("item", lists^)),
+                        )
+                    ],
+                    height=rows,
+                ),
+                timings^,
+            )
+        var output = Series(expr._name, lists^)
         return (DataFrame([output^], height=rows), timings^)

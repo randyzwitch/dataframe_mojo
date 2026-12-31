@@ -99,8 +99,12 @@ can construct a list from two direct Int32 columns on Metal. Pass two names,
 two expressions, or a list of expressions. For example, `list("x", "y")`
 always produces two elements per row, including a null element for a
 missing value. The existing gather kernel requires unchunked inputs of
-at most 1,048,576 rows. List operands remain on CPU because they each
-produce one nested element, while `concat_list` splices their contents.
+at most 1,048,576 rows. Two List(Int32) columns can also form a pair,
+with up to 4,194,304 stored Int32 elements across both operands. The
+host builds the outer pairs and inner offsets. Metal gathers the leaf
+values and their validity. The result preserves null lists, empty lists
+and null elements separately. With no leaf values no launch is needed.
+Mixed depths, wider pairs and other arities stay on CPU.
 The changes to 17 existing signatures for `iter_rows`, `pivot` and
 `value_counts` leave their execution categories unchanged.
 
