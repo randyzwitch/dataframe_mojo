@@ -76,6 +76,14 @@ row. The host applies validity, gathers filtered rows in input order and
 reserves four ticket bytes per input row for a filter. Automatic placement
 has no cost estimate.
 
+With `contains(col("part"))`, each row chooses a regular expression.
+The host compiles a table of up to 128 distinct live patterns per plan,
+with up to 4 MiB of bytecode in total. The existing 64-instruction
+limit applies to each program. Metal selects the program for each row
+and returns one byte per result. Invalid syntax gives a null when
+`strict=False`. Strict errors, valid programs outside the supported
+subset and tables over either limit go to the CPU before any launch.
+
 The two expression overloads for replacement can read a different value
 from each row. For example, `col("body").str().replace_all("x", col("name"))`
 uses a fixed nonempty literal. The pattern and each replacement may use
@@ -83,7 +91,7 @@ up to 256 bytes. Metal finds non-overlapping matches. The host inserts
 the corresponding UTF-8 bytes, propagating nulls even on rows without a
 match. Source and replacement chunks can have different boundaries.
 The existing 1 MiB expansion bound per window uses the widest replacement
-in the input. Per-row regexes, computed arguments and regex capture
+in the input. Computed arguments and regex capture
 expansion with a column of replacement values stay on CPU.
 
 The three new overloads of `list` in [#2406](https://github.com/randyzwitch/dataframe_mojo/pull/2406)
@@ -91,8 +99,12 @@ can construct a list from two direct Int32 columns on Metal. Pass two names,
 two expressions, or a list of expressions. For example, `list("x", "y")`
 always produces two elements per row, including a null element for a
 missing value. The existing gather kernel requires unchunked inputs of
-at most 1,048,576 rows. List operands remain on CPU because they each
-produce one nested element, while `concat_list` splices their contents.
+at most 1,048,576 rows. Two List(Int32) columns can also form a pair,
+with up to 4,194,304 stored Int32 elements across both operands. The
+host builds the outer pairs and inner offsets. Metal gathers the leaf
+values and their validity. The result preserves null lists, empty lists
+and null elements separately. With no leaf values no launch is needed.
+Mixed depths, wider pairs and other arities stay on CPU.
 The changes to 17 existing signatures for `iter_rows`, `pivot` and
 `value_counts` leave their execution categories unchanged.
 
@@ -101,7 +113,7 @@ cover seven callback overloads, frame clearing and column insertion, list
 offset construction and fixed-array retagging. A CPU result with no device
 submission is expected for these standalone operations. Arithmetic on Float64 logarithms,
 arbitrary regexes, general zoned calendar operations,
-unrestricted device-resident pipelines and disk spilling for GPU joins remain
+unrestricted device-resident pipelines and disk spilling for grouped GPU joins remain
 outside the verified routes.
 
 ## What can reach a kernel
@@ -112,6 +124,12 @@ regions through the [provider](../../dataframe_metal/provider.mojo).
 region. SQL, selectors and shorthand expressions can lower to these same
 regions. No separate coverage is implied by an additional spelling.
 The tests linked below are representative contracts for each family.
+
+The table uses *device tensor exchange* for passing existing device
+allocations between libraries. To send a CPU feature matrix to a Metal
+consumer, [export a DLPack copy](feature-matrix.md#metal-dlpack-export).
+The provider allocates a new buffer. Importing device tensors and exporting
+a resident frame directly remain outside these routes.
 
 | Workload | Candidate shape | Common boundary | Planner and test |
 |---|---|---|---|
@@ -129,13 +147,14 @@ The tests linked below are representative contracts for each family.
 | Sequential features | Integer fixed-row sums and means, plus [Float16, Float32 and Float64](metal-memory.md#floating-point-rolling-sums-and-means) including multi-level windows. [Native rolling extrema](#rolling-minimum-and-maximum). [Native rolling order statistics](#rolling-medians-quantiles-and-ranks) on fixed rows or sorted clocks. | General partitioning, arbitrary calendar windows and weights | [Rolling](../../dataframe_metal/row_rolling_plan.mojo) · [fixed tests](../../tests/execution_modes/test_metal_row_rolling.mojo) · [time tests](../../tests/execution_modes/test_metal_rolling_by.mojo) |
 | Reusing data | Eligible UTF-8, binary, numeric and null tests can share a selection for [numeric summaries](metal-memory.md#text-filtered-summaries) directly. Compatible filters and projections can also feed retained reductions. Explicit snapshots also support repeated queries | Arbitrary chains, incompatible layouts and general reuse across separate collections | [Retention](../../dataframe_metal/retained_placement.mojo) · [tests](../../tests/execution_modes/test_metal_retained_groups.mojo) |
 | Text, temporal and nested data | Plain and dictionary-backed string grouping, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
-| Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers, bounded device allocations and [disk-backed sort merges](metal-memory.md#device-limited-ordering) | Device tensor exchange, spilling join state and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
+| Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers, bounded device allocations, [disk-backed sort merges](metal-memory.md#device-limited-ordering) and [join ranges](metal-memory.md#duplicate-key-joins) | Device tensor exchange, spilling grouped join state and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
 
 For equality joins on ordinary String columns, the host assigns IDs by
 exact UTF-8 bytes across both inputs. Metal matches the IDs. Empty strings
 match each other, nulls never match and labels with different Unicode
 normalization forms remain distinct. Mixed plain and dictionary chunks
-use the same path. Automatic placement has no price for this encoding
+use the same path. A bounded join can reuse IDs from the build or from a
+probe slice across several windows. Automatic placement has no price for this encoding
 step. See [join memory limits](metal-memory.md#string-join-keys).
 
 For a semi or anti join, the keys can have different names and each
@@ -188,7 +207,7 @@ decoding occur on the CPU.
 | Full join | The device produces left-outer matches. The host appends unused right rows and gathers payloads [#1980](https://github.com/randyzwitch/dataframe_mojo/pull/1980). | The default coalesced form [#1988](https://github.com/randyzwitch/dataframe_mojo/pull/1988) takes the unmatched suffix from the right key. Match fan-out and host tickets can dominate memory. Calibration can count both matched pairs and unmatched rows exactly for one to four fixed-width keys with at most 4,096 rows per input. Larger full joins have no automatic price. |
 | Sequence features | Integer cumulative count and sum [#1982](https://github.com/randyzwitch/dataframe_mojo/pull/1982), numeric lag and lead [#1985](https://github.com/randyzwitch/dataframe_mojo/pull/1985), and stable ticket sorting for ordinal ranks [#1987](https://github.com/randyzwitch/dataframe_mojo/pull/1987) | Direct shifts require Int32, Int64 or Float32. Numeric and null literal fills [#2061](https://github.com/randyzwitch/dataframe_mojo/pull/2061) apply to vacated positions. Nonliteral fills decline. Null-skipping shifts require a nonzero offset and no fill. Ordinal rank scatters on the host. Grouped windows remain separate. |
 | Repeated queries | Explicit snapshots can retain mapped numeric owners [#1969](https://github.com/randyzwitch/dataframe_mojo/pull/1969) and evaluate repeated paired Int32 statistics [#1947](https://github.com/randyzwitch/dataframe_mojo/pull/1947). The lazy path [#1989](https://github.com/randyzwitch/dataframe_mojo/pull/1989) also accepts one common Int32 pair and optional compatible filters. | Snapshot operations have a restricted expression set and can raise on unsupported input. |
-| Feature exchange | Dense Float32/64 matrices [#1967](https://github.com/randyzwitch/dataframe_mojo/pull/1967) and read-only CPU DLPack export [#1968](https://github.com/randyzwitch/dataframe_mojo/pull/1968) can share eligible host buffers. Embedding search accepts row-major Float32 matrices [#1970](https://github.com/randyzwitch/dataframe_mojo/pull/1970). | Nulls, layout and conversion policy determine materialization. DLPack describes CPU storage. |
+| Feature exchange | Dense Float32/64 matrices [#1967](https://github.com/randyzwitch/dataframe_mojo/pull/1967) and read-only CPU DLPack export [#1968](https://github.com/randyzwitch/dataframe_mojo/pull/1968) can share eligible host buffers. Embedding search accepts row-major Float32 matrices [#1970](https://github.com/randyzwitch/dataframe_mojo/pull/1970). | Nulls, layout and conversion policy determine materialization. The CPU exporter shares eligible host storage. The [Metal exporter](feature-matrix.md#metal-dlpack-export) copies a dense matrix into an independent Metal buffer. |
 | Limited memory | Eligible row filters [#1971](https://github.com/randyzwitch/dataframe_mojo/pull/1971) retry with smaller device windows and gather the original payload on the host. | An input-sized host ticket list can still be required. A device allocation limit does not bound process memory. |
 | Expression ordering | Direct single-key Expr.sort and Expr.arg_sort reuse stable ticket sorting [#1991](https://github.com/randyzwitch/dataframe_mojo/pull/1991). Aliases and original row positions are retained. | One ungrouped key. |
 | Text lengths | Direct str().len_chars(), str().len_bytes() and bin().size("b") projections read offsets on Metal [#1992](https://github.com/randyzwitch/dataframe_mojo/pull/1992). String lengths are Int64. Binary byte size is UInt32. | Plain contiguous offsets storage only. Views, dictionary codes and binary size units other than b decline. |

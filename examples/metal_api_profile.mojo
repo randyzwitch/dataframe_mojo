@@ -2446,7 +2446,7 @@ def check_partitions() raises -> Int:
         "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
     )
     fails += check("row_list_pair", times.lazy().select(list("x", "t")))
-    fails += check("row_list_nested_cpu", seq.lazy().select(list(x, x)), False)
+    fails += check("row_list_nested", seq.lazy().select(list(x, x)))
     fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
@@ -3109,9 +3109,14 @@ def check_partitions() raises -> Int:
         row_text.lazy().filter(body_text.contains(part_text, literal=True)),
     )
     fails += check(
-        "row_regex_cpu",
+        "row_regex",
         row_text.lazy().select(body_text.contains(part_text)),
-        False,
+    )
+    fails += check(
+        "row_regex_filter",
+        row_text.lazy().filter(
+            body_text.contains(part_text, strict=False).not_()
+        ),
     )
     fails += check(
         "row_replace",
