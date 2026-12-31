@@ -425,8 +425,14 @@ such as `24h` and `72h` when the window must have a constant duration.
 The host searches a sorted, non-null clock for the start and end of
 each nonempty window. All four closure choices, offsets and left, right
 or datapoint labels are supported. Metal reduces direct Int32 sums,
-means and extrema over the resulting ranges. Pages share one contiguous
-input slice and shrink under a memory limit. One window must still fit.
+means and extrema over the resulting ranges. Minima and maxima also
+accept Int64, Date, Datetime, Duration and Time. For example,
+`col("event").max().alias("last_event")` keeps the input timestamp
+resolution and time zone. The GPU compares stored ticks and ignores
+nulls. A window with no valid observations returns null.
+
+Pages share one contiguous input slice and shrink under a memory limit.
+One window must still fit.
 Each group supports up to 65,536 source rows and nonempty windows, 4,096
 rows per window and 32 million row visits per measure.
 

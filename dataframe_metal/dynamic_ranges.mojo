@@ -1,4 +1,4 @@
-"""Bounded Int32 reductions for dynamic windows with independent endpoints."""
+"""Bounded integer reductions for dynamic windows with independent endpoints."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import COL, SUM, MIN, MAX, MEAN
@@ -124,13 +124,24 @@ def plan_dynamic_ranges(
             return None
         var values = frame.column(field)
         if (
-            values.dtype() != DataType.INT32
+            (
+                values.dtype() != DataType.INT32
+                and not (
+                    top.op in [MIN, MAX]
+                    and (
+                        values.dtype() == DataType.INT64
+                        or values.dtype().is_temporal()
+                    )
+                )
+            )
             or values.is_chunked()
             or (len(values) and not _physical_predicate_buffers(values))
         ):
             return None
         names.append(expr._name.copy())
         key += ":" + String(top.op) + "/" + String(top.min_count)
+        if values.dtype() != DataType.INT32:
+            key += "/" + values.dtype().name()
     var labels = List[Int64]()
     var pairs = List[UInt32]()
     if len(time):
@@ -247,7 +258,9 @@ def plan_dynamic_ranges(
     )
 
 
-def _page(
+def _page[
+    dtype: DType
+](
     scope: Scope,
     source: Series,
     pairs: List[UInt32],
@@ -270,7 +283,7 @@ def _page(
             scope, bytes * 2 + 1, owned=bytes + 1, staging=bytes
         )
         var piece = source.slice(lo, hi - lo)
-        var input = _place[DType.int32](scope, piece, zero_copy)
+        var input = _place[dtype](scope, piece, zero_copy)
         var bits = input.validity()
         var bitmap = bits.take() if bits else ctx.enqueue_create_buffer[
             DType.uint8
@@ -284,7 +297,7 @@ def _page(
             scope.enqueue_upload(
                 ctx, bounds, pairs.unsafe_ptr().unsafe_offset(2 * first)
             )
-            ctx.enqueue_function[reduce_dynamic_ranges](
+            ctx.enqueue_function[reduce_dynamic_ranges[dtype]](
                 input.values(),
                 bitmap,
                 bounds,
@@ -334,42 +347,63 @@ def execute_dynamic_ranges(
     ref pairs = plan.pairs
     for expr in region._plan._nodes[1].exprs:
         var source = frame.column(expr._nodes[0].text)
+        var logical = source.dtype()
+        var wide = logical != DataType.INT32
+        if logical.is_temporal():
+            source = source.with_dtype(DataType.INT64)
         ref top = expr._nodes[1]
         var valid = List[Bool](capacity=rows)
-        var sums = List[Int64]()
+        var integers = List[Int64]()
         var means = List[Float64]()
         var extrema = List[Int32]()
         var first = 0
         while first < rows:
             # Sorted endpoints let each page upload just its input span.
-            # A finite budget charges up to five bytes per nullable Int32
+            # Charge four or eight value bytes plus one for validity
             # and both host and device storage for bounds and results.
             var limit = first + 1
             while limit < rows:
                 var span = Int(pairs[2 * limit + 1] - pairs[2 * first])
                 if (
                     budget >= 0
-                    and 5 * span + 48 * (limit - first + 1) + 1 > budget - live
+                    and (9 if wide else 5) * span + 48 * (limit - first + 1) + 1
+                    > budget - live
                 ):
                     break
                 limit += 1
-            var page = _page(
-                scope,
-                source,
-                pairs,
-                first,
-                limit,
-                top.op,
-                zero_copy and budget < 0,
-                times,
-            )
+            var page: List[Int64]
+            if wide:
+                page = _page[DType.int64](
+                    scope,
+                    source,
+                    pairs,
+                    first,
+                    limit,
+                    top.op,
+                    zero_copy and budget < 0,
+                    times,
+                )
+            else:
+                page = _page[DType.int32](
+                    scope,
+                    source,
+                    pairs,
+                    first,
+                    limit,
+                    top.op,
+                    zero_copy and budget < 0,
+                    times,
+                )
             var started = Int(perf_counter_ns())
             for i in range(limit - first):
                 var count = page[2 * i + 1]
                 var value = page[2 * i]
                 if top.op == SUM:
                     valid.append(count >= Int64(top.min_count))
-                    sums.append(value)
+                    integers.append(value)
+                elif wide:
+                    valid.append(count > 0)
+                    integers.append(value)
                 elif top.op == MEAN:
                     valid.append(count > 0)
                     means.append(
@@ -380,8 +414,11 @@ def execute_dynamic_ranges(
                     extrema.append(Int32(value))
             times.finish_ns += Int(perf_counter_ns()) - started
             first = limit
-        if top.op == SUM:
-            columns.append(Series(expr._name, Column[Int64](sums^, valid)))
+        if top.op == SUM or wide:
+            var result = Series(expr._name, Column[Int64](integers^, valid))
+            if logical.is_temporal():
+                result = result.with_dtype(logical)
+            columns.append(result^)
         elif top.op == MEAN:
             columns.append(Series(expr._name, Column[Float64](means^, valid)))
         else:

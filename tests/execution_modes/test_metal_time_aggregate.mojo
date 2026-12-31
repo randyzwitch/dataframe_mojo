@@ -662,3 +662,101 @@ def test_metal_calendar_ranges_variable_days_and_clamped_offsets() raises:
         assert_true(
             execute_time_aggregate(mixed)[0].equals(mixed.collect(engine="cpu"))
         )
+
+
+# requires: metal
+def test_metal_dynamic_temporal_extrema() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var base = _clock_frame()
+    var v = col("event")
+    var fields: List[Expr] = [
+        v.min().alias("earliest"),
+        v.max().alias("latest"),
+        col("v").sum().alias("total"),
+    ]
+    for dtype in [
+        DataType.DATE,
+        DataType.duration("us"),
+        DataType.datetime("ns", "America/New_York"),
+        DataType.TIME,
+        DataType.INT64,
+    ]:
+        var early = Int64(1) if dtype.is_time() else Int64(-17)
+        var late = Int64(123) if dtype.is_date() else Int64(9000000001)
+        if dtype == DataType.INT64:
+            early = Int64.min
+            late = Int64.max
+        var event = (
+            Series(
+                "event",
+                Column[Int64](
+                    [0, late, early, 12, 0, 7, early],
+                    [True, True, True, False, True, False, True],
+                ),
+            )
+            .slice(1, 6)
+            .with_dtype(dtype)
+        )
+        var frame = DataFrame(
+            [
+                base.column("t"),
+                base.column("v"),
+                event^,
+                Series("g", Column[Int32]([2, 1, 2, 2, 1, 2])),
+            ]
+        )
+        for period in ["2ms", "4ms"]:
+            var query = (
+                frame.lazy()
+                .group_by_dynamic("t", "2ms", period=period)
+                .agg(fields)
+            )
+            assert_true(Bool(plan_time_aggregate(query)), dtype.name())
+            var expected = query.collect(engine="cpu")
+            for mapped in [False, True]:
+                var got = execute_time_aggregate(query, mapped)[0].copy()
+                assert_true(got.equals(expected), dtype.name())
+                assert_true(got.column("earliest").dtype() == dtype)
+                assert_true(got.column("latest").dtype() == dtype)
+            var result, report = query.profile(
+                accelerator=MetalRuntime(memory_limit_bytes=96)
+            )
+            assert_true(result.equals(expected))
+            var last = report.height() - 1
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(
+                report.item(last, "gpu_completed_launches").int64() >= 3
+            )
+            assert_true(report.item(last, "peak_reserved_bytes").int64() <= 96)
+        var grouped = (
+            frame.lazy()
+            .group_by_dynamic("t", "2ms", period="4ms", group_by="g")
+            .agg(fields)
+        )
+        assert_true(
+            execute_time_aggregate(grouped)[0].equals(
+                grouped.collect(engine="cpu")
+            )
+        )
+        var empty = (
+            frame.clear().lazy().group_by_dynamic("t", "2ms").agg(fields)
+        )
+        assert_true(
+            execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
+        )
+        var unsupported = (
+            frame.lazy().group_by_dynamic("t", "2ms", period="4ms").agg(v.sum())
+        )
+        assert_false(Bool(plan_time_aggregate(unsupported)))
+
+    var grid = (
+        base.lazy()
+        .group_by_dynamic("t", "1mo", period="2mo")
+        .agg(col("t").max().alias("last_seen"))
+    )
+    assert_true(
+        execute_time_aggregate(grid)[0].equals(grid.collect(engine="cpu"))
+    )
