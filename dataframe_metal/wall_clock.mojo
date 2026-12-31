@@ -19,16 +19,23 @@ struct ZoneRanges(Copyable, Movable):
 
 
 def _boundary(
-    mut table: List[Int64], zone: TimeZone, t: Int64, lower: Int64, upper: Int64
+    mut table: List[Int64],
+    zone: TimeZone,
+    t: Int64,
+    lower: Int64,
+    upper: Int64,
+    include_save: Bool,
 ):
     if t > lower and t <= upper and t > table[len(table) - 2]:
         var offset = zone.offset_at(t)
-        if offset != table[len(table) - 1]:
+        if include_save or offset != table[len(table) - 1]:
             table.append(t)
             table.append(offset)
 
 
-def _ranges(name: String, lo: Int64, hi: Int64) raises -> Optional[ZoneRanges]:
+def _ranges(
+    name: String, lo: Int64, hi: Int64, include_save: Bool = False
+) raises -> Optional[ZoneRanges]:
     if "/" not in name and name != "UTC" and not _fixed_offset(name):
         return None
     var zone: TimeZone
@@ -56,7 +63,7 @@ def _ranges(name: String, lo: Int64, hi: Int64) raises -> Optional[ZoneRanges]:
     var last = Int64.min
     for t in zone._times:
         last = t
-        _boundary(table, zone, t, lo, hi)
+        _boundary(table, zone, t, lo, hi, include_save)
     if zone._dst >= 0 and zone._std >= 0 and hi >= last:
         # Mirror TimeZone._rule_type. The rule year is taken in standard
         # time. Clip both transition instants to that year, including a
@@ -74,19 +81,38 @@ def _ranges(name: String, lo: Int64, hi: Int64) raises -> Optional[ZoneRanges]:
             if a > b:
                 swap(a, b)
             if jan > last:
-                _boundary(table, zone, jan, lo, hi)
+                _boundary(table, zone, jan, lo, hi, include_save)
             if a > max(jan, last) and a < next:
-                _boundary(table, zone, a, lo, hi)
+                _boundary(table, zone, a, lo, hi, include_save)
             if b > max(jan, last) and b < next:
-                _boundary(table, zone, b, lo, hi)
+                _boundary(table, zone, b, lo, hi, include_save)
+    if include_save:
+        # Calendar shifts need the DST saving at both the source and
+        # candidate instants, even when a type change kept the UTC offset.
+        # Append parallel (instant, saving) pairs for the same binary search.
+        var stop = len(table)
+        for i in range(len(zone._candidates), stop, 2):
+            var instant = table[i]
+            var save = zone.save_at(instant)
+            if save < -86400 or save > 86400:
+                return None
+            table.append(instant)
+            table.append(save)
     return ZoneRanges(table^, len(zone._candidates), 0, 0)
 
 
 def zone_ranges(
-    source: Series, name: String, options: String, *, source_only: Bool = False
+    source: Series,
+    name: String,
+    options: String,
+    *,
+    source_only: Bool = False,
+    month_shift: Bool = False,
 ) raises -> Optional[ZoneRanges]:
     var rate = source.dtype().per_second()
-    var margin = rate * 172800
+    # The local calendar day moves by at most 30 days. Also allow
+    # both UTC offsets, a daylight adjustment and the gap probe.
+    var margin = rate * Int64(34 * 86400 if month_shift else 172800)
     var lo = Int64.max
     var hi = Int64.min
     if len(source):
@@ -105,10 +131,12 @@ def zone_ranges(
     # offsets. Check tick arithmetic above and cover every lookup here.
     var original = source.dtype().time_zone()
     var pad = Int64(172800 if original else 86400)
+    if month_shift:
+        pad = 34 * 86400
     lo = lo // rate - pad
     hi = hi // rate + pad
     if source_only:
-        return _ranges(original, lo, hi)
+        return _ranges(original, lo, hi, month_shift)
     var target = _ranges(name if name else String("UTC"), lo, hi)
     if not target:
         return None
