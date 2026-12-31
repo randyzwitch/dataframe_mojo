@@ -424,8 +424,15 @@ the original left labels, timestamp resolution and timezone.
 Use equal period and stride, the default offset and left closure and
 labels. The clock must be sorted within each group and contain no nulls.
 Calendar planning visits at most 65,536 periods per group, including
-empty periods. Noncontiguous boundaries, overlapping windows and fixed
-elapsed intervals on zoned clocks such as `24h` stay on CPU.
+empty periods. Noncontiguous boundaries, overlapping windows and mixed
+calendar and elapsed intervals stay on CPU.
+
+For an elapsed interval such as `24h`, the first label aligns to the
+local clock. Later labels advance by the interval in UTC ticks. After
+a spring change a 24-hour window starting at local midnight can end at
+01:00 the next morning. Hourly windows keep both copies of a repeated
+hour. The host skips unoccupied intervals directly, so a gap of years
+between observations does not require visiting every millisecond.
 
 ### Named time zones
 

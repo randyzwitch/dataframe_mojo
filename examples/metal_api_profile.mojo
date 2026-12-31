@@ -2464,6 +2464,14 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check(
+        "bucket_elapsed_day",
+        zoned_observations.lazy().group_by_dynamic("t", "24h").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_elapsed_hour",
+        zoned_observations.lazy().group_by_dynamic("t", "1h").agg(x.mean()),
+    )
+    fails += check(
         "bucket_zoned_day",
         zoned_observations.lazy().group_by_dynamic("t", "1d").agg(x.sum()),
     )

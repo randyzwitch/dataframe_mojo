@@ -321,7 +321,21 @@ def test_metal_calendar_dynamic_daylight_and_month_groups() raises:
                 )
             # An elapsed 24 hours has a different meaning around DST.
             var fixed = frame.lazy().group_by_dynamic("t", "24h").agg(v.sum())
-            assert_false(Bool(plan_time_aggregate(fixed)))
+            assert_true(Bool(plan_time_aggregate(fixed)))
+            var elapsed = execute_time_aggregate(fixed)[0].copy()
+            assert_true(elapsed.equals(fixed.collect(engine="cpu")))
+            # Spring's next local midnight still belongs to the first
+            # 24-hour bucket. In autumn the last tick of the first day
+            # is already in the second 24-hour bucket.
+            assert_equal(elapsed.height(), 2 if autumn else 1)
+            assert_equal(
+                elapsed.item(0, "v").int64(), Int64(7 if autumn else 95)
+            )
+            if autumn:
+                assert_equal(
+                    elapsed.item(1, "t").to_physical(), begin + 86400 * rate
+                )
+                assert_equal(elapsed.item(1, "v").int64(), Int64(88))
             var blank = (
                 frame.clear().lazy().group_by_dynamic("t", "1d").agg(measures)
             )
@@ -357,3 +371,61 @@ def test_metal_calendar_dynamic_daylight_and_month_groups() raises:
             frame.take([1, 0]).lazy().group_by_dynamic("t", "1mo").agg(v.sum())
         )
         assert_false(Bool(plan_time_aggregate(unsorted)))
+
+
+# requires: metal
+def test_metal_dynamic_elapsed_sparse_and_repeated_hours() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var x = col("v")
+    for zone in ["America/New_York", "Australia/Lord_Howe", "+05:45"]:
+        var dtype = DataType.datetime("ms", zone)
+        var frame = DataFrame(
+            [
+                Series(
+                    "t",
+                    Column[Int64](
+                        [
+                            -1,
+                            0,
+                            1,
+                            1710053999999,
+                            1710054000000,
+                            1730611800000,
+                            1730615400000,
+                            1730615400000,
+                        ]
+                    ),
+                ).with_dtype(dtype),
+                Series("v", Column[Int32]([1, 2, 4, 8, 16, 32, 64, 128])),
+            ]
+        )
+        for period in ["1ms", "15m", "1h", "24h", "168h"]:
+            var query = frame.lazy().group_by_dynamic("t", period).agg(x.sum())
+            assert_true(Bool(plan_time_aggregate(query)))
+            var expected = query.collect(engine="cpu")
+            var profile = query.profile(accelerator=runtime)
+            assert_true(profile[0].equals(expected), zone + " " + period)
+            assert_equal(profile[0].column("t").dtype(), dtype)
+            var last = profile[1].height() - 1
+            assert_equal(
+                profile[1].item(last, "result_device").string(), "metal"
+            )
+            assert_true(
+                profile[1].item(last, "gpu_completed_launches").int64() > 0
+            )
+            if zone == "America/New_York" and period == "1h":
+                var final = profile[0].height() - 1
+                assert_equal(profile[0].item(final - 1, "v").int64(), Int64(32))
+                assert_equal(profile[0].item(final, "v").int64(), Int64(192))
+                assert_equal(
+                    profile[0].item(final - 1, "t").to_physical(),
+                    Int64(1730610000000),
+                )
+                assert_equal(
+                    profile[0].item(final, "t").to_physical(),
+                    Int64(1730613600000),
+                )
+        var mixed = frame.lazy().group_by_dynamic("t", "1d1h").agg(x.sum())
+        assert_false(Bool(plan_time_aggregate(mixed)))
