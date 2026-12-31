@@ -701,3 +701,114 @@ def test_metal_resident_grouped_selection_moments() raises:
     var zero = ResidentFrame(frame.clear(), memory_limit_bytes=0)
     assert_true(zero.filter(keep).group_by("k").agg(fields).equals(empty))
     assert_equal(zero.transfers()[2], 0)
+
+
+# requires: metal
+def test_metal_resident_grouped_conditional_values() raises:
+    from dataframe import when, StringColumn
+
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32]([2, 2, 2, 1, 1, 1])),
+            Series(
+                "p",
+                Column[Int32](
+                    [0, 1, 0, 1, 1, 0], [True, True, True, True, True, False]
+                ),
+            ),
+            Series("v", Column[Int64]([Int64.max, 1, 4, 2, 3, 6])),
+            Series("w", Column[Int64]([2, 3, 4, 5, 6, 7])),
+            Series("s", StringColumn(["a", "a", "b", "a", "a", "a"])),
+        ]
+    )
+    var p = col("p")
+    var v = col("v")
+    var w = col("w")
+    var keep = col("s").str().starts_with("a")
+    var simple = when(p > 0).then(v + 1).otherwise(0)
+    var general = when(p > 0).then((v + w) * v).otherwise(0)
+    var bad = when(p == 0).then(v + 1).otherwise(0)
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        var grouped = snapshot.filter(keep).group_by("k", maintain_order=True)
+        for value in [simple.copy(), general.copy()]:
+            var fields: List[Expr] = [
+                value.sum().alias("sum"),
+                value.max().alias("high"),
+                value.count().alias("count"),
+                v.len().alias("rows"),
+                value.var(0).alias("variance"),
+            ]
+            var expected = (
+                frame.lazy()
+                .filter(keep)
+                .group_by("k", maintain_order=True)
+                .agg(fields)
+                .collect(engine="cpu")
+            )
+            var before = snapshot.transfers()[2]
+            var actual = grouped.agg(fields)
+            assert_equal(snapshot.transfers()[2] - before, 5)
+            for name in actual.columns():
+                if name == "variance":
+                    for row in range(actual.height()):
+                        assert_true(
+                            abs(
+                                actual.item(row, name).float64()
+                                - expected.item(row, name).float64()
+                            )
+                            < 1e-10
+                        )
+                else:
+                    assert_true(
+                        actual.column(name).equals(expected.column(name)), name
+                    )
+            assert_equal(snapshot.memory_info().live_reserved, live)
+        with assert_raises(contains="checked-value"):
+            _ = grouped.agg(bad.count())
+        assert_equal(snapshot.memory_info().live_reserved, live)
+        assert_equal(
+            grouped.agg(simple.sum().alias("total")).item(0, "total").int64(),
+            Int64(2),
+        )
+
+
+# requires: metal
+def test_metal_resident_grouped_typed_values() raises:
+    from dataframe import DataType
+
+    var frame = DataFrame(
+        [
+            Series("key", Column[Int32]([1, 2, 1, 2, 3, 3])),
+            Series("n", Column[Int32]([3, 7, 2, 5, 8, 3])),
+            Series("w", Column[Int64]([5, 6, 7, 8, 9, 10])),
+            Series("big", Column[Int64]([3, 4, 5, 6, Int64.max, Int64.min])),
+        ]
+    )
+    var x = col("n").cast(DataType.INT64) * col("w")
+    var narrow = col("big").cast(DataType.INT32, strict=False)
+    var fields: List[Expr] = [
+        x.sum().alias("total"),
+        x.min().alias("low"),
+        x.max().alias("high"),
+        narrow.sum().alias("sum"),
+        narrow.count().alias("count"),
+        narrow.null_count().alias("missing"),
+    ]
+    var expected = (
+        frame.lazy()
+        .group_by("key", maintain_order=True)
+        .agg(fields)
+        .collect(engine="cpu")
+    )
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var grouped = snapshot.group_by("key", maintain_order=True)
+    var result = grouped.agg(fields)
+    assert_true(result.equals(expected))
+    assert_equal(result.item(2, "missing").int64(), Int64(2))
+    with assert_raises(contains="checked-value"):
+        _ = grouped.agg(col("big").cast(DataType.INT32).count())
+    assert_equal(snapshot.memory_info().live_reserved, live)
+    assert_true(grouped.agg(fields).equals(expected))
