@@ -3,12 +3,14 @@ from std.atomic import Atomic
 from std.memory import Pointer, bitcast
 from ...group_key_format import (
     EXTENDED_KEY,
+    TEXT_KEY,
     INT8_TAG,
     INT16_TAG,
     float_key_word,
 )
 from .multi_reduce import Bytes, read_integer
 from .filter_sum import _valid
+from .resident_text import BYTE_POSITION, MISSING_BYTE_RANGE
 from .group_hash import _key_hash, NO_GROUP
 from .group_state import atomic_or
 from ...group_layout import (
@@ -35,10 +37,43 @@ def _key_buffer(
 
 
 @always_inline
-def _key_valid(bits: Bytes, descriptor: UInt64, row: Int) -> Bool:
+def _key_valid[
+    translated: Bool = False
+](bits: Bytes, descriptor: UInt64, row: Int) -> Bool:
+    comptime if not translated:
+        if descriptor == TEXT_KEY:
+            return not Bool(
+                bits.unsafe_bitcast[UInt32]()[unsafe_offset=row]
+                & MISSING_BYTE_RANGE
+            )
     return (
         _valid(bits, UInt32(descriptor >> 2), row) if descriptor & 2 else True
     )
+
+
+@always_inline
+def _text_hash(values: Bytes, offsets: Bytes, row: Int) -> UInt32:
+    var entries = offsets.unsafe_bitcast[UInt32]()
+    var start = Int(entries[unsafe_offset=row])
+    var end = Int(entries[unsafe_offset=row + 1] & BYTE_POSITION)
+    var value = UInt32(2166136261)
+    for at in range(start, end):
+        value = (value ^ UInt32(values[unsafe_offset=at])) * UInt32(16777619)
+    return value
+
+
+@always_inline
+def _text_equal(values: Bytes, offsets: Bytes, left: Int, right: Int) -> Bool:
+    var entries = offsets.unsafe_bitcast[UInt32]()
+    var a = Int(entries[unsafe_offset=left])
+    var b = Int(entries[unsafe_offset=right])
+    var width = Int(entries[unsafe_offset=left + 1] & BYTE_POSITION) - a
+    if width != Int(entries[unsafe_offset=right + 1] & BYTE_POSITION) - b:
+        return False
+    for j in range(width):
+        if values[unsafe_offset=a + j] != values[unsafe_offset=b + j]:
+            return False
+    return True
 
 
 @always_inline
@@ -127,13 +162,19 @@ def tuple_hash[
         if key < Int(metadata[unsafe_offset=11]):
             var descriptor = metadata[unsafe_offset=12 + key]
             var bits = _key_buffer(key, b0, b1, b2, b3)
-            var valid = _key_valid(bits, descriptor, row)
+            var valid = _key_valid[translated](bits, descriptor, row)
             var part = UInt32(0xD1B5_4A35)
             if valid:
                 var values = _key_buffer(key, k0, k1, k2, k3)
-                part = _key_hash(
-                    _tuple_value[translated](values, descriptor, row, metadata)
-                ) ^ UInt32(0xA24B_AED5)
+                if not translated and descriptor == TEXT_KEY:
+                    part = _text_hash(values, bits, row)
+                else:
+                    part = _key_hash(
+                        _tuple_value[translated](
+                            values, descriptor, row, metadata
+                        )
+                    )
+                part ^= UInt32(0xA24B_AED5)
             hashed = (hashed ^ part) * UInt32(0x9E37_79B9)
             hashed ^= hashed >> 16
     return hashed
@@ -159,13 +200,16 @@ def tuple_equal[
         if key < Int(metadata[unsafe_offset=11]):
             var descriptor = metadata[unsafe_offset=12 + key]
             var bits = _key_buffer(key, b0, b1, b2, b3)
-            var lv = _key_valid(bits, descriptor, left)
-            var rv = _key_valid(bits, descriptor, right)
+            var lv = _key_valid[translated](bits, descriptor, left)
+            var rv = _key_valid[translated](bits, descriptor, right)
             if lv != rv:
                 return False
             if lv:
                 var values = _key_buffer(key, k0, k1, k2, k3)
-                if _tuple_value[translated](
+                if not translated and descriptor == TEXT_KEY:
+                    if not _text_equal(values, bits, left, right):
+                        return False
+                elif _tuple_value[translated](
                     values, descriptor, left, metadata
                 ) != _tuple_value[translated](
                     values, descriptor, right, metadata

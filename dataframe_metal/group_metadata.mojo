@@ -1,5 +1,6 @@
 """Scalar metadata for one contiguous bounded hash aggregation scan."""
 from .group_keys import tuple_descriptor
+from .group_key_format import TEXT_KEY_TAG, TEXT_KEY, TEXT_COUNT_FLAG
 from std.memory import bitcast
 from dataframe import DataType
 from dataframe.expr import COL, MIN, MAX
@@ -53,6 +54,8 @@ def group_metadata(
         if value.left_input >= 0:
             ref input = inputs[value.left_input]
             words[base + 3] |= UInt64(input.nullable)
+            if input.tag == TEXT_KEY_TAG:
+                words[base + 3] |= UInt64(TEXT_COUNT_FLAG)
             words[base + 4] = UInt64(input.bit_offset)
         if value.right_input >= 0:
             ref input = inputs[value.right_input]
@@ -102,6 +105,14 @@ def general_group_metadata(
         if keys[i].rows != keys[0].rows:
             raise Error("Metal general group key lengths do not match")
         ref key = keys[i]
+        if key.tag == TEXT_KEY_TAG:
+            if plan.keys.dtypes[i] not in [
+                DataType.STRING,
+                DataType.BINARY,
+            ] or len(key.bits) != 4 * (key.rows + 1):
+                raise Error("Invalid resident byte key directory")
+            words[12 + i] = TEXT_KEY
+            continue
         words[12 + i] = tuple_descriptor(
             plan.keys.dtypes[i],
             key.tag,

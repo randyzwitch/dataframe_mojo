@@ -414,11 +414,20 @@ var result = by_store.agg([
 
 A grouped view retains the original device columns and any mapped input
 owners. Group on one to four Boolean, integer, Float16, Float32, Float64,
-temporal, Decimal32, Decimal64, categorical or enum columns. Each key keeps
+temporal, Decimal32, Decimal64, categorical, enum, String or Binary columns.
+Each key keeps
 its logical dtype, including the time zone, decimal scale or dictionary.
 The grouping kernel treats both signs of zero as equal and emits one
 canonical NaN key. Only settled dictionaries with unique labels qualify.
 An out-of-range code in a selected group raises an error.
+
+For example, group sales by city with
+`snapshot.group_by("city", maintain_order=True).agg(col("sales").sum())`.
+Metal reads the retained offsets and bytes directly. Equal hashes still
+require byte-for-byte equality, including embedded zeros. Nulls and empty
+values form different groups. The scan can mix text and fixed-width keys
+without building a row-sized encoding table. It gathers offsets and bytes
+only for the winning key rows.
 
 Key equality uses the physical storage of the column. This does not
 enable arithmetic on categorical codes or temporal ticks. The numeric

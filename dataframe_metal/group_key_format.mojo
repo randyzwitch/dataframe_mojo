@@ -20,6 +20,11 @@ comptime KEY_TYPES: Array[DType, 12] = [
 comptime INT8_TAG = 10
 comptime INT16_TAG = 11
 comptime EXTENDED_KEY = UInt64(1) << 63
+# Only contiguous resident group keys use a byte payload and a UInt32
+# directory in place of the ordinary value and validity buffers.
+comptime TEXT_KEY_TAG = 12
+comptime TEXT_KEY = EXTENDED_KEY | (UInt64(TEXT_KEY_TAG) << 34) | UInt64(2)
+comptime TEXT_COUNT_FLAG = UInt32(4)
 
 
 @always_inline
