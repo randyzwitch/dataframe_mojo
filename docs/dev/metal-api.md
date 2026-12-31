@@ -91,8 +91,16 @@ up to 256 bytes. Metal finds non-overlapping matches. The host inserts
 the corresponding UTF-8 bytes, propagating nulls even on rows without a
 match. Source and replacement chunks can have different boundaries.
 The existing 1 MiB expansion bound per window uses the widest replacement
-in the input. Computed arguments and regex capture
-expansion with a column of replacement values stay on CPU.
+in the input.
+
+For a fixed regex such as `replace_all("(a+)", col("template"))`,
+the host parses the row templates and requests only the capture groups
+they reference. Metal finds the non-overlapping matches and captures.
+The host expands each template with those spans, preserving nulls,
+optional groups, named references and escaped dollars. The same
+64-instruction program limit and 256-byte input pattern and template
+limits apply. Empty literal patterns also use this path. Computed
+replacement expressions and unsupported programs stay on CPU.
 
 The three new overloads of `list` in [#2406](https://github.com/randyzwitch/dataframe_mojo/pull/2406)
 can construct a list from two direct Int32 columns on Metal. Pass two names,
@@ -113,7 +121,7 @@ cover seven callback overloads, frame clearing and column insertion, list
 offset construction and fixed-array retagging. A CPU result with no device
 submission is expected for these standalone operations. Arithmetic on Float64 logarithms,
 arbitrary regexes, general zoned calendar operations,
-unrestricted device-resident pipelines and disk spilling for grouped GPU joins remain
+unrestricted device-resident pipelines and spilling standalone GPU group tables remain
 outside the verified routes.
 
 ## What can reach a kernel
@@ -128,8 +136,9 @@ The tests linked below are representative contracts for each family.
 The table uses *device tensor exchange* for passing existing device
 allocations between libraries. To send a CPU feature matrix to a Metal
 consumer, [export a DLPack copy](feature-matrix.md#metal-dlpack-export).
-The provider allocates a new buffer. Importing device tensors and exporting
-a resident frame directly remain outside these routes.
+The provider allocates a new buffer. In the reverse direction,
+[import a synchronized Metal buffer](feature-matrix.md#metal-dlpack-import)
+into owned dataframe columns. Direct resident exchange remains unsupported.
 
 | Workload | Candidate shape | Common boundary | Planner and test |
 |---|---|---|---|
@@ -147,7 +156,7 @@ a resident frame directly remain outside these routes.
 | Sequential features | Integer fixed-row sums and means, plus [Float16, Float32 and Float64](metal-memory.md#floating-point-rolling-sums-and-means) including multi-level windows. [Native rolling extrema](#rolling-minimum-and-maximum). [Native rolling order statistics](#rolling-medians-quantiles-and-ranks) on fixed rows or sorted clocks. | General partitioning, arbitrary calendar windows and weights | [Rolling](../../dataframe_metal/row_rolling_plan.mojo) · [fixed tests](../../tests/execution_modes/test_metal_row_rolling.mojo) · [time tests](../../tests/execution_modes/test_metal_rolling_by.mojo) |
 | Reusing data | Eligible UTF-8, binary, numeric and null tests can share a selection for [numeric summaries](metal-memory.md#text-filtered-summaries) directly. Compatible filters and projections can also feed retained reductions. Explicit snapshots also support repeated queries | Arbitrary chains, incompatible layouts and general reuse across separate collections | [Retention](../../dataframe_metal/retained_placement.mojo) · [tests](../../tests/execution_modes/test_metal_retained_groups.mojo) |
 | Text, temporal and nested data | Plain and dictionary-backed string grouping, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
-| Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers, bounded device allocations, [disk-backed sort merges](metal-memory.md#device-limited-ordering) and [join ranges](metal-memory.md#duplicate-key-joins) | Device tensor exchange, spilling grouped join state and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
+| Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers, bounded device allocations, [disk-backed sort merges](metal-memory.md#device-limited-ordering) and [join ranges](metal-memory.md#duplicate-key-joins) | Device tensor exchange, spilling standalone group tables and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
 
 For equality joins on ordinary String columns, the host assigns IDs by
 exact UTF-8 bytes across both inputs. Metal matches the IDs. Empty strings
@@ -224,6 +233,7 @@ decoding occur on the CPU.
 | Resident text filters | [Snapshot filtering](metal-resident.md#filtering-resident-text) uses packed String and Binary buffers for selection, pages, numeric Top-K and [shared summaries](metal-resident.md#sharing-a-selection-across-summaries). | Up to 16 terms with AND, OR and NOT. All live summary masks must fit in full. |
 | Resident selection indices | `ResidentFrame.selected_indices()` returns selected original row positions in source order [#1998](https://github.com/randyzwitch/dataframe_mojo/pull/1998). Unfiltered snapshots return identity indices without a launch. | Opt-in resident methods are outside the CPU inventory. |
 | Rolling extrema | Fixed-size `rolling_min` and `rolling_max` [#2000](https://github.com/randyzwitch/dataframe_mojo/pull/2000) scan valid values in trailing or centered windows. | A single signed or unsigned integer field through 64 bits [#2006](https://github.com/randyzwitch/dataframe_mojo/pull/2006) with an unweighted width from 1 to 2,147,483,647 rows. |
+| Join followed by grouping | [Bounded match replay](metal-memory.md#grouping-join-results) feeds a common GPU group table and preserves first-seen key order. | Non-streaming inner joins, one or two Int32 or Int64 grouping keys, and up to four Int32, Int64 or Float32 fields for sum, mean, minimum, maximum, count, null count and length. Oversized selections are partitioned by key. One table and its input page must fit. |
 | As-of joins | Metal searches ordered right keys for backward and forward matches [#2002](https://github.com/randyzwitch/dataframe_mojo/pull/2002) and nearest matches [#2010](https://github.com/randyzwitch/dataframe_mojo/pull/2010) with optional tolerance [#2004](https://github.com/randyzwitch/dataframe_mojo/pull/2004). The host gathers payloads. | One signed or unsigned integer through 64 bits, Float16, Float32, Float64, Date, Datetime or Duration search key. See [grouped and unordered inputs](metal-memory.md#as-of-joins) for nulls, stable indexing and storage. |
 | Tied ranks | Metal sorts tickets. Host tie detection and scatter implement average, dense, minimum and maximum ranks [#2003](https://github.com/randyzwitch/dataframe_mojo/pull/2003). | One eligible key. Ties use CPU equality, including NaNs and signed zeros. |
 | Boolean text features | A direct literal prefix, suffix or containment projection returns nullable Booleans [#2005](https://github.com/randyzwitch/dataframe_mojo/pull/2005). Decoded string filters retain the dictionary in placement probes [#2009](https://github.com/randyzwitch/dataframe_mojo/pull/2009). | Dictionary code matching applies to filters. General regex remains on CPU. |

@@ -3129,9 +3129,12 @@ def check_partitions() raises -> Int:
         ),
     )
     fails += check(
-        "row_regex_replace_cpu",
+        "row_regex_replace",
         row_text.lazy().select(body_text.replace_all("a+", part_text)),
-        False,
+    )
+    fails += check(
+        "row_regex_template",
+        row_text.lazy().select(body_text.replace("([a-z])", part_text)),
     )
     fails += check(
         "regex_large_program_cpu",

@@ -217,6 +217,8 @@ def contracts():
             "tests.execution_modes.test_metal_resident",
         "test_metal_regex_replace_templates":
             "tests.execution_modes.test_metal_text_replace",
+        "test_metal_regex_replacement_column":
+            "tests.execution_modes.test_metal_text_replace",
         "test_metal_regex_replace_budget":
             "tests.execution_modes.test_metal_text_replace",
         "test_metal_list_concat_slices_and_nulls":
@@ -270,6 +272,18 @@ def contracts():
         "test_metal_plain_text_membership_windows":
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_plain_text_joins_share_ids_across_chunks":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_partitions_nullable_wide_keys":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_selected_mixed_group_statistics":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_surpasses_one_table":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_spills_and_replays_tickets":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_retries_in_join_order":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_spilled_text_build_and_empty":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_string_domain_windows":
             "tests.execution_modes.test_metal_equijoin",

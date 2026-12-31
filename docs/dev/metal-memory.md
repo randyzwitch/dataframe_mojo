@@ -676,10 +676,62 @@ bounded intermediate storage. It needs space for one probe slice's file,
 at most four bytes per build row plus 20 bytes per probe in that slice
 per build slice. Both input frames, the final columns and a full join's
 matched build bitmap still need host memory. There is a UInt32 output
-limit. Grouped consumers still require both inputs' codes and the complete
-ticket vectors. See the
+limit. See the
 [batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
 and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
+
+## Grouping join results
+
+For an eligible inner join followed immediately by a grouped reduction,
+the unlimited path reads both original inputs through row indices.
+A finite device budget enables [paged replay](../../dataframe_metal/join_group_pages.mojo).
+The same join windows used for materialized output produce validated
+pairs in join order. A single page stays in memory. Larger selections
+use two anonymous files, four bytes per match on each side. This is in
+addition to any match-range file used during the join.
+
+After the join releases its buffers, the host gathers just the referenced
+keys and measurements from up to 4,096 pairs at a time. The page size
+decreases with the budget and number of inputs. Each page updates the
+same GPU group table, including exact Float32 sum bins. The earliest
+position for each group is relative to the entire join. Replaying those
+positions recovers the group labels in first-seen order.
+
+Retained selections and grouped inner joins share the same reduction
+kernels. A measurement can supply a sum, mean, minimum, maximum, count,
+null count and length. The host divides the wide total by the valid
+count for a mean. An all-null group has a null mean and null extrema.
+A sum below its minimum count is null even when the mean is valid.
+
+Int64 extrema require a second pass over the same rows. Metal first
+finds the winning signed high words, then compares unsigned low words
+only for matching high words. This can double page reads and uploads.
+The second pass looks up existing groups and leaves counts and sums
+unchanged. Ambiguous Float32 rounding, NaN payloads and signed-zero
+ties follow the same CPU adjudication rules as ordinary grouping.
+
+The first table has up to 64 slots. If that fills, the reducer clears the
+partial state, doubles capacity and replays the input, up to the largest
+table that fits alongside a page. Each table supports at most 65,536
+distinct groups. If a larger table would exceed either limit, the host
+partitions the tickets and runs a fresh table for each part.
+
+A partition boundary uses a differing bit of an integer key or its
+validity. Equal keys always go to the same child, including nulls.
+This avoids splitting a sum across parts or merging rounded results.
+Children record the original join position alongside both tickets,
+using 12 bytes per pair when spilled. The smaller child runs first.
+The host restores first-seen order by sorting one position per output
+group. This also works when the total number of groups exceeds one
+table's limit.
+
+The joined row count must be less than Int32.max. The host needs both
+input frames, the final results and their ordering, and disk space for
+temporary tickets. Partitioning can repeat I/O and GPU uploads. While
+splitting, the old files can coexist with both new ones. The budget
+must still hold one table slot, one input page and dispatch metadata.
+These limits apply to grouped inner joins. Standalone grouping has its
+own limits.
 
 ## Diagnosing a rejected readback
 
