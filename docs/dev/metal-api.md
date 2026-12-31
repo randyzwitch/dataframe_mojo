@@ -136,8 +136,9 @@ The tests linked below are representative contracts for each family.
 The table uses *device tensor exchange* for passing existing device
 allocations between libraries. To send a CPU feature matrix to a Metal
 consumer, [export a DLPack copy](feature-matrix.md#metal-dlpack-export).
-The provider allocates a new buffer. Importing device tensors and exporting
-a resident frame directly remain outside these routes.
+The provider allocates a new buffer. In the reverse direction,
+[import a synchronized Metal buffer](feature-matrix.md#metal-dlpack-import)
+into owned dataframe columns. Direct resident exchange remains unsupported.
 
 | Workload | Candidate shape | Common boundary | Planner and test |
 |---|---|---|---|
