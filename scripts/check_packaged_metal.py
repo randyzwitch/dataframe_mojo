@@ -267,6 +267,8 @@ def contracts():
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_plain_text_joins_share_ids_across_chunks":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_reuses_build_across_probe_windows":
+            "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_streams_payload_pages":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_page_order_rejects_cross_page_errors":
