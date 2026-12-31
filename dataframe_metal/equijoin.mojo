@@ -1,7 +1,7 @@
 """Materialized integer, floating-point and coded-string equality joins on Metal."""
 
 from std.ffi import external_call
-from std.memory import Pointer
+from std.memory import ArcPointer, Pointer
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, LazyFrame, Series
@@ -314,6 +314,166 @@ def _emit_single_outer_build(
     return _read_outer_build(ctx, scope, tickets, nbuild)
 
 
+struct _PairOrder(Movable):
+    var last_row: Int
+    var last_build: Int
+
+    def __init__(out self):
+        self.last_row = -1
+        self.last_build = -1
+
+    def consume(
+        mut self,
+        probe_rows: Span[UInt32, _],
+        build_rows: Span[UInt32, _],
+        probes: Int,
+        nbuild: Int,
+        outer: Bool,
+    ) raises:
+        if len(probe_rows) != len(build_rows):
+            raise Error("Invalid Metal join ticket count")
+        for pos in range(len(probe_rows)):
+            var row = Int(probe_rows[pos])
+            if (
+                row >= probes
+                or row < self.last_row
+                or (outer and row > self.last_row + 1)
+            ):
+                raise Error("Invalid preserved equijoin ticket")
+            if row != self.last_row:
+                self.last_row = row
+                self.last_build = -1
+            var ticket = Int(build_rows[pos])
+            if ticket == Int(UInt32.max):
+                if not outer or self.last_build != -1:
+                    raise Error("Invalid null equijoin ticket")
+            elif ticket >= nbuild or ticket <= self.last_build:
+                raise Error("Invalid build equijoin ticket")
+            self.last_build = ticket
+
+    def finish(self, probes: Int, outer: Bool) raises:
+        if outer and self.last_row != probes - 1:
+            raise Error("Incomplete outer equijoin tickets")
+
+
+def _payload(
+    left: DataFrame,
+    right: DataFrame,
+    plan: EquiJoinPlan,
+    a: Span[UInt32, _],
+    b: Span[UInt32, _],
+    identity: Bool,
+) raises -> DataFrame:
+    var columns = left.select(
+        plan.left_output
+    )._columns.copy() if identity and plan.how == JOIN_LEFT else _gather(
+        left,
+        plan.left_output,
+        a,
+        probe_order=plan.how not in [JOIN_RIGHT, JOIN_FULL],
+    )
+    var extra = right.select(
+        plan.right_output
+    )._columns.copy() if identity and plan.how == JOIN_RIGHT else _gather(
+        right, plan.right_output, b, probe_order=plan.how == JOIN_RIGHT
+    )
+    if plan.how == JOIN_FULL and plan.coalesce:
+        # _join_rows appends right-only rows after all left tickets.
+        # Preserve the matched key's left payload (including NaN bits).
+        # Only gather the missing tail from the right and keep the left
+        # field metadata even when every result came from the right.
+        var split = len(a)
+        while split and a[split - 1] == UInt32.max:
+            split -= 1
+        if split < len(a):
+            var tail = List[Int](capacity=len(a) - split)
+            for i in range(split, len(a)):
+                tail.append(Int(b[i]))
+            for k in range(len(plan.left_keys)):
+                var c = left._index(plan.left_keys[k])
+                var suffix = right.column(plan.right_keys[k]).take(tail)
+                suffix._field_metadata = left._columns[c]._field_metadata
+                columns[c] = columns[c].slice(0, split).append(suffix)
+    for i in range(len(extra)):
+        columns.append(extra[i].rename(plan.right_names[i]))
+    return DataFrame(columns^, height=max(len(a), len(b)))
+
+
+struct _PayloadWindows(Movable):
+    """Gather materialized output as soon as a validated ticket page is ready."""
+
+    var left: DataFrame
+    var right: DataFrame
+    var plan: EquiJoinPlan
+    var parts: List[List[Series]]
+    var matched: List[Bool]
+    var rows: Int
+    var finish_ns: Int
+
+    def __init__(
+        out self, left: DataFrame, right: DataFrame, plan: EquiJoinPlan
+    ):
+        self.left = left.copy()
+        self.right = right.copy()
+        self.plan = plan.copy()
+        self.parts = List[List[Series]]()
+        self.matched = List[Bool]()
+        self.rows = 0
+        self.finish_ns = 0
+
+    def _append(mut self, a: Span[UInt32, _], b: Span[UInt32, _]) raises:
+        if self.rows + len(a) >= Int(UInt32.max):
+            raise Error("equijoin output exceeds UInt32 ticket capacity")
+        var frame = _payload(self.left, self.right, self.plan, a, b, False)
+        if not self.parts:
+            for _ in range(frame.width()):
+                self.parts.append(List[Series]())
+        for i in range(frame.width()):
+            self.parts[i].append(frame._columns[i].copy())
+        self.rows += len(a)
+
+    def consume(
+        mut self, probe: Span[UInt32, _], build: Span[UInt32, _]
+    ) raises:
+        var started = Int(perf_counter_ns())
+        if self.plan.how == JOIN_FULL:
+            if not self.matched:
+                self.matched = List[Bool](
+                    length=self.right.height(), fill=False
+                )
+            for ticket in build:
+                if ticket != UInt32.max:
+                    self.matched[Int(ticket)] = True
+        if self.plan.how == JOIN_RIGHT:
+            self._append(build, probe)
+        else:
+            self._append(probe, build)
+        self.finish_ns += Int(perf_counter_ns()) - started
+
+    def finish(mut self) raises -> DataFrame:
+        # The full join's missing right rows follow every left probe.
+        if self.matched:
+            var a = List[UInt32]()
+            var b = List[UInt32]()
+            for i in range(len(self.matched)):
+                if not self.matched[i]:
+                    a.append(UInt32.max)
+                    b.append(UInt32(i))
+                    if len(b) == 4096:
+                        self._append(Span(a), Span(b))
+                        a.clear()
+                        b.clear()
+            if b:
+                self._append(Span(a), Span(b))
+        var columns = List[Series](capacity=len(self.parts))
+        for parts in self.parts:
+            columns.append(Series._from_chunks(parts))
+        return DataFrame(columns^, height=self.rows)
+
+
+comptime PayloadSink = Optional[ArcPointer[_PayloadWindows]]
+
+
 def _emit_windows(
     ctx: MetalContext,
     scope: Scope,
@@ -322,19 +482,25 @@ def _emit_windows(
     order: DeviceBuffer[DType.uint32],
     probes: Int,
     total: Int,
-    width: Int,
+    var width: Int,
+    nbuild: Int,
+    outer: Bool,
+    batches: PayloadSink,
 ) raises -> Tuple[_JoinTickets, _JoinTickets]:
-    """Stream sorted ranges into their final host ticket vectors.
-
-    Prefixes refer to the whole join. Each output window can therefore
-    start inside a single probe's duplicate run. Keep the complete host
-    tickets for the payload gather, but reuse two small device buffers.
-    """
+    """Stream globally numbered ticket windows, including split duplicate runs."""
     from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
 
+    # Grouped consumers still need the complete ticket order. Materialized
+    # joins instead gather bounded pages, combining small device windows so
+    # a one-ticket budget cannot produce one output chunk per row.
+    var capacity = total
+    if batches:
+        width = min(width, 65536)
+        if width > 0:
+            capacity = min(total, max(1, 4096 // width) * width)
     if (
         width < 1
-        or checked_mul(total, 8) > scope.memory_info().process.headroom()
+        or checked_mul(capacity, 8) > scope.memory_info().process.headroom()
     ):
         raise Error(DEVICE_MEMORY_BUDGET_ERROR)
     var hold = _NativeReservation(
@@ -342,15 +508,18 @@ def _emit_windows(
     )
     var left = ctx.enqueue_create_buffer[DType.uint32](width)
     var right = ctx.enqueue_create_buffer[DType.uint32](width)
-    var a = List[UInt32](length=total, fill=UInt32.max)
-    var b = List[UInt32](length=total, fill=UInt32.max)
+    var a = List[UInt32](length=capacity, fill=UInt32.max)
+    var b = List[UInt32](length=capacity, fill=UInt32.max)
+    var validation = _PairOrder()
     try:
         for first in range(0, total, width):
             var size = min(width, total - first)
+            var offset = first % capacity
             var workers = (
                 size + JOIN_PAIRS_PER_THREAD - 1
             ) // JOIN_PAIRS_PER_THREAD
             ctx.enqueue_memset(left, UInt32.max)
+            ctx.enqueue_memset(right, UInt32.max - 1)
             ctx.enqueue_function[emit_join_pairs[JOIN_PAIRS_PER_THREAD]](
                 starts,
                 ends,
@@ -365,15 +534,20 @@ def _emit_windows(
             )
             scope.record_launches(1)
             ctx.enqueue_copy(
-                a.unsafe_ptr().unsafe_offset(first),
+                a.unsafe_ptr().unsafe_offset(offset),
                 left.create_sub_buffer[DType.uint32](0, size),
             )
             ctx.enqueue_copy(
-                b.unsafe_ptr().unsafe_offset(first),
+                b.unsafe_ptr().unsafe_offset(offset),
                 right.create_sub_buffer[DType.uint32](0, size),
             )
             scope.synchronize()
             scope.record_download(8 * size)
+            if batches and (offset + size == capacity or first + size == total):
+                var probe = Span(a)[: offset + size]
+                var build = Span(b)[: offset + size]
+                validation.consume(probe, build, probes, nbuild, outer)
+                batches.value()[].consume(probe, build)
     except error:
         try:
             scope.synchronize()
@@ -382,6 +556,9 @@ def _emit_windows(
         _ = (a^, b^, left^, right^, hold^)
         raise error^
     _ = (left^, right^, hold^)
+    if batches:
+        validation.finish(probes, outer)
+        return (_JoinTickets(), _JoinTickets())
     return (_JoinTickets(a^), _JoinTickets(b^))
 
 
@@ -396,11 +573,18 @@ def _emit(
     total: Int,
     outer: Bool,
     shared_output: Bool,
+    batches: PayloadSink = None,
 ) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     if not total:
         return (_JoinTickets(), _JoinTickets(), False)
     var live, _, limit = scope.info()
-    if sorted_build and limit >= 0 and checked_mul(total, 8) > limit - live:
+    if (
+        sorted_build
+        and limit >= 0
+        and (
+            checked_mul(total, 8) > limit - live or (batches and total > 65536)
+        )
+    ):
         var left_rows, right_rows = _emit_windows(
             ctx,
             scope,
@@ -410,7 +594,12 @@ def _emit(
             probes,
             total,
             (limit - live) // 8,
+            nbuild,
+            outer,
+            batches,
         )
+        if batches:
+            return (left_rows^, right_rows^, False)
         return _validated_pairs(
             left_rows^, right_rows^, probes, nbuild, total, outer
         )
@@ -472,24 +661,11 @@ def _validated_pairs(
 ) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     var probe_rows = probe.span()
     var build_rows = build.span()
-    var last_row = -1
-    var last_build = -1
-    for pos in range(total):
-        var row = Int(probe_rows[pos])
-        if row >= probes or row < last_row or (outer and row > last_row + 1):
-            raise Error("Invalid preserved equijoin ticket")
-        if row != last_row:
-            last_row = row
-            last_build = -1
-        var ticket = Int(build_rows[pos])
-        if ticket == Int(UInt32.max):
-            if not outer or last_build != -1:
-                raise Error("Invalid null equijoin ticket")
-        elif ticket >= nbuild or ticket <= last_build:
-            raise Error("Invalid build equijoin ticket")
-        last_build = ticket
-    if outer and last_row != probes - 1:
-        raise Error("Incomplete outer equijoin tickets")
+    var state = _PairOrder()
+    if len(probe_rows) != total or len(build_rows) != total:
+        raise Error("Invalid Metal join ticket count")
+    state.consume(probe_rows, build_rows, probes, nbuild, outer)
+    state.finish(probes, outer)
     return (probe^, build^, False)
 
 
@@ -684,6 +860,7 @@ def _sort_pairs(
     fields: Int,
     outer: Bool,
     shared_output: Bool,
+    batches: PayloadSink = None,
 ) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     var capacity = ticket_capacity(b, b)
     var reserved = _NativeReservation(scope, checked_mul(capacity, 8))
@@ -731,6 +908,7 @@ def _sort_pairs(
             total,
             outer,
             shared_output,
+            batches,
         )
     except error:
         try:
@@ -751,6 +929,7 @@ def _pairs(
     outer: Bool,
     shared_output: Bool,
     mut timings: HandoffTimings,
+    batches: PayloadSink = None,
 ) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     comptime if not METAL_TARGET:
         raise Error("Metal equijoins require an Apple compilation target")
@@ -860,6 +1039,7 @@ def _pairs(
                     fields,
                     outer,
                     shared_output,
+                    batches,
                 )
         except error:
             try:
@@ -966,6 +1146,7 @@ def _join_rows(
     mut timings: HandoffTimings,
     *,
     shared_output: Bool = False,
+    batches: PayloadSink = None,
 ) raises -> Tuple[_JoinTickets, _JoinTickets, Bool]:
     var t = Int(perf_counter_ns())
     if plan.validation:
@@ -1015,6 +1196,7 @@ def _join_rows(
                 True,
                 shared_output,
                 timings,
+                batches,
             )
         else:
             pairs = _pairs(
@@ -1027,6 +1209,7 @@ def _join_rows(
                 outer,
                 shared_output,
                 timings,
+                batches,
             )
         identity = pairs[2]
         swap(a, pairs[0])
@@ -1043,7 +1226,11 @@ def _join_rows(
             b = _JoinTickets(
                 List[UInt32](length=left.height(), fill=UInt32.max)
             )
-    if plan.how == JOIN_FULL:
+    if batches and batches.value()[].rows:
+        var elapsed = batches.value()[].finish_ns
+        timings.kernel_ns -= elapsed
+        timings.finish_ns += elapsed
+    elif plan.how == JOIN_FULL:
         t = Int(perf_counter_ns())
         # The left-outer pass preserves every left row. Append only right
         # rows absent from its emitted build tickets, keeping right input
@@ -1096,6 +1283,9 @@ def execute_equijoin(
         var left = row_scan_frame(region, plan.left_scan)
         var right = row_scan_frame(region, plan.right_scan)
         var timings = HandoffTimings()
+        var batches = PayloadSink()
+        if region._plan.device_memory_limit() >= 0:
+            batches = ArcPointer(_PayloadWindows(left, right, plan))
         var pairs = _join_rows(
             region,
             plan,
@@ -1104,43 +1294,16 @@ def execute_equijoin(
             zero_copy,
             timings,
             shared_output=zero_copy,
+            batches=batches,
         )
         var a = pairs[0].span()
         var b = pairs[1].span()
         var t = Int(perf_counter_ns())
-        var columns = left.select(plan.left_output)._columns.copy() if pairs[
-            2
-        ] and plan.how == JOIN_LEFT else _gather(
-            left,
-            plan.left_output,
-            a,
-            probe_order=plan.how not in [JOIN_RIGHT, JOIN_FULL],
-        )
-        var extra = right.select(plan.right_output)._columns.copy() if pairs[
-            2
-        ] and plan.how == JOIN_RIGHT else _gather(
-            right, plan.right_output, b, probe_order=plan.how == JOIN_RIGHT
-        )
-        if plan.how == JOIN_FULL and plan.coalesce:
-            # _join_rows appends right-only rows after all left tickets.
-            # Preserve the matched key's left payload (including NaN bits).
-            # Only gather the missing tail from the right and keep the left
-            # field metadata even when every result came from the right.
-            var split = len(a)
-            while split and a[split - 1] == UInt32.max:
-                split -= 1
-            if split < len(a):
-                var tail = List[Int](capacity=len(a) - split)
-                for i in range(split, len(a)):
-                    tail.append(Int(b[i]))
-                for k in range(len(plan.left_keys)):
-                    var c = left._index(plan.left_keys[k])
-                    var suffix = right.column(plan.right_keys[k]).take(tail)
-                    suffix._field_metadata = left._columns[c]._field_metadata
-                    columns[c] = columns[c].slice(0, split).append(suffix)
-        for i in range(len(extra)):
-            columns.append(extra[i].rename(plan.right_names[i]))
-        var result = DataFrame(columns^, height=max(len(a), len(b)))
+        var result: DataFrame
+        if batches and batches.value()[].rows:
+            result = batches.value()[].finish()
+        else:
+            result = _payload(left, right, plan, a, b, pairs[2])
         timings.finish_ns += Int(perf_counter_ns()) - t
         return (result^, timings^)
 
