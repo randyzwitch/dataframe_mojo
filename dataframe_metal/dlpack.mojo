@@ -8,7 +8,10 @@ from dataframe import Column, DataFrame, DataType, FeatureMatrix, Series
 from dataframe.io.arrow import _at, _leak, _read, _reclaim, _span
 from dataframe.io.dlpack import _Delete, _Managed
 from .accelerator.gpu.query_scope import checked_mul
-from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.target import METAL_TARGET, METAL_SIMD32
+from .accelerator.gpu.row_selection import TICKET_BLOCK
+from .resident_payload import gather_selected_into
+from .resident_predicate import ResidentPredicate, resident_predicate
 from .accelerator.gpu.typed_storage import NativeColumn, _NativeReservation
 from .resident import ResidentFrame, _new_scope
 
@@ -146,10 +149,105 @@ def export_metal_dlpack[
         return _descriptor(owner^, UInt8(8 * size_of[Scalar[D]]()))
 
 
+def _export_window(
+    snapshot: ResidentFrame, plan: ResidentPredicate, width: Int, matches: Int
+) raises -> Int:
+    # During the counting pass (width zero), only the prefix directory,
+    # mask and a placeholder ticket are needed. During the second pass,
+    # the final tensor is already charged. Masks expire before gathers.
+    var high = min(snapshot._rows, 65536)
+    var live, _, budget = snapshot._scope.info()
+    if budget < 0 or not high:
+        return high
+    var low = 0
+    var lanes = 32 if METAL_SIMD32 else 1
+    var metadata = plan.metadata()
+    while low < high:
+        var rows = low + (high - low + 1) // 2
+        var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
+        var count = min(rows, matches)
+        var fixed = 1 + 4 * (blocks + 2 + max(1, count)) + 8
+        var masks = metadata + 4 * ((rows + lanes - 1) // lanes) * plan.masks
+        var gather = count * (width + 2)
+        var needed = fixed + max(masks, gather)
+        if needed <= budget - live:
+            low = rows
+        else:
+            if rows == 1:
+                # A consumer may release a prior tensor between info()
+                # and check(). If that freed enough space, use one row.
+                _ = snapshot._scope.check(needed)
+                return 1
+            high = rows - 1
+    return low
+
+
+def _selected_length(
+    snapshot: ResidentFrame, plan: ResidentPredicate
+) raises -> Int:
+    if not snapshot._rows:
+        return 0
+    var window = _export_window(snapshot, plan, 0, 0)
+    var rows = 0
+    for start in range(0, snapshot._rows, window):
+        var size = min(window, snapshot._rows - start)
+        var tickets, hold, found = snapshot._page_tickets(
+            plan, start, size, 0, 0
+        )
+        rows += found
+        _ = (tickets^, hold^)
+    return rows
+
+
+def _export_matches[
+    D: DType
+](
+    snapshot: ResidentFrame,
+    names: List[String],
+    plan: ResidentPredicate,
+    rows: Int,
+    output: Pointer[Scalar[D], MutAnyOrigin],
+) raises:
+    var window = _export_window(snapshot, plan, size_of[Scalar[D]](), rows)
+    var written = 0
+    for start in range(0, snapshot._rows, window):
+        var size = min(window, snapshot._rows - start)
+        var tickets, hold, found = snapshot._page_tickets(
+            plan, start, size, 0, rows - written
+        )
+        if found > rows - written:
+            raise Error("Resident DLPack selection exceeded its count")
+        if found:
+            for i in range(len(names)):
+                var source = snapshot._columns[names[i]].view(start, size)
+                var flags = gather_selected_into[D](
+                    snapshot._scope,
+                    source,
+                    tickets,
+                    found,
+                    output.unsafe_offset(i * rows + written),
+                )
+                for flag in flags:
+                    if flag != 1:
+                        raise Error(
+                            "Metal DLPack requires valid selected values"
+                        )
+            written += found
+        _ = (tickets^, hold^)
+    if written != rows:
+        raise Error("Incomplete resident DLPack selection")
+
+
 def _export_columns[
     D: DType
 ](snapshot: ResidentFrame, names: List[String]) raises -> Int:
     var rows = snapshot._rows
+    var plan = Optional[ResidentPredicate]()
+    if snapshot._filters:
+        plan = resident_predicate(snapshot._schema, snapshot._filters)
+        if not plan:
+            raise Error("Unsupported resident DLPack filter")
+        rows = _selected_length(snapshot, plan.value())
     var length = checked_mul(
         checked_mul(rows, len(names)), size_of[Scalar[D]]()
     )
@@ -171,6 +269,9 @@ def _export_columns[
         if not address:
             raise Error("Cannot access Metal DLPack output storage")
         var output = _at[Scalar[D]](address)
+        if plan:
+            _export_matches[D](snapshot, names, plan.value(), rows, output)
+            return _descriptor(owner^, UInt8(8 * size_of[Scalar[D]]()))
         var ctx = scope.context()
         try:
             for i in range(len(names)):
@@ -194,7 +295,7 @@ def _export_columns[
 def export_resident_dlpack(
     snapshot: ResidentFrame, names: List[String]
 ) raises -> Int:
-    """Copy unfiltered, non-null Float32 or Float64 columns into a dense F-order tensor.
+    """Copy selected non-null Float32 or Float64 values into a dense F-order tensor.
 
     The consumer must release the versioned handle once after its last use.
     The copy counts against the snapshot budget through that release.
@@ -205,8 +306,8 @@ def export_resident_dlpack(
         var setting = getenv("DATAFRAME_ACCEL_DEVICE")
         if setting and Int(setting) != 0:
             raise Error("Metal DLPack export requires device zero")
-        if snapshot._filters or not names:
-            raise Error("Expected columns from an unfiltered Metal snapshot")
+        if not names:
+            raise Error("Expected columns from a Metal snapshot")
         var dtype = snapshot._schema.column(names[0]).dtype()
         if dtype != DataType.FLOAT32 and dtype != DataType.FLOAT64:
             raise Error("Expected Float32 or Float64 columns for Metal DLPack")
@@ -216,7 +317,7 @@ def export_resident_dlpack(
                 or snapshot._columns[name].logical != dtype
             ):
                 raise Error("Expected resident columns of the same float type")
-            if snapshot._columns[name].has_validity():
+            if not snapshot._filters and snapshot._columns[name].has_validity():
                 raise Error("Metal DLPack cannot represent missing values")
         if dtype == DataType.FLOAT32:
             return _export_columns[DType.float32](snapshot, names)
