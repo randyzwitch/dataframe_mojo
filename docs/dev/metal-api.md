@@ -405,6 +405,22 @@ The range path allows 65,536 rows and 32 million row visits per measure
 per group. A frame can use one non-null Int32 grouping column with up to
 eight distinct values. The host keeps the bounds and any sorted positions.
 
+### Boolean time windows
+
+For the share of passing observations per day, use
+`frame.lazy().group_by_dynamic("t", "1d").agg(col("passed").mean())`.
+On the range path, aggregations over one Boolean column share a single
+count of true and valid bits per range. Each page uses the packed value
+and validity buffers. The host keeps two Int64 counts per output window
+for each Boolean measure column and uses the original bounds for lengths.
+
+This works for frame rolling, a direct rolling projection and dynamic
+grouping. Sum returns UInt32, mean returns Float64, and min and max
+return nullable Boolean. Count, length and null count return Int64.
+With `ignore_nulls=False`, a true settles `any` and a false settles
+`all`. Without such a value, a missing observation gives a null result.
+An empty window gives false for `any` and true for `all`.
+
 ### Fixed dynamic windows
 
 To compute a three-day sum every day, use
