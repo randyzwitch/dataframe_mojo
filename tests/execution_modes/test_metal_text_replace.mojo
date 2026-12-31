@@ -346,3 +346,162 @@ def test_metal_literal_replacement_columns_preserve_row_alignment() raises:
             var out = execute_text_replace(q, offered.value())[0].copy()
             assert_true(out.equals(q.collect(engine="cpu")))
             assert_equal(out.item(1, "s").string().byte_length(), 512)
+
+
+# requires: metal
+def test_metal_regex_replacement_column() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.utf8_literal_predicate import (
+        plan_utf8_filter,
+        literal_key,
+        execute_utf8_filter,
+    )
+
+    var runtime = require_metal()
+    var source = Series(
+        "s",
+        StringColumn(
+            [
+                "skip",
+                "aba",
+                "b",
+                "aa",
+                "a",
+                "hidden",
+                "no",
+                "ab",
+                "🙂aé",
+                "",
+                "ba",
+                "é",
+                "abc",
+            ],
+            [
+                True,
+                True,
+                True,
+                True,
+                True,
+                False,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+            ],
+        ),
+    ).slice(1, 12)
+    var replacements = Series(
+        "v",
+        StringColumn(
+            [
+                "skip",
+                "skip",
+                "$2$1",
+                "[$1]",
+                "$0$0",
+                "<$word>",
+                "unused",
+                "null",
+                "$$$2",
+                "🫶$0",
+                "x",
+                "$missing",
+                "$42",
+                "$1$2$2",
+            ],
+            [
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+                False,
+                True,
+                True,
+                True,
+                True,
+                True,
+                True,
+            ],
+        ),
+    ).slice(2, 12)
+    var frame = DataFrame(
+        [
+            Series._from_chunks([source.slice(0, 5), source.slice(5, 7)]),
+            Series._from_chunks(
+                [
+                    replacements.slice(0, 2),
+                    replacements.slice(2, 6),
+                    replacements.slice(8, 4),
+                ]
+            ),
+        ]
+    )
+    var s = col("s").str()
+    var v = col("v")
+    for expr in [
+        s.replace_all("(?P<word>a)?(b)", v),
+        s.replace("(?P<word>a+)", v, n=0),
+        s.replace_all("(a*)", v),
+        s.replace("(?s)(.)", v),
+        s.replace_all("", v, literal=True),
+        s.replace_all("é|🙂", v),
+        s.replace_all("a+", col("s")),
+    ]:
+        var q = frame.lazy().select(expr.alias("result"))
+        var offered = plan_utf8_filter(q)
+        assert_true(Bool(offered))
+        assert_true(
+            literal_key(offered.value()).startswith("utf8_replace_rows:v1:")
+        )
+        var expected = q.collect(engine="cpu", optimize=False, streaming=False)
+        var actual, report = q.profile(accelerator=runtime)
+        assert_true(actual.equals(expected))
+        assert_equal(
+            report.item(report.height() - 1, "result_device").string(), "metal"
+        )
+        var observed = ArcPointer(DeviceObservation())
+        q._plan._device_observation = observed
+        q._plan._device_memory_limit = len(offered.value().literal) + 480
+        assert_true(execute_utf8_filter(q, offered.value())[0].equals(expected))
+        assert_true(observed[].completed_launches.load() >= 2)
+        assert_true(
+            observed[].peak_reserved_bytes.load()
+            <= Int64(len(offered.value().literal) + 480)
+        )
+        var empty = frame.clear().lazy().select(expr)
+        var plan = plan_utf8_filter(empty)
+        assert_true(
+            execute_utf8_filter(empty, plan.value())[0].equals(
+                empty.collect(engine="cpu")
+            )
+        )
+    var both = frame.lazy().select(s.replace_all("(?P<word>a)?(b)", v))
+    assert_equal(plan_utf8_filter(both).value().result_words(), 5)
+    for unsupported in [
+        s.replace_all("a+", v.str().to_lowercase()),
+        s.replace("a+", v, n=2),
+        s.replace_all("(", v),
+        s.replace_all("(ab){40}", v),
+    ]:
+        assert_true(not plan_utf8_filter(frame.lazy().select(unsupported)))
+    for width in [256, 257]:
+        var wide = (
+            DataFrame(
+                [
+                    Series("s", StringColumn(["ab", "ba"])),
+                    Series("v", StringColumn(["$0", String("x") * width])),
+                ]
+            )
+            .lazy()
+            .select(s.replace_all("(a)", v))
+        )
+        assert_equal(Bool(plan_utf8_filter(wide)), width == 256)
+        assert_true(
+            wide.collect(accelerator=runtime).equals(wide.collect(engine="cpu"))
+        )

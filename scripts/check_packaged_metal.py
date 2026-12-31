@@ -213,6 +213,8 @@ def contracts():
             "tests.execution_modes.test_metal_resident",
         "test_metal_regex_replace_templates":
             "tests.execution_modes.test_metal_text_replace",
+        "test_metal_regex_replacement_column":
+            "tests.execution_modes.test_metal_text_replace",
         "test_metal_regex_replace_budget":
             "tests.execution_modes.test_metal_text_replace",
         "test_metal_list_concat_slices_and_nulls":
