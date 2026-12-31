@@ -461,13 +461,22 @@ Null keys form groups unless `drop_null_keys=True`. The
 result follows first occurrence when `maintain_order=True`.
 
 Metal scans the retained buffers, starting with room for 256 groups.
-On capacity exhaustion it doubles the table and retries up to 65,536
-groups. The query uploads program metadata, reads table partials for host
-finishing and sends the ordered first-row positions back for key gathering.
-It never uploads the input columns again. Budget for the hash table and its
-readback as well as the snapshot. Insufficient space, unsupported plans,
-excess cardinality and uncertain floating-point accumulation raise errors.
-The snapshot cannot replay input rows on CPU.
+It doubles the table on overflow up to 65,536 groups per table. If the
+next table exceeds the snapshot budget or the largest table fills up,
+Metal rescans the snapshot for disjoint hash partitions. It reuses the
+selection and the last table size that fit. Rows with equal keys always
+reach the same partition. A hash collision still requires a key comparison.
+
+Each retry reads the table partials for host finishing. Metal gathers
+keys using one first-row position per group. The host combines the final
+rows in first-occurrence order. Neither the input columns nor a list of
+all input positions needs to be uploaded again.
+
+Budget for the smallest table, its readback and any selection buffers.
+The result and its ordering must fit in host memory. A partition that
+still overflows after eight hash bits, unsupported plans and uncertain
+floating-point accumulation raise errors. The snapshot cannot replay
+input rows on CPU.
 
 ## Correlation and covariance
 

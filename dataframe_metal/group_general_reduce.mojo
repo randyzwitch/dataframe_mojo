@@ -21,6 +21,7 @@ from .group_plan import GroupedComposition
 from .group_partials import GroupedPartials
 from .group_layout import (
     DROP_NULL_GROUP_KEYS,
+    GROUP_PARTITION_SHIFT,
     GroupLayout,
     GROUP_CAPACITY_RETRY,
     GROUP_MOMENT_WORDS,
@@ -119,6 +120,7 @@ def scan_general_groups[
     *,
     resident: Dict[String, NumericView] = Dict[String, NumericView](),
     drop_null_keys: Bool = False,
+    partition: UInt16 = 0,
 ) raises -> GroupedPartials:
     comptime if not METAL_TARGET:
         raise Error(
@@ -200,10 +202,12 @@ def scan_general_groups[
             for i in key_inputs:
                 keys.append(seg[i].copy())
             var meta = general_group_metadata(plan, inputs, keys, layout)
-            if drop_null_keys:
-                if not resident or cached:
+            if drop_null_keys or partition:
+                if not resident or cached or len(segments) != 1:
                     raise Error("Expected a direct resident group scan")
-                meta[9] |= DROP_NULL_GROUP_KEYS
+                if drop_null_keys:
+                    meta[9] |= DROP_NULL_GROUP_KEYS
+                meta[9] |= UInt64(partition) << GROUP_PARTITION_SHIFT
             var rows = seg[0].rows
             var grid = min(blocks, (rows + 255) // 256)
             if len(segments) > 1:
@@ -496,6 +500,7 @@ def dispatch_general[
     *,
     resident: Dict[String, NumericView] = Dict[String, NumericView](),
     drop_null_keys: Bool = False,
+    partition: UInt16 = 0,
 ) raises -> GroupedPartials:
     var dtypes = List[DataType]()
     for field in plan.selected.bundle.fields:
@@ -518,6 +523,7 @@ def dispatch_general[
                     cached,
                     resident=resident,
                     drop_null_keys=drop_null_keys,
+                    partition=partition,
                 )
             if case_mode == 1:
                 return scan_general_groups[
@@ -533,6 +539,7 @@ def dispatch_general[
                     cached,
                     resident=resident,
                     drop_null_keys=drop_null_keys,
+                    partition=partition,
                 )
             return scan_general_groups[
                 False, False, global_state, mask, moments
@@ -547,6 +554,7 @@ def dispatch_general[
                 cached,
                 resident=resident,
                 drop_null_keys=drop_null_keys,
+                partition=partition,
             )
     raise Error("Metal grouped value dtype mask was not dispatched")
 

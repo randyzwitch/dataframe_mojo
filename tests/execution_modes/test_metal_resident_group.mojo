@@ -493,8 +493,11 @@ def test_metal_resident_grouped_selection_retry() raises:
         var limited = ResidentFrame(
             frame, map_input=mapped, memory_limit_bytes=peak - 1
         )
-        with assert_raises(contains="budget"):
-            _ = limited.filter(keep).group_by("k").agg(fields)
+        # A table for 256 groups still fits. Reuse the selection and
+        # route every occurrence of the same key to the same retry.
+        var split = limited.filter(keep).group_by("k", maintain_order=True)
+        assert_true(split.agg(fields).equals(expected))
+        assert_true(limited.memory_info().peak_reserved < peak)
         assert_equal(limited.memory_info().live_reserved, live)
         assert_true(
             limited.filter(keep).selected_indices()
@@ -877,8 +880,10 @@ def test_metal_resident_grouped_text_capacity() raises:
         exact.group_by("s", maintain_order=True).agg(rows).equals(expected)
     )
     var short = ResidentFrame(frame, memory_limit_bytes=peak - 1)
-    with assert_raises(contains="budget"):
-        _ = short.group_by("s").agg(rows)
+    assert_true(
+        short.group_by("s", maintain_order=True).agg(rows).equals(expected)
+    )
+    assert_true(short.memory_info().peak_reserved < peak)
     assert_equal(short.memory_info().live_reserved, live)
     assert_true(short.collect().equals(frame))
 
@@ -952,3 +957,77 @@ def test_metal_resident_grouped_packed_predicate_budget() raises:
             .agg(total)
             .equals(oracle)
         )
+
+
+# requires: metal
+def test_metal_resident_grouped_partition_order() raises:
+    # Cross the largest single-table limit. The second visit to each key
+    # occurs in reverse order, far from its first occurrence.
+    var keys = List[Int32]()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    var n = 65539
+    for i in range(2 * n):
+        var k = i if i < n else 2 * n - 1 - i
+        keys.append(Int32(k - 91))
+        valid.append(k > 1)
+        values.append(Int32(i % 29 - 11))
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^, valid)),
+            Series("v", Column[Int32](values^)),
+        ]
+    )
+    var v = col("v")
+    var fields: List[Expr] = [
+        v.sum().alias("s"),
+        v.len().alias("n"),
+        v.min().alias("lo"),
+    ]
+    var expected = (
+        frame.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(fields)
+        .collect(engine="cpu")
+    )
+    assert_equal(expected.height(), n - 1)
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var result = snapshot.group_by("k", maintain_order=True).agg(fields)
+    assert_true(result.equals(expected))
+    assert_equal(snapshot.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_grouped_partition_moments() raises:
+    var keys = List[Int32]()
+    var valid = List[Bool]()
+    var values = List[Int32]()
+    for row in range(8192):
+        keys.append(Int32(row % 2048))
+        valid.append(row % 2048 != 10)
+        values.append(Int32(row // 2048))
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^, valid)),
+            Series("v", Column[Int32](values^)),
+        ]
+    )
+    var v = col("v")
+    var fields: List[Expr] = [v.var(0).alias("var"), v.sum().alias("s")]
+    var expected = (
+        frame.lazy()
+        .group_by("k", maintain_order=True, drop_null_keys=True)
+        .agg(fields)
+        .collect(engine="cpu")
+    )
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    # One 512-slot moment table and its readback fit, but 1024 do not.
+    var limit = live + 480000
+    var limited = ResidentFrame(frame, memory_limit_bytes=limit)
+    var grouped = limited.group_by(
+        "k", maintain_order=True, drop_null_keys=True
+    )
+    assert_true(grouped.agg(fields).equals(expected))
+    assert_true(limited.memory_info().peak_reserved <= limit)
+    assert_equal(limited.memory_info().live_reserved, live)

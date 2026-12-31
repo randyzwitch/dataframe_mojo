@@ -1,5 +1,8 @@
 """Group snapshot columns without materializing the input frame."""
+from std.utils import Variant
 from dataframe import DataFrame, DataType, Expr, LazyFrame, Series
+from dataframe.frame import concat
+from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
@@ -25,6 +28,11 @@ from .resident_predicate import (
 )
 from .moment_reduce import moment_masks
 from .moment_group_reduce import finish_bound_grouped_moments
+
+
+# Release selection buffers before gathering keys in the ordinary case.
+# Partitioned scans finish each table before allocating the next.
+comptime _GroupResult = Variant[GroupedPartials, DataFrame]
 
 
 @fieldwise_init
@@ -86,18 +94,35 @@ struct ResidentGroupBy(Movable):
         ref plan = matched.value()
         if self._rows >= Int(Int32.max):
             raise Error("Resident grouped input exceeds the row limit")
-        var parts: GroupedPartials
+        var result: _GroupResult
         if not self._rows:
-            parts = GroupedPartials(
-                List[UInt32](), List[UInt32](), List[UInt32](), List[Int64](), 1
+            result = _GroupResult(
+                GroupedPartials(
+                    List[UInt32](),
+                    List[UInt32](),
+                    List[UInt32](),
+                    List[Int64](),
+                    1,
+                )
             )
         elif moments:
-            parts = self._scan[True](
-                plan, selection, moment_masks(moments.value())[0]
+            result = self._scan[True](
+                plan, selection, moments, moment_masks(moments.value())[0]
             )
         else:
-            parts = self._scan[False](plan, selection)
-        var order = group_order(parts.first)
+            result = self._scan[False](plan, selection, moments)
+        if result.isa[DataFrame]():
+            return result[DataFrame].copy()
+        ref parts = result[GroupedPartials]
+        return self._finish(plan, moments, parts, group_order(parts.first))
+
+    def _finish(
+        self,
+        plan: GroupedComposition,
+        moments: Optional[MomentPlan],
+        parts: GroupedPartials,
+        order: List[Int],
+    ) raises -> DataFrame:
         var answer = self._keys_for_groups(plan, parts.first, order)
         if moments:
             return finish_bound_grouped_moments(
@@ -120,20 +145,21 @@ struct ResidentGroupBy(Movable):
         self,
         plan: GroupedComposition,
         selection: Optional[ResidentPredicate],
+        stats: Optional[MomentPlan],
         mask: UInt32 = 0,
-    ) raises -> GroupedPartials:
+    ) raises -> _GroupResult:
         if not selection:
-            return self._retry[moments](plan, mask, None)
+            return self._retry[moments](plan, stats, mask, None)
         # Keep all predicate inputs and uploads alive across retries and
         # drain the queue if a subsequent reservation or binding fails.
         ref predicate = selection.value()
         var selected = SummarySelection[METAL_SIMD32](
             self._scope, predicate, self._columns, self._text, self._rows
         )
-        var result: GroupedPartials
+        var result: _GroupResult
         try:
             result = self._retry[moments](
-                plan, mask, Optional(selected.mask.flags.copy())
+                plan, stats, mask, Optional(selected.mask.flags.copy())
             )
         except error:
             selected.drain(self._scope)
@@ -210,20 +236,23 @@ struct ResidentGroupBy(Movable):
     ](
         self,
         plan: GroupedComposition,
+        stats: Optional[MomentPlan],
         mask: UInt32,
         selection: Optional[DeviceBuffer[DType.uint32]],
-    ) raises -> GroupedPartials:
-        # Use the lazy scan's exact dtype and conditional evaluator
-        # specializations, including the Int64 ticket resolver.
-        # Do not sample keys on the host. Start with the smallest global
-        # table and retry the complete scan only on capacity exhaustion.
+    ) raises -> _GroupResult:
         var capacity = 512
+        var ceiling = GENERAL_TABLE_LIMIT
         var timings = HandoffTimings()
         var dummy = _NativeReservation(self._scope, 1, owned=1)
         var views = self._views(plan, selection)
-        while True:
+        var positions = List[UInt32]()
+        var pieces = List[DataFrame]()
+        var pending: List[UInt16] = [0]
+        while pending:
+            var partition = pending.pop()
+            var parts: GroupedPartials
             try:
-                var result = dispatch_general[True, moments](
+                parts = dispatch_general[True, moments](
                     plan,
                     self._schema,
                     self._scope,
@@ -233,17 +262,52 @@ struct ResidentGroupBy(Movable):
                     moment_mask=mask,
                     resident=views,
                     drop_null_keys=self._drop_null_keys,
+                    partition=partition,
                 )
-                _ = dummy^
-                return result^
             except error:
-                if String(error) != GROUP_CAPACITY_RETRY:
+                if String(error) == GROUP_CAPACITY_RETRY:
+                    if capacity < ceiling:
+                        capacity *= 2
+                        pending.append(partition)
+                        continue
+                elif (
+                    String(error) == DEVICE_MEMORY_BUDGET_ERROR
+                    and capacity > 512
+                ):
+                    # The preceding table fit but filled up. Keep that size
+                    # and divide the key space instead of the input rows.
+                    capacity //= 2
+                    ceiling = capacity
+                else:
                     raise error^
-                if capacity == GENERAL_TABLE_LIMIT:
+                var used = partition >> 8
+                if used == 255:
                     raise Error(
-                        "Resident grouped reduction exceeded 65536 groups"
+                        "Resident group partition exceeds table capacity"
                     )
-                capacity *= 2
+                var bit = used + 1
+                var child = ((used | bit) << 8) | (partition & 255)
+                pending.append(child | bit)
+                pending.append(child)
+                continue
+            if not partition:
+                _ = dummy^
+                return _GroupResult(parts^)
+            var order = group_order(parts.first)
+            if not order:
+                continue
+            for slot in order:
+                positions.append(parts.first[slot])
+            pieces.append(self._finish(plan, stats, parts, order))
+        _ = dummy^
+        # A split follows a full table, so there must be at least one key.
+        if not pieces:
+            raise Error("Resident group partitions returned no keys")
+        var joined = concat(pieces)
+        var order = group_order(positions)
+        if len(order) != joined.height():
+            raise Error("Incomplete resident group order")
+        return _GroupResult(joined.take(order))
 
     def _keys_for_groups(
         self, plan: GroupedComposition, first: List[UInt32], order: List[Int]
