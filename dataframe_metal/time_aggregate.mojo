@@ -354,12 +354,17 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
                     if kind.is_temporal() or kind == DataType.INT64:
                         wide_extrema = True
                         break
-        if (
+        var needs_ranges = (
             wide_extrema
             or root.window_every() != period
             or root.window_offset() != "0d"
             or root.window_label() != "left"
             or closed != "left"
+        )
+        if (
+            needs_ranges
+            or len(time) > 4096
+            or region._plan.device_memory_limit() >= 0
         ):
             try:
                 var ranges = plan_dynamic_ranges(region, frame, time)
@@ -376,8 +381,10 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
                         ranges^,
                     )
             except:
+                if needs_ranges:
+                    return None
+            if needs_ranges:
                 return None
-            return None
         var grid = Truncation(dtype, period)
         if grid.months != 0 or Bool(dtype.time_zone()):
             var calendar = Optional[Tuple[Series, Series]]()
