@@ -1202,6 +1202,9 @@ def check_ticks_and_nested() raises -> Int:
             ).with_dtype(DataType.datetime("ms", "America/New_York"))
         ]
     )
+    fails += check("zoned_local_hour", ny_source.lazy().select(x.dt().hour()))
+    fails += check("zoned_local_date", ny_source.lazy().select(x.dt().date()))
+    fails += check("zoned_iso_week", ny_source.lazy().select(x.dt().week()))
     fails += check(
         "drop_zone", ny_source.lazy().select(x.dt().replace_time_zone(""))
     )
