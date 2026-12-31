@@ -189,10 +189,14 @@ def resident_pairs(
     region: LazyFrame,
     exprs: List[Expr],
     selection: Optional[DeviceBuffer[DType.uint32]] = None,
+    *,
+    packed: Bool = False,
 ) raises -> DataFrame:
     var pair = checked_pair(columns, exprs)
     var totals = List[Int128](length=PAIR_WORDS, fill=0)
-    accumulate_pair(scope, columns, region, pair, selection, totals)
+    accumulate_pair(
+        scope, columns, region, pair, selection, totals, packed=packed
+    )
     return finish_pair(totals, exprs)
 
 

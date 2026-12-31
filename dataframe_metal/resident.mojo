@@ -786,12 +786,8 @@ struct ResidentFrame(Movable):
                             True,
                             None,
                         )
-                    if packed:
-                        return self._selection_windows[True](
-                            plan.value(), expressions
-                        )
-                    if self._scope.info()[2] >= 0:
-                        return self._selection_windows[False](
+                    if packed or self._scope.info()[2] >= 0:
+                        return self._selection_windows[METAL_SIMD32](
                             plan.value(), expressions
                         )
                     return self._masked_summaries(plan.value(), expressions)
@@ -808,9 +804,8 @@ struct ResidentFrame(Movable):
         expressions: List[Expr],
         var doubles: Optional[ResidentDoubleScan] = None,
     ) raises -> DataFrame:
-        # Reuse one mask across every reduction in the window. Counts
-        # and pairs can consume packed flags. The numeric field grid reads
-        # one Int32 per row, so mixed queries use ordinary flags.
+        # Reuse one mask across every reduction in the window. The
+        # numeric grid binds SIMD votes through its Bool predicate reader.
         var groups, fields = group_pairs(expressions)
         var counts = List[Expr]()
         var ordinary = List[Expr]()
@@ -834,11 +829,9 @@ struct ResidentFrame(Movable):
         var binding = Optional[PredicateComposition]()
         var carry = Optional[ComposedScan]()
         if ordinary:
-            if packed:
-                raise Error("Numeric summaries need unpacked resident flags")
-            var query = masked_region(self._schema, ordinary).select_exprs(
-                ordinary
-            )
+            var query = masked_region(
+                self._schema, ordinary, packed=packed
+            ).select_exprs(ordinary)
             moments = plan_moments(query)
             if moments:
                 binding = moments.value().selected.copy()
@@ -1036,7 +1029,7 @@ struct ResidentFrame(Movable):
     ) raises -> DataFrame:
         # One selection feeds every ordinary field and every ordered pair.
         # Retain uploads through the first queue drain even on binding errors.
-        var selected = SummarySelection(
+        var selected = SummarySelection[METAL_SIMD32](
             self._scope, plan, self._columns, self._text, self._rows
         )
         var result: DataFrame
@@ -1090,6 +1083,7 @@ struct ResidentFrame(Movable):
                 expressions,
                 selection,
                 outputs,
+                packed=METAL_SIMD32 and Bool(selection),
             )
             var columns = List[Series]()
             for name in names:
@@ -1129,7 +1123,12 @@ struct ResidentFrame(Movable):
         var groups, ordinary = group_pairs(expressions)
         if not ordinary and len(groups) == 1:
             return resident_pairs(
-                self._scope, self._columns, region, expressions, selection
+                self._scope,
+                self._columns,
+                region,
+                expressions,
+                selection,
+                packed=METAL_SIMD32 and Bool(selection),
             )
         var outputs = Dict[String, Series]()
         if ordinary:
@@ -1140,7 +1139,12 @@ struct ResidentFrame(Movable):
                 outputs[field.name()] = field.copy()
         for group in groups:
             var result = resident_pairs(
-                self._scope, self._columns, region, group, selection
+                self._scope,
+                self._columns,
+                region,
+                group,
+                selection,
+                packed=METAL_SIMD32 and Bool(selection),
             )
             for field in result._columns:
                 outputs[field.name()] = field.copy()
@@ -1246,7 +1250,7 @@ struct ResidentFrame(Movable):
                 zero = lit(Int32(0))
             requested.append(col(name).fill_null(zero).count().alias(selected))
         if selection:
-            region = masked_region(self._schema, requested)
+            region = masked_region(self._schema, requested, packed=METAL_SIMD32)
         region = region.select_exprs(requested)
         var moments = plan_moments(region)
         var result: DataFrame

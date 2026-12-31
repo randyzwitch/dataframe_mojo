@@ -75,6 +75,27 @@ def resident_view(
     raise Error("Unsupported resident column type")
 
 
+def selection_view(
+    flags: DeviceBuffer[DType.uint32],
+    empty: DeviceBuffer[DType.uint8],
+    dtype: DataType,
+    rows: Int,
+) raises -> NumericView:
+    """Borrow the entire selection as a Bool bitmap or Int32 zero/one words."""
+    var packed = dtype == DataType.BOOL
+    var words = (rows + 31) // 32 if packed else rows
+    if (
+        (not packed and dtype != DataType.INT32)
+        or rows <= 0
+        or len(flags) != words
+    ):
+        raise Error("Invalid resident summary selection")
+    var payload = flags.create_sub_buffer[DType.uint8](0, 4 * words)
+    return NumericView(
+        payload^, empty.copy(), 0, rows, 3 if packed else 0, False
+    )
+
+
 def resident_group_view(
     owner: NativeColumnAny, empty: DeviceBuffer[DType.uint8]
 ) raises -> NumericView:
