@@ -178,7 +178,17 @@ uses the same literal, membership, comparison and bounded regex rules as
 support literal prefix, suffix and containment tests. Use explicit null tests or
 null-safe comparisons to select missing rows.
 
-Each window uploads a predicate descriptor padded to whole eight-byte
+A second resident string column can supply a different prefix, suffix or
+literal search term for each row. For example,
+`snapshot.filter(col("label").str().starts_with(col("region"))).selected_indices()`
+reads both columns from the existing snapshot. Neither payload nor a
+pattern descriptor needs uploading. Null arguments remain unknown under
+negation. Present strings can use up to 65,536 bytes for the source and
+256 for the pattern. The snapshot records the maximum valid width on
+upload and checks both columns before running the filter. Per-row regexes
+and computed patterns are unsupported on resident snapshots.
+
+For a fixed pattern each window uploads a predicate descriptor padded to whole eight-byte
 words, with a minimum of one word. A host copy and a device copy remain
 charged until the mask is consumed. Small selections may additionally
 upload one four-byte prefix per 256 rows during ticket compaction.
