@@ -55,6 +55,8 @@ def masked_region(
     schema: DataFrame,
     requested: List[Expr],
     keys: List[String] = List[String](),
+    *,
+    packed: Bool = False,
 ) raises -> LazyFrame:
     # Bind a private schema-only predicate. Never let a missing
     # user input accidentally bind to the internal mask.
@@ -69,5 +71,8 @@ def masked_region(
     var name = String("__resident_mask")
     while name in names:
         name += "_"
+    if packed:
+        var bits = schema.with_column(Series.full_null(name, DataType.BOOL, 0))
+        return resident_region(bits).filter(col(name))
     var extended = schema.with_column(Series.full_null(name, DataType.INT32, 0))
     return resident_region(extended).filter(col(name) == 1)

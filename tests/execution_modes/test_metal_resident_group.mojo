@@ -1009,3 +1009,74 @@ def test_metal_resident_grouped_text_capacity() raises:
         _ = short.group_by("s").agg(rows)
     assert_equal(short.memory_info().live_reserved, live)
     assert_true(short.collect().equals(frame))
+
+
+# requires: metal
+def test_metal_resident_grouped_packed_predicate_budget() raises:
+    from dataframe import StringColumn
+    from dataframe_metal.accelerator.gpu.target import METAL_SIMD32
+
+    var labels = List[String]()
+    var keys = List[Int32]()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    for row in range(65571):
+        labels.append("yes" if row % 5 else "no")
+        keys.append(Int32(row % 7))
+        values.append(Int32(row % 19))
+        valid.append(row % 11 != 0)
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(labels^, valid)),
+            Series("k", Column[Int32](keys^)),
+            Series("v", Column[Int32](values^)),
+        ]
+    ).slice(3, 65567)
+    var v = col("v")
+    var keep = col("s").str().starts_with("y") | (v >= 17)
+    var total = v.sum().alias("total")
+    var expected = (
+        frame.lazy()
+        .filter(keep)
+        .group_by("k", maintain_order=True)
+        .agg(total)
+        .collect(engine="cpu")
+    )
+    var baseline = ResidentFrame(frame)
+    var live = baseline.memory_info().live_reserved
+    var result = (
+        baseline.filter(keep).group_by("k", maintain_order=True).agg(total)
+    )
+    assert_true(result.equals(expected))
+    var peak = baseline.memory_info().peak_reserved
+    comptime if METAL_SIMD32:
+        # Even the grouped table plus all masks fit below the size of a
+        # single unpacked flag vector for this input.
+        assert_true(peak - live < 4 * frame.height())
+    var exact = ResidentFrame(frame, memory_limit_bytes=peak)
+    assert_true(
+        exact.filter(keep)
+        .group_by("k", maintain_order=True)
+        .agg(total)
+        .equals(expected)
+    )
+    var short = ResidentFrame(frame, memory_limit_bytes=peak - 1)
+    with assert_raises(contains="budget"):
+        _ = short.filter(keep).group_by("k").agg(total)
+    assert_equal(short.memory_info().live_reserved, live)
+    for size in [1, 31, 32, 33, 63, 64, 65]:
+        var part = frame.slice(0, size)
+        var oracle = (
+            part.lazy()
+            .filter(keep)
+            .group_by("k", maintain_order=True)
+            .agg(total)
+            .collect(engine="cpu")
+        )
+        assert_true(
+            ResidentFrame(part)
+            .filter(keep)
+            .group_by("k", maintain_order=True)
+            .agg(total)
+            .equals(oracle)
+        )

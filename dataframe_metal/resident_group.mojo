@@ -14,6 +14,7 @@ from .moment_plan import plan_moments, MomentPlan
 from max.gpu.host import DeviceBuffer
 from std.memory import ArcPointer
 from .resident_text import ResidentText
+from .accelerator.gpu.target import METAL_SIMD32
 from .accelerator.gpu.erased_input import NumericView, resident_group_view
 from .group_key_format import TEXT_KEY_TAG
 from .resident_plan import resident_region, masked_region
@@ -72,7 +73,12 @@ struct ResidentGroupBy(Movable):
             selection = resident_predicate(self._schema, self._filters)
             if selection:
                 moments, matched = self._bind(
-                    masked_region(self._schema, expressions, self._keys),
+                    masked_region(
+                        self._schema,
+                        expressions,
+                        self._keys,
+                        packed=METAL_SIMD32,
+                    ),
                     expressions,
                 )
         if not matched:
@@ -121,7 +127,7 @@ struct ResidentGroupBy(Movable):
         # Keep all predicate inputs and uploads alive across retries and
         # drain the queue if a subsequent reservation or binding fails.
         ref predicate = selection.value()
-        var selected = SummarySelection(
+        var selected = SummarySelection[METAL_SIMD32](
             self._scope, predicate, self._columns, self._text, self._rows
         )
         var result: GroupedPartials
@@ -154,18 +160,29 @@ struct ResidentGroupBy(Movable):
             if name in views:
                 continue
             if selection and name == predicate.filter_column:
+                # Each SIMD vote produces a little-endian Boolean bitmap
+                # word. The existing Bool predicate reader ignores tail bits.
+                var words = (
+                    self._rows + 31
+                ) // 32 if METAL_SIMD32 else self._rows
+                var dtype = DataType.BOOL if METAL_SIMD32 else DataType.INT32
                 if (
                     name in self._columns
                     or name in self._text
-                    or predicate.filter_dtype != DataType.INT32
-                    or len(selection.value()) != self._rows
+                    or predicate.filter_dtype != dtype
+                    or len(selection.value()) != words
                 ):
                     raise Error("Invalid resident group selection")
                 var flags = selection.value().create_sub_buffer[DType.uint8](
-                    0, 4 * self._rows
+                    0, 4 * words
                 )
                 views[name] = NumericView(
-                    flags^, empty.copy(), 0, self._rows, 0, False
+                    flags^,
+                    empty.copy(),
+                    0,
+                    self._rows,
+                    3 if METAL_SIMD32 else 0,
+                    False,
                 )
             elif name in self._text:
                 if name not in plan.keys.names:
