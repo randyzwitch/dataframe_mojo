@@ -5,6 +5,7 @@ from dataframe import (
     Series,
     FeatureMatrix,
     col,
+    lit,
     StringColumn,
 )
 from dataframe_metal.dlpack import (
@@ -136,7 +137,7 @@ def example_resident_tensor(mode: Int, limit: Int) abi("C") -> Int:
         )
         if mode == 5:
             return export_resident_dlpack(
-                snapshot.filter(col("x") > 1.0), ["x", "y"]
+                snapshot.filter(col("x") > lit(Float32(1))), ["x", "y"]
             )
         if mode == 9:
             return export_resident_dlpack(
