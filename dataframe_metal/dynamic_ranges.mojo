@@ -4,6 +4,7 @@ from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import COL, SUM, MIN, MAX, MEAN
 from dataframe.kernels.temporal import Truncation
 from dataframe.time.temporal import parse_interval, zone_of
+from dataframe.time.timezone import TimeZone
 from dataframe.time.windows import (
     closed_sides,
     shift_time,
@@ -35,6 +36,26 @@ def _fixed(text: String, dtype: DataType) raises -> Bool:
     )
 
 
+def _calendar_start(
+    origin: Int64,
+    k: Int,
+    amount: Int64,
+    unit: String,
+    dtype: DataType,
+    zone: TimeZone,
+) raises -> Int64:
+    # Always shift the original boundary. Adding months to the previous
+    # start would carry February's shorter month into March.
+    if not k:
+        return origin
+    var scale = Int64(abs(k))
+    if amount > 999999999999999999 // scale:
+        raise Error("Calendar interval exceeds the supported range")
+    var text = String("-") if k < 0 else String()
+    text += String(amount * scale) + unit
+    return shift_time(origin, dtype, text, zone)
+
+
 def plan_dynamic_ranges(
     region: LazyFrame, frame: DataFrame, time: Series
 ) raises -> Optional[DynamicRanges]:
@@ -45,17 +66,28 @@ def plan_dynamic_ranges(
     ref label = root.window_label()
     ref offset = root.window_offset()
     var dtype = time.dtype()
+    if label not in ["left", "right", "datapoint"]:
+        return None
+    var fixed = _fixed(every, dtype) and _fixed(period, dtype)
+    var parts = parse_interval(every)
     if (
-        label not in ["left", "right", "datapoint"]
-        or not _fixed(every, dtype)
-        or not _fixed(period, dtype)
+        not fixed
+        and Int(parts[0] != 0) + Int(parts[1] != 0) + Int(parts[2] != 0) != 1
     ):
         return None
+    var amount = max(parts[0], max(parts[1], parts[2]))
+    var unit = String("mo") if parts[0] else String("d") if parts[
+        1
+    ] else String("ns")
     var stride = Truncation(dtype, every)
     var width = Truncation(dtype, period)
     var step = stride.step
     var span = width.step
-    if step <= 0 or span <= 0 or step > Int64.max - span:
+    if (
+        (step <= 0 and stride.months <= 0)
+        or (span <= 0 and width.months <= 0)
+        or step > Int64.max - span
+    ):
         return None
     var sides = closed_sides(root.window_closed())
     var names: List[String] = [time.name()]
@@ -134,12 +166,27 @@ def plan_dynamic_ranges(
             return None
         # Match the CPU's first candidate. At an open left edge the
         # preceding window may still contain the first observation.
-        if start > first:
+        var origin = start
+        var k = 0
+        var visited = 0
+        if fixed and start > first:
             start -= (start - first) // step * step
-        if start > first or (start == first and not sides[0]):
-            if start <= Int64.min + step:
-                return None
-            start -= step
+        while start > first or (start == first and not sides[0]):
+            if fixed:
+                if start <= Int64.min + step:
+                    return None
+                start -= step
+            else:
+                if visited == 65536:
+                    return None
+                visited += 1
+                k -= 1
+                var previous = _calendar_start(
+                    origin, k, amount, unit, dtype, zone
+                )
+                if previous >= start:
+                    return None
+                start = previous
         if Int128(last) - Int128(start) > Int128(Int64.max):
             return None
         var pairs_read = 0
@@ -148,18 +195,36 @@ def plan_dynamic_ranges(
             low = _position(
                 clock._ptr(), low, len(time), start + Int64(not sides[0])
             )
-            if low == len(time):
-                break
-            # Skip empty strides but keep the last possible boundary
-            # when the right edge includes a row exactly on that tick.
-            var gap = clock._get(low) - start
-            if gap > step + span:
-                start += ((gap - span) // step) * step
-            var end = start + span
+            var end: Int64
+            var following: Int64
+            if fixed:
+                if low == len(time):
+                    break
+                # Skip empty strides but keep a possible right-edge tie.
+                var gap = clock._get(low) - start
+                if gap > step + span:
+                    start += ((gap - span) // step) * step
+                end = start + span
+                following = start + step
+            else:
+                if visited == 65536:
+                    return None
+                visited += 1
+                end = shift_time(start, dtype, period, zone)
+                k += 1
+                following = _calendar_start(
+                    origin, k, amount, unit, dtype, zone
+                )
+                if following <= start or end <= start or end == Int64.max:
+                    return None
             var high = _position(
                 clock._ptr(), low, len(time), end + Int64(sides[1])
             )
             if low < high:
+                # The page uploader slices through its last endpoint.
+                # Decline if local time adjustments move that end back.
+                if pairs and high < Int(pairs[len(pairs) - 1]):
+                    return None
                 pairs_read += high - low
                 if (
                     high - low > 4096
@@ -174,7 +239,7 @@ def plan_dynamic_ranges(
                 )
                 pairs.append(UInt32(low))
                 pairs.append(UInt32(high))
-            start += step
+            start = following
     return DynamicRanges(
         Series(time.name(), Column[Int64](labels^)).with_dtype(dtype),
         pairs^,

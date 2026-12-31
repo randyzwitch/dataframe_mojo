@@ -403,15 +403,21 @@ rows per window and 32 million row visits per measure.
 Use `group_by_dynamic("time", "1d")` for local days on a zoned clock.
 The host derives boundaries from the initial local midnight so a day
 can span 23 or 25 hours. Months, quarters and years also work on Date
-and naive Datetime. The GPU receives a consecutive day number for each
+and naive Datetime. For default tumbling windows the GPU receives a consecutive day number for each
 nonempty bucket and reduces rows sharing that number. The result keeps
 the original left labels, timestamp resolution and timezone.
 
-For calendar intervals use equal period and stride, the default offset
-and left closure and labels. The clock must be sorted within each group and contain no nulls.
-Calendar planning visits at most 65,536 periods per group, including
-empty periods. Noncontiguous calendar boundaries, overlapping calendar windows and mixed
-calendar and elapsed intervals stay on CPU.
+For a two-month sum starting every month, use
+`group_by_dynamic("time", "1mo", period="2mo")`. The host calculates
+each start from the original boundary. A January 31 start reaches
+February 29 in a leap year and returns to March 31. The GPU reduces
+each nonempty range with the same limits as [fixed dynamic windows](#fixed-dynamic-windows).
+An elapsed stride can have a calendar period and vice versa.
+
+Clocks must be sorted within each group and contain no nulls. Calendar
+planning visits at most 65,536 periods per group, including empty
+periods. The stride must use one of months, days or elapsed units.
+Nonadvancing starts and ranges whose ends move backwards stay on CPU.
 
 For an elapsed interval such as `24h`, the first label aligns to the
 local clock. Later labels advance by the interval in UTC ticks. After
