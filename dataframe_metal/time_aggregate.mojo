@@ -195,7 +195,11 @@ def _calendar_peers(
     time adjustment could otherwise introduce a gap or double-count rows.
     """
     var parts = parse_interval(period)
-    if parts[2] != 0 or (parts[0] > 0) == (parts[1] > 0):
+    var elapsed = parts[2] > 0
+    if elapsed:
+        if parts[0] or parts[1]:
+            return None
+    elif (parts[0] > 0) == (parts[1] > 0):
         return None
     var stride = max(parts[0], parts[1])
     var unit = String("mo") if parts[0] else String("d")
@@ -215,32 +219,59 @@ def _calendar_peers(
         for i in range(1, len(time)):
             if clock._get(i) < clock._get(i - 1):
                 return None
+        var step = Int64(0)
+        if elapsed:
+            var grid = Truncation(dtype, period)
+            step = grid.step
+            # Protect the initial local truncation, UTC label distance
+            # and the CPU's exclusive upper boundary at the last row.
+            if (
+                step <= 0
+                or Int128(first)
+                <= Int128(Int64.min)
+                + Int128(margin)
+                + Int128(grid.origin)
+                + Int128(step)
+                or last > Int64.max - step
+            ):
+                return None
         var origin = truncate_time(first, dtype, period, zone)
         if origin > first:
+            return None
+        if elapsed and Int128(last) - Int128(origin) > Int128(Int64.max):
             return None
         var start = origin
         var row = 0
         var k = Int64(0)
         while row < len(time):
-            # Bound work on sparse data as well as the number of rows.
-            if k >= 65536:
-                return None
-            k += 1
-            if stride > Int64.max // k:
-                return None
-            var end = shift_time(start, dtype, period, zone)
-            var following = shift_time(
-                origin, dtype, String(k * stride) + unit, zone
-            )
-            if end != following or end <= start:
-                return None
+            var end: Int64
+            if elapsed:
+                # Only the first boundary is aligned to local time.
+                # Jump directly to the occupied window, even across
+                # years of empty subsecond intervals.
+                var tick = clock._get(row)
+                start = tick - (tick - origin) % step
+                end = start + step
+            else:
+                # Bound work on sparse data as well as the number of rows.
+                if k >= 65536:
+                    return None
+                k += 1
+                if stride > Int64.max // k:
+                    return None
+                end = shift_time(start, dtype, period, zone)
+                var following = shift_time(
+                    origin, dtype, String(k * stride) + unit, zone
+                )
+                if end != following or end <= start:
+                    return None
             if clock._get(row) < end:
                 representatives.append(row)
                 while row < len(time) and clock._get(row) < end:
                     labels.append(start)
                     peers.append(Int64(len(representatives)))
                     row += 1
-            start = following
+            start = end
     return (
         Series(time.name(), Column[Int64](labels^)).with_dtype(dtype),
         Series(time.name(), Column[Int64](peers^)).with_dtype(DataType.DATE),
