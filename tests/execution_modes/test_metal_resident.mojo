@@ -2514,3 +2514,119 @@ def test_metal_resident_windowed_float_proof() raises:
     assert_equal(
         view.select(col("f").count()).item(0, "f").int64(), Int64(8193)
     )
+
+
+# requires: metal
+def test_metal_resident_row_text() raises:
+    from dataframe import StringColumn
+
+    var words = List[String]()
+    var patterns = List[String]()
+    var valid = List[Bool]()
+    var present = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(1036):
+        words.append(["", "aa", "aé", "🙂b", "a\x00b", "éa", "abc"][i % 7])
+        patterns.append(["a", "b", "", "é", "🙂", "\x00", "abc", "xyz"][i % 8])
+        valid.append(i % 13 != 1)
+        present.append(i % 17 != 2)
+        ids.append(Int32(i - 3))
+    var text = Series("s", StringColumn(words^, valid))
+    var keys = Series("p", StringColumn(patterns^, present))
+    var frame = DataFrame(
+        [
+            Series._from_chunks([text.slice(3, 39), text.slice(42, 994)]),
+            Series._from_chunks([keys.slice(3, 114), keys.slice(117, 919)]),
+            Series("id", Column[Int32](ids^)).slice(3, 1033),
+        ]
+    )
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var a = col("s").str()
+    var p = col("p")
+    var prefix = a.starts_with(p)
+    var suffix = a.ends_with(p)
+    var contains = a.contains(p, literal=True)
+    for expr in [
+        prefix.copy(),
+        ~suffix,
+        contains.copy(),
+        ~contains,
+        prefix | suffix,
+        ~(contains & (col("id") > 400)),
+        (prefix | col("s").is_null()) & ~suffix,
+        a.starts_with(col("s")),
+    ]:
+        var expected = frame.lazy().filter(expr).collect(engine="cpu")
+        var selected = List[Int]()
+        for row in range(expected.height()):
+            selected.append(Int(expected.item(row, "id").int32()))
+        var view = snapshot.filter(expr)
+        var before = view.transfers()
+        assert_equal(view.selected_indices(), selected)
+        assert_true(view.transfers()[2] > before[2])
+        assert_true(
+            view.collect(offset=2, limit=10).equals(expected.slice(2, 10))
+        )
+        var top = List[Int]()
+        for i in range(min(len(selected), 7)):
+            top.append(selected[len(selected) - 1 - i])
+        assert_equal(view.topk_indices("id", 7), top)
+        for summary in [col("id").sum(), col("s").count()]:
+            var want = (
+                frame.lazy().filter(expr).select(summary).collect(engine="cpu")
+            )
+            assert_true(view.select(summary).equals(want))
+        assert_equal(snapshot.memory_info().live_reserved, live)
+    var direct = snapshot.filter(contains)
+    var before = direct.transfers()
+    _ = direct.selected_indices()
+    # No pattern descriptors. Only a four-byte prefix per 256 rows.
+    assert_true(direct.transfers()[0] - before[0] <= 20)
+    var expected = (
+        frame.lazy().filter(prefix).filter(~suffix).collect(engine="cpu")
+    )
+    assert_true(
+        snapshot.filter(prefix).filter(~suffix).collect().equals(expected)
+    )
+    var empty = ResidentFrame(frame.clear())
+    assert_equal(len(empty.filter(contains).selected_indices()), 0)
+
+
+# requires: metal
+def test_metal_resident_row_text_limits() raises:
+    from dataframe import StringColumn
+
+    var cond = col("s").str().contains(col("p"), literal=True)
+    for width in [256, 257]:
+        var key = String("a") * width
+        var frame = DataFrame(
+            [
+                Series("s", StringColumn(["x", key.copy()])),
+                Series("p", StringColumn(["x", key.copy()])),
+            ]
+        )
+        var base = ResidentFrame(frame)
+        var before = base.transfers()
+        var query = base.filter(col("s").is_not_null() & cond)
+        if width == 256:
+            assert_equal(query.selected_indices(), List[Int]([0, 1]))
+        else:
+            with assert_raises(contains="byte limits"):
+                _ = query.selected_indices()
+            assert_equal(base.transfers()[2], before[2])
+    var labels = List[String](length=1025, fill="a")
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(labels.copy())),
+            Series("p", StringColumn(labels^)),
+        ]
+    )
+    var limited = ResidentFrame(frame, memory_limit_bytes=16000)
+    var live = limited.memory_info().live_reserved
+    var view = limited.filter(cond)
+    for _ in range(2):
+        var before = view.transfers()
+        assert_equal(len(view.selected_indices()), 1025)
+        assert_true(view.transfers()[0] - before[0] < 100)
+        assert_equal(limited.memory_info().live_reserved, live)

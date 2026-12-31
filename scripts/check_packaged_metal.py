@@ -68,6 +68,8 @@ def contracts():
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_asof_native_integers_preserve_distances":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_tiles_reuse_the_right_index":
+            "tests.execution_modes.test_metal_asof_search",
         "test_metal_asof_floating_clocks_and_tolerance":
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_window_order_float_bits_ties_and_limits":
@@ -173,6 +175,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_row_text":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_row_text_limits":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_mixed_summary_windows":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_windowed_float_proof":
@@ -209,6 +215,18 @@ def contracts():
             "tests.execution_modes.test_metal_text_replace",
         "test_metal_regex_replace_budget":
             "tests.execution_modes.test_metal_text_replace",
+        "test_metal_list_concat_slices_and_nulls":
+            "tests.execution_modes.test_metal_list_concat",
+        "test_metal_list_concat_empty_and_declines":
+            "tests.execution_modes.test_metal_list_concat",
+        "test_metal_literal_replacement_columns_preserve_row_alignment":
+            "tests.execution_modes.test_metal_text_replace",
+        "test_metal_literal_replacement_limits_unicode_aliases_and_nulls":
+            "tests.execution_modes.test_metal_text_replace",
+        "test_metal_row_text_independent_slices_and_nulls":
+            "tests.execution_modes.test_metal_row_text",
+        "test_metal_row_text_preflights_late_pairs":
+            "tests.execution_modes.test_metal_row_text",
         "test_metal_regex_match_lists":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_match_window_budget":

@@ -181,8 +181,11 @@ joins. Two tables are paired row by row only when no equality connects them.
 - A subquery may read the query around it. It is planned as a join: `EXISTS`
   and `IN` as a semi or anti join, and a value as a group-by on the columns
   it compares, joined back. After `GROUP BY` it may read the grouping keys,
-  and is planned the same way against the groups. Some shapes have no such
-  plan yet and [raise an error](#subqueries-that-read-the-outer-query).
+  and is planned the same way against the groups. A subquery inside a
+  subquery may read the outermost query too, at any depth: the outer rows
+  are numbered and paired with the middle query's rows, and the inner
+  subquery reads each pair as it would read one row. Some shapes have no
+  such plan yet and [raise an error](#subqueries-that-read-the-outer-query).
 
 ### Set operations, ORDER BY and LIMIT
 
@@ -320,8 +323,11 @@ or another window, is an error in SQL itself; filter by a window with
 
 Tracked in [#1902](https://github.com/randyzwitch/dataframe_mojo/issues/1902).
 
-- A subquery that reads a query more than one level out, as a subquery
-  inside a subquery that reads the outermost table.
+- An outer query's columns read from a subquery in `FROM`, from a set
+  operation or a join's `ON` inside a subquery, or from a subquery's
+  `ORDER BY` alone. The error names the table or column.
+- A value subquery that reads a query more than one level out and has
+  `GROUP BY`, `HAVING` or `LIMIT`.
 - After `GROUP BY`, a subquery with an aggregate of the outer query's
   columns, as `(SELECT count(*) FROM u WHERE u.i < max(t.i))`. Reading the
   grouping keys works.

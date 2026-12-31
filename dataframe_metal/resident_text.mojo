@@ -16,17 +16,21 @@ struct ResidentText(Movable):
     var directory: DeviceBuffer[DType.uint32]
     var payload: DeviceBuffer[DType.uint8]
     var length: Int
+    var max_width: Int
     var reservation: _NativeReservation
 
     def __init__(out self, scope: Scope, source: Series) raises:
         # Canonicalize only valid rows, including slices, view storage and
         # multiple chunks. No host payload owner survives the upload.
         var total = 0
+        var widest = 0
         for part in source.chunks():
             ref column = part._data[StringColumn]
             for i in range(len(column)):
                 if column.is_valid(i):
-                    total = checked_add(total, column._byte_length(i))
+                    var width = column._byte_length(i)
+                    widest = max(widest, width)
+                    total = checked_add(total, width)
         if total > Int(BYTE_POSITION):
             raise Error("Resident variable-width payload exceeds 2 GiB limit")
         var size = checked_add(checked_mul(len(source) + 1, 4), max(total, 1))
@@ -64,6 +68,7 @@ struct ResidentText(Movable):
         self.directory = directory^
         self.payload = data^
         self.length = len(source)
+        self.max_width = widest
         self.reservation = hold^
 
     def read(
