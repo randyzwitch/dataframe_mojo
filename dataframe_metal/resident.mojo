@@ -327,19 +327,21 @@ struct ResidentFrame(Movable):
         var fixed = 1 + metadata + 4 * (words * plan.masks + blocks + 2) + 8
         return fixed + 22 * min(rows, limit) <= budget - live
 
-    def _filtered_page(
+    def _page_tickets(
         self,
         plan: ResidentPredicate,
         start: Int,
         rows: Int,
         skip: Int,
         limit: Int,
-        schema: DataFrame,
-        mut pieces: List[List[Series]],
-    ) raises -> Int:
-        """Keep stable positions on the device. Return the entire match count."""
+    ) raises -> Tuple[DeviceBuffer[DType.uint32], _NativeReservation, Int]:
+        """Return stable device positions and the untrimmed match count.
+
+        A zero limit only counts. It binds a one-word placeholder instead
+        of allocating or scattering a position for every matching row.
+        """
         var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
-        var capacity = min(rows, limit)
+        var capacity = max(1, min(rows, limit))
         var size = 1 + 4 * (blocks + 2 + capacity)
         var reservation = _NativeReservation(
             self._scope, size + 8, owned=size, staging=8
@@ -356,7 +358,7 @@ struct ResidentFrame(Movable):
         var mask = Optional[ResidentMask]()
         var status = List[UInt32](length=2, fill=UInt32.max)
         try:
-            mask = enqueue_resident_mask[True](
+            mask = enqueue_resident_mask[METAL_SIMD32](
                 ctx,
                 self._scope,
                 plan,
@@ -367,7 +369,7 @@ struct ResidentFrame(Movable):
                 start,
                 rows,
             )
-            ctx.enqueue_function[row_flag_counts[True]](
+            ctx.enqueue_function[row_flag_counts[METAL_SIMD32]](
                 mask.value().flags,
                 counts,
                 UInt32(rows),
@@ -382,18 +384,19 @@ struct ResidentFrame(Movable):
                 block_dim=TICKET_BLOCK,
             )
             self._scope.record_launches()
-            ctx.enqueue_memset(tickets, NO_TICKET)
-            ctx.enqueue_function[scatter_row_flags[True]](
-                mask.value().flags,
-                counts,
-                tickets,
-                UInt32(rows),
-                UInt32(skip),
-                UInt32(capacity),
-                grid_dim=blocks,
-                block_dim=TICKET_BLOCK,
-            )
-            self._scope.record_launches()
+            if limit:
+                ctx.enqueue_memset(tickets, NO_TICKET)
+                ctx.enqueue_function[scatter_row_flags[METAL_SIMD32]](
+                    mask.value().flags,
+                    counts,
+                    tickets,
+                    UInt32(rows),
+                    UInt32(skip),
+                    UInt32(capacity),
+                    grid_dim=blocks,
+                    block_dim=TICKET_BLOCK,
+                )
+                self._scope.record_launches()
             self._scope.enqueue_download(
                 ctx,
                 counts.create_sub_buffer[DType.uint32](blocks, 2),
@@ -419,6 +422,23 @@ struct ResidentFrame(Movable):
         var total = Int(status[0])
         if status[1] or total > rows:
             raise Error("Invalid resident page count")
+        return (tickets^, reservation^, total)
+
+    def _filtered_page(
+        self,
+        plan: ResidentPredicate,
+        start: Int,
+        rows: Int,
+        skip: Int,
+        limit: Int,
+        schema: DataFrame,
+        mut pieces: List[List[Series]],
+    ) raises -> Int:
+        """Keep stable positions on the device. Return the entire match count."""
+        var tickets, reservation, total = self._page_tickets(
+            plan, start, rows, skip, limit
+        )
+        var capacity = min(rows, limit)
         var take = min(total - skip, capacity)
         if take > 0:
             for i in range(schema.width()):

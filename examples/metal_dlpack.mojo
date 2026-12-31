@@ -1,5 +1,12 @@
 """Produce independent Metal DLPack tensors for a native consumer."""
-from dataframe import Column, DataFrame, Series, FeatureMatrix, col
+from dataframe import (
+    Column,
+    DataFrame,
+    Series,
+    FeatureMatrix,
+    col,
+    StringColumn,
+)
 from dataframe_metal.dlpack import (
     export_metal_dlpack,
     import_metal_dlpack,
@@ -58,9 +65,41 @@ def example_read_metal_tensor(address: Int) abi("C") -> Int:
         return -1 if handle else 0
 
 
+def _filtered_tensor(mode: Int) raises -> Int:
+    var labels = List[String]()
+    var x = List[Float64]()
+    var y = List[Float64]()
+    var valid = List[Bool]()
+    for i in range(65540):
+        var row = i - 3
+        labels.append("yes" if row % 1024 == 0 else "no")
+        x.append(Float64(row))
+        y.append(Float64(-row))
+        valid.append(row % 1024 == 0)
+    var frame = DataFrame(
+        [
+            Series("label", StringColumn(labels^)),
+            Series("x", Column[Float64](x^, valid)),
+            Series("y", Column[Float64](y^)),
+        ]
+    ).slice(3, 65537)
+    var limit = -1
+    if mode != 12:
+        var baseline = ResidentFrame(frame).memory_info().live_reserved
+        # 65 rows by two Float64 fields need 1040 retained bytes.
+        limit = baseline + (4096 if mode == 13 else 1041)
+    var snapshot = ResidentFrame(
+        frame, memory_limit_bytes=limit, map_input=mode == 12
+    )
+    var view = snapshot.filter(col("label").str().starts_with("y"))
+    return export_resident_dlpack(view, ["x", "y"])
+
+
 @export
 def example_resident_tensor(mode: Int, limit: Int) abi("C") -> Int:
     try:
+        if mode >= 12:
+            return _filtered_tensor(mode)
         var frame = DataFrame(
             [
                 Series("y", Column[Float32]([98, 4, 5, 6])),
@@ -76,7 +115,7 @@ def example_resident_tensor(mode: Int, limit: Int) abi("C") -> Int:
             ).slice(1, 3)
         if mode == 2:
             frame = frame.clear()
-        if mode == 3:
+        if mode in [3, 9, 10]:
             frame = DataFrame(
                 [
                     Series("x", Column[Float32]([1, 2, 3])),
@@ -97,7 +136,19 @@ def example_resident_tensor(mode: Int, limit: Int) abi("C") -> Int:
         )
         if mode == 5:
             return export_resident_dlpack(
-                snapshot.filter(col("x") > 1), ["x", "y"]
+                snapshot.filter(col("x") > 1.0), ["x", "y"]
+            )
+        if mode == 9:
+            return export_resident_dlpack(
+                snapshot.filter(col("x") > 0.0), ["x", "y"]
+            )
+        if mode == 10:
+            return export_resident_dlpack(
+                snapshot.filter(col("y").is_not_null()), ["x", "y"]
+            )
+        if mode == 11:
+            return export_resident_dlpack(
+                snapshot.filter(col("x") > 10.0), ["x", "y"]
             )
         if mode == 6:
             return export_resident_dlpack(snapshot, ["x", "absent"])

@@ -140,8 +140,27 @@ host. No intermediate CPU dataframe or feature matrix is created.
 The snapshot's memory limit covers all outstanding exports together
 with the original columns. Each copy counts as retained output until
 the consumer calls its deleter. The consumer may outlive the snapshot.
-A filtered view, a missing column, mixed types, nulls or an empty name
-list raises an error. An unfiltered snapshot with zero rows is valid.
+A missing column, mixed types or an empty name list raises an error.
+A selection with no matches is a valid zero-row tensor.
+
+To remove incomplete observations before exporting, filter the snapshot
+using its [supported predicates](metal-resident.md).
+
+```mojo
+from dataframe import col
+
+var complete = snapshot.filter(
+    col("height").is_not_null() & col("weight").is_not_null()
+)
+var handle = export_resident_dlpack(complete, ["height", "weight"])
+```
+
+The first pass counts matching rows so the output allocation has exactly
+the required shape. The second pass retains positions on the GPU and
+gathers columns in input order. Both passes use pages of up to 65,536
+rows. The snapshot budget must fit the output and a working page.
+A selected null causes an error because the tensor carries no validity
+bitmap. Nulls on excluded rows are harmless.
 
 ## Metal DLPack import
 
