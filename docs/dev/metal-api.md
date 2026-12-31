@@ -281,7 +281,7 @@ decoding occur on the CPU.
 | Snapshot collection | Return stored columns in source order after deferred filters [#2064](https://github.com/randyzwitch/dataframe_mojo/pull/2064). | Explicit [ResidentFrame](metal-resident.md) only. Numeric keys can select String and Binary payloads for filtered pages and ranked results. Each packed variable-width field is limited to 2,147,483,647 bytes. Tight budgets can use a host gather. |
 | Literal substring sets | String contains_any in direct projections and filters [#2065](https://github.com/randyzwitch/dataframe_mojo/pull/2065). | Up to 256 encoded bytes including prefixes. Optional case folding applies to ASCII only. |
 | Hyperbolic functions | Float32 sinh, cosh and the inverse hyperbolic functions [#2066](https://github.com/randyzwitch/dataframe_mojo/pull/2066). | Domain and infinity behavior is explicit. Subnormals may require CPU replay. |
-| Time buckets | Fixed truncate and round periods on Date or naive Datetime [#2067](https://github.com/randyzwitch/dataframe_mojo/pull/2067). | Monday-based whole weeks and forward ties. Calendar periods round by adding 14 days per month before truncation, as on CPU. Zoned inputs decline. |
+| Time buckets | Fixed truncate and round periods on Date or naive Datetime [#2067](https://github.com/randyzwitch/dataframe_mojo/pull/2067). | Monday-based whole weeks and forward ties. Calendar periods round by adding 14 days per month before truncation, as on CPU. [Zoned timestamps](#named-time-zones) support truncation and rounding up to 366 days or 12 months. |
 | Nested search | Int32 list and array contains and count_matches [#2068](https://github.com/randyzwitch/dataframe_mojo/pull/2068). | A literal integer or typed null target. Null parents stay null. Dynamic targets decline. |
 | String and binary slicing | Code point or byte bounds for slice, head and tail [#2069](https://github.com/randyzwitch/dataframe_mojo/pull/2069). | For categorical slice, the device maps codes to precomputed label bounds. Host assembly handles variable-length results. |
 | Reversal | Reverse the payload and validity of native columns or frames [#2070](https://github.com/randyzwitch/dataframe_mojo/pull/2070). | Up to 65,536 rows per window. Signed and unsigned integers through 64 bits, Float16 or Float32. |
@@ -427,6 +427,15 @@ The same path supports ISO week and year, weekday, ordinal day, leap
 years, the time of day and subsecond fields. Nulls remain null. The
 provider uses the transition limits below and requires one native input
 span.
+
+Zoned `truncate()` and `round()` use local boundaries, so an hourly
+bucket keeps the two occurrences of a repeated hour separate. Fixed
+intervals may span at most 366 days. Calendar intervals may span up
+to 12 months. Calendar rounding advances 14 days per month before
+truncation. The provider pads the transition range by the interval
+(31 days per calendar month) plus four days for offset changes.
+One table covers all chunks and stays allocated as the GPU processes
+windows of up to 65,536 rows. A finite budget uses copied windows.
 
 For `month_start()` and `month_end()`, the device shifts the local day,
 then looks up the corresponding UTC instant. If the clock repeats, the

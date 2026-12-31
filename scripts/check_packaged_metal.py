@@ -76,6 +76,8 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_native_precision_and_rank_domains":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_zoned_buckets_match_local_time_across_windows":
+            "tests.execution_modes.test_metal_time_buckets",
         "test_metal_zoned_month_boundaries_resolve_gaps_and_folds":
             "tests.execution_modes.test_metal_date_parts",
         "test_metal_zoned_date_fields_across_transitions":

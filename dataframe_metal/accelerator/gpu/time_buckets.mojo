@@ -1,6 +1,7 @@
 """Signed fixed-width temporal bucket arithmetic."""
 from dataframe.time.calendar import civil_from_days, days_from_civil
 from max.gpu import global_idx
+from .wall_clock import _offset, relocalize_seconds
 from std.memory import Pointer, bitcast
 
 
@@ -74,3 +75,58 @@ def temporal_bucket(
     var result = bitcast[DType.int64](bits)
     output[unsafe_offset=row] = result
     faults[unsafe_offset=row] = UInt32(result < value if up else result > value)
+
+
+def zoned_temporal_bucket(
+    values: Pointer[Int64, UntrackedOrigin[mut=False]],
+    table: Pointer[Int64, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    step: Int64,
+    origin: Int64,
+    rounded: UInt32,
+    rate: Int64,
+    margin: Int64,
+    base: UInt32,
+    transitions: UInt32,
+    output: Pointer[Int64, MutUntrackedOrigin],
+    faults: Pointer[UInt32, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var value = values[unsafe_offset=row]
+    # The planner checks every valid input including the maximum
+    # displacement. Discard arbitrary null payloads before arithmetic.
+    faults[unsafe_offset=row] = 1
+    output[unsafe_offset=row] = 0
+    if value <= Int64.min + margin or value >= Int64.max - margin:
+        return
+    var original = value // rate
+    var offset = _offset(table, Int(base), Int(transitions), original)
+    if offset == Int64.max:
+        return
+    var local = value + offset * rate
+    var boundary: Int64
+    if step < 0:
+        var months = -step
+        if rounded:
+            local += 14 * months * origin
+        var date = civil_from_days(local // origin)
+        var index = date[0] * 12 + date[1] - 1
+        var first = index - index % months
+        boundary = days_from_civil(first // 12, first % 12 + 1, 1) * origin
+    else:
+        # Whole weeks have a Monday origin. Subtract it from the
+        # remainder to avoid moving an extreme timestamp a second time.
+        var distance = local % step - origin
+        if distance < 0:
+            distance += step
+        var up = rounded != 0 and distance >= step - step // 2
+        boundary = local + (step - distance if up else -distance)
+    var instant = relocalize_seconds(
+        table, Int(base), Int(transitions), boundary // rate, original
+    )
+    if instant == Int64.max:
+        return
+    output[unsafe_offset=row] = instant * rate + boundary % rate
+    faults[unsafe_offset=row] = 0

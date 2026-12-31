@@ -107,17 +107,21 @@ def zone_ranges(
     options: String,
     *,
     source_only: Bool = False,
-    month_shift: Bool = False,
+    shift_days: Int64 = 0,
 ) raises -> Optional[ZoneRanges]:
     var rate = source.dtype().per_second()
-    # The local calendar day moves by at most 30 days. Also allow
-    # both UTC offsets, a daylight adjustment and the gap probe.
-    var margin = rate * Int64(34 * 86400 if month_shift else 172800)
+    # Cover the local calendar shift, both UTC offsets, a daylight
+    # adjustment and the gap probe. Callers bound the shift to 372 days.
+    var margin = rate * (
+        (shift_days + 4) * 86400 if shift_days else Int64(172800)
+    )
     var lo = Int64.max
     var hi = Int64.min
-    if len(source):
-        ref column = source._data[Column[Int64]]
-        for row in range(len(source)):
+    for part in source.chunks():
+        if not len(part):
+            continue
+        ref column = part._data[Column[Int64]]
+        for row in range(len(part)):
             if column._valid(row):
                 var wall = column._get(row)
                 if wall <= Int64.min + margin or wall >= Int64.max - margin:
@@ -131,12 +135,12 @@ def zone_ranges(
     # offsets. Check tick arithmetic above and cover every lookup here.
     var original = source.dtype().time_zone()
     var pad = Int64(172800 if original else 86400)
-    if month_shift:
-        pad = 34 * 86400
+    if shift_days:
+        pad = (shift_days + 4) * 86400
     lo = lo // rate - pad
     hi = hi // rate + pad
     if source_only:
-        return _ranges(original, lo, hi, month_shift)
+        return _ranges(original, lo, hi, shift_days != 0)
     var target = _ranges(name if name else String("UTC"), lo, hi)
     if not target:
         return None

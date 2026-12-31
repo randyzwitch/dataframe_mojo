@@ -89,7 +89,7 @@ def test_metal_naive_datetime_fixed_buckets_match_cpu_near_signed_boundaries() r
 
 
 # requires: metal
-def test_metal_temporal_buckets_accept_calendar_round_but_decline_zoned_periods() raises:
+def test_metal_temporal_buckets_accept_calendar_round_and_zoned_periods() raises:
     var date = Series("d", Column[Int64]([0, 1])).with_dtype(DataType.DATE)
     var month = (
         DataFrame([date.copy()]).lazy().select(col("d").dt().round("2mo"))
@@ -98,7 +98,7 @@ def test_metal_temporal_buckets_accept_calendar_round_but_decline_zoned_periods(
     var zone = DataType.datetime("us", "UTC")
     var zoned = Series("ts", Column[Int64]([0, 1])).with_dtype(zone)
     var query = DataFrame([zoned^]).lazy().select(col("ts").dt().round("1h"))
-    assert_false(Bool(plan_time_bucket(query)))
+    assert_true(Bool(plan_time_bucket(query)))
 
 
 # requires: metal
@@ -148,7 +148,7 @@ def test_metal_calendar_month_midnight() raises:
         DataType.datetime("us", "UTC")
     )
     var zoned = DataFrame([aware^]).lazy().select(col("d").dt().truncate("1mo"))
-    assert_false(Bool(plan_time_bucket(zoned)))
+    assert_true(Bool(plan_time_bucket(zoned)))
 
 
 # requires: metal
@@ -281,3 +281,116 @@ def test_metal_calendar_round_cutoffs_limits_and_nulls() raises:
     with assert_raises(contains="overflows Int64"):
         _ = execute_time_bucket(oversized)
     same_outcome(oversized)
+
+
+# requires: metal
+def test_metal_zoned_buckets_match_local_time_across_windows() raises:
+    from std.testing import assert_equal, assert_raises
+    from tests.support.metal_outcomes import require_metal
+
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var dt = col("ts").dt()
+    for unit in ["ms", "us", "ns"]:
+        var rate = DataType.datetime(unit).per_second()
+        var input = Series(
+            "ts",
+            Column[Int64](
+                [
+                    0,
+                    1730611800 * rate,
+                    1730615400 * rate,
+                    1710053100 * rate,
+                    1710054000 * rate,
+                    -1,
+                    0,
+                    rate // 8,
+                    4150182600 * rate,
+                    Int64.min,
+                ],
+                [True, True, True, True, True, True, True, True, True, False],
+            ),
+        ).slice(1, 9)
+        for name in [
+            "America/New_York",
+            "Australia/Lord_Howe",
+            "+05:45",
+            "UTC",
+        ]:
+            var dtype = DataType.datetime(unit, name)
+            var stamps = input.with_dtype(dtype)
+            var frame = DataFrame(
+                [Series._from_chunks([stamps.slice(0, 3), stamps.slice(3, 6)])]
+            )
+            for every in ["250ms", "1h", "1d", "1w", "1mo", "1q", "1y"]:
+                for rounded in [False, True]:
+                    var expr = dt.round(every) if rounded else dt.truncate(
+                        every
+                    )
+                    var q = frame.lazy().select(expr.alias("bucket"))
+                    assert_true(Bool(plan_time_bucket(q)))
+                    var expected = q.collect(engine="cpu")
+                    var got = execute_time_bucket(q, rounded)[0].copy()
+                    assert_true(
+                        got.equals(expected), name + " " + unit + " " + every
+                    )
+                    assert_equal(got.column("bucket").dtype(), dtype)
+                    assert_true(got.item(8, "bucket").is_null())
+                    if every == "1h" and name == "America/New_York":
+                        var ticks = got.column("bucket").with_dtype(
+                            DataType.INT64
+                        )
+                        if rounded:
+                            # Rounding 01:45 into the spring gap uses the later saving.
+                            assert_equal(
+                                ticks.item(2).int64(), 1710050400 * rate
+                            )
+                        else:
+                            # Keep both copies of 01:00 when the clocks go back.
+                            assert_equal(
+                                ticks.item(0).int64(), 1730610000 * rate
+                            )
+                            assert_equal(
+                                ticks.item(1).int64(), 1730613600 * rate
+                            )
+            var daily = frame.lazy().select(dt.truncate("1d"))
+            var accepted = plan_time_bucket(daily)
+            var plan = accepted.take()
+            var charge = 16 * len(plan.zone.value().table)
+            var routed = daily.profile(
+                accelerator=MetalRuntime(memory_limit_bytes=charge + 66)
+            )
+            assert_true(routed[0].equals(daily.collect(engine="cpu")))
+            ref report = routed[1]
+            var last = report.height() - 1
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(
+                report.item(last, "gpu_completed_launches").int64() >= 5
+            )
+            assert_true(
+                report.item(last, "peak_reserved_bytes").int64()
+                <= Int64(charge + 66)
+            )
+            daily._plan._device_memory_limit = charge
+            with assert_raises(contains="memory budget"):
+                _ = execute_time_bucket(daily)
+            var empty = frame.clear().lazy().select(dt.round("1mo"))
+            assert_true(
+                execute_time_bucket(empty)[0].equals(
+                    empty.collect(engine="cpu")
+                )
+            )
+            for too_long in ["13mo", "367d"]:
+                assert_false(
+                    Bool(
+                        plan_time_bucket(
+                            frame.lazy().select(dt.round(too_long))
+                        )
+                    )
+                )
+    var extreme = Series("ts", Column[Int64]([Int64.max])).with_dtype(
+        DataType.datetime("ns", "UTC")
+    )
+    var outside = DataFrame([extreme^]).lazy().select(dt.truncate("1d"))
+    assert_false(Bool(plan_time_bucket(outside)))

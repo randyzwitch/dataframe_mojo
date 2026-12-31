@@ -259,7 +259,9 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
             "",
             "",
             source_only=True,
-            month_shift=root.op in [DT_MONTH_START, DT_MONTH_END],
+            shift_days=Int64(
+                30 if root.op in [DT_MONTH_START, DT_MONTH_END] else 0
+            ),
         )
         if not rules:
             return None
