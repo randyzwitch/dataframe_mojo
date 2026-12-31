@@ -80,6 +80,8 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_clock_tiles_index_and_budget":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_dynamic_overlapping_ranges_and_boundary_rules":
+            "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_dynamic_elapsed_sparse_and_repeated_hours":
             "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_calendar_dynamic_daylight_and_month_groups":

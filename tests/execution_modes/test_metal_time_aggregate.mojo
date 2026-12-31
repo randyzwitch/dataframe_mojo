@@ -185,11 +185,11 @@ def test_metal_dynamic_tumbling_placement() raises:
     var overlap = (
         frame.lazy().group_by_dynamic("t", "2ms", period="4ms").agg(v.sum())
     )
-    assert_false(Bool(plan_time_aggregate(overlap)))
+    assert_true(Bool(plan_time_aggregate(overlap)))
     var right = (
         frame.lazy().group_by_dynamic("t", "2ms", closed="right").agg(v.sum())
     )
-    assert_false(Bool(plan_time_aggregate(right)))
+    assert_true(Bool(plan_time_aggregate(right)))
 
 
 # requires: metal
@@ -429,3 +429,115 @@ def test_metal_dynamic_elapsed_sparse_and_repeated_hours() raises:
                 )
         var mixed = frame.lazy().group_by_dynamic("t", "1d1h").agg(x.sum())
         assert_false(Bool(plan_time_aggregate(mixed)))
+
+
+# requires: metal
+def test_metal_dynamic_overlapping_ranges_and_boundary_rules() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var frame = _clock_frame()
+    var v = col("v")
+    var measures: List[Expr] = [
+        v.sum().alias("total"),
+        v.sum(min_count=2).alias("two"),
+        v.mean().alias("average"),
+        v.min().alias("low"),
+        v.max().alias("high"),
+    ]
+    for closed in ["left", "right", "both", "none"]:
+        for label in ["left", "right", "datapoint"]:
+            for period in ["1ms", "4ms"]:
+                var query = (
+                    frame.lazy()
+                    .group_by_dynamic(
+                        "t",
+                        "2ms",
+                        period=period,
+                        offset="-1ms",
+                        closed=closed,
+                        label=label,
+                    )
+                    .agg(measures)
+                )
+                assert_true(Bool(plan_time_aggregate(query)))
+                var expected = query.collect(engine="cpu")
+                for mapped in [False, True]:
+                    var actual = execute_time_aggregate(query, mapped)[0].copy()
+                    assert_true(
+                        actual.equals(expected),
+                        closed + " " + label + " " + period,
+                    )
+    var overlap = (
+        frame.lazy().group_by_dynamic("t", "2ms", period="4ms").agg(measures)
+    )
+    var routed = overlap.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=96)
+    )
+    assert_true(routed[0].equals(overlap.collect(engine="cpu")))
+    var last = routed[1].height() - 1
+    assert_equal(routed[1].item(last, "result_device").string(), "metal")
+    assert_true(routed[1].item(last, "peak_reserved_bytes").int64() <= 96)
+    assert_true(routed[1].item(last, "gpu_completed_launches").int64() >= 10)
+    assert_equal(routed[0].item(0, "total").int64(), Int64(16))
+    assert_equal(routed[0].item(1, "total").int64(), Int64(8))
+    assert_true(routed[0].item(1, "two").is_null())
+    overlap._plan._device_memory_limit = 48
+    with assert_raises(contains="budget"):
+        _ = execute_time_aggregate(overlap)
+    var partitioned = DataFrame(
+        [
+            frame.column("t"),
+            frame.column("v"),
+            Series("g", Column[Int32]([7, 8, 7, 8, 7, 8])),
+        ]
+    )
+    var grouped = (
+        partitioned.lazy()
+        .group_by_dynamic(
+            "t", "2ms", period="4ms", closed="both", group_by="g", label="right"
+        )
+        .agg(measures)
+    )
+    assert_true(
+        execute_time_aggregate(grouped)[0].equals(grouped.collect(engine="cpu"))
+    )
+    var blank = (
+        frame.clear()
+        .lazy()
+        .group_by_dynamic("t", "2ms", period="4ms")
+        .agg(measures)
+    )
+    assert_true(
+        execute_time_aggregate(blank)[0].equals(blank.collect(engine="cpu"))
+    )
+    var sparse = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [-80000000000, -2, 0, 0, 80000000000, 80000000001]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            frame.column("v"),
+        ]
+    )
+    var gaps = (
+        sparse.lazy()
+        .group_by_dynamic(
+            "t", "2ms", period="5ms", offset="1ms", label="datapoint"
+        )
+        .agg(measures)
+    )
+    assert_true(
+        execute_time_aggregate(gaps)[0].equals(gaps.collect(engine="cpu"))
+    )
+    var calendar = (
+        frame.lazy().group_by_dynamic("t", "1mo", period="2mo").agg(v.sum())
+    )
+    assert_false(Bool(plan_time_aggregate(calendar)))
+    var invalid = (
+        frame.lazy().group_by_dynamic("t", "2ms", closed="bad").agg(v.sum())
+    )
+    assert_false(Bool(plan_time_aggregate(invalid)))

@@ -412,6 +412,21 @@ nulls. Separate chunks for the clock and values are supported. This route
 accepts a single unpartitioned expression, at most 16,384 rows and a time
 span that fits in signed 64-bit ticks. Months are invalid as a half-life.
 
+### Fixed dynamic windows
+
+To compute a three-day sum every day, use
+`frame.lazy().group_by_dynamic("t", "1d", period="3d").agg(col("v").sum())`
+on a Date or naive timestamp. For zoned inputs use fixed elapsed units
+such as `24h` and `72h` when the window must have a constant duration.
+
+The host searches a sorted, non-null clock for the start and end of
+each nonempty window. All four closure choices, offsets and left, right
+or datapoint labels are supported. Metal reduces direct Int32 sums,
+means and extrema over the resulting ranges. Pages share one contiguous
+input slice and shrink under a memory limit. One window must still fit.
+Each group supports up to 65,536 source rows and nonempty windows, 4,096
+rows per window and 32 million row visits per measure.
+
 ### Calendar windows
 
 Use `group_by_dynamic("time", "1d")` for local days on a zoned clock.
@@ -421,10 +436,10 @@ and naive Datetime. The GPU receives a consecutive day number for each
 nonempty bucket and reduces rows sharing that number. The result keeps
 the original left labels, timestamp resolution and timezone.
 
-Use equal period and stride, the default offset and left closure and
-labels. The clock must be sorted within each group and contain no nulls.
+For calendar intervals use equal period and stride, the default offset
+and left closure and labels. The clock must be sorted within each group and contain no nulls.
 Calendar planning visits at most 65,536 periods per group, including
-empty periods. Noncontiguous boundaries, overlapping windows and mixed
+empty periods. Noncontiguous calendar boundaries, overlapping calendar windows and mixed
 calendar and elapsed intervals stay on CPU.
 
 For an elapsed interval such as `24h`, the first label aligns to the
