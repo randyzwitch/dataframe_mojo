@@ -238,3 +238,122 @@ def test_metal_partitioned_time() raises:
         .agg(col("v").sum().alias("g"))
     )
     assert_false(Bool(plan_time_aggregate(collision)))
+
+
+# requires: metal
+def test_metal_calendar_dynamic_daylight_and_month_groups() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var v = col("v")
+    var measures: List[Expr] = [
+        v.sum().alias("total"),
+        v.min().alias("low"),
+        v.max().alias("high"),
+        v.mean().alias("average"),
+    ]
+    # Consecutive local midnights span 23 or 25 elapsed hours.
+    for autumn in [False, True]:
+        var start = Int64(1730606400 if autumn else 1710046800)
+        var stop = start + Int64(25 if autumn else 23) * 3600
+        for unit in ["ms", "us", "ns"]:
+            var dtype = DataType.datetime(unit, "America/New_York")
+            var rate = dtype.per_second()
+            var begin = start * rate
+            var end = stop * rate
+            var clock = (
+                Series(
+                    "t",
+                    Column[Int64](
+                        [
+                            0,
+                            begin,
+                            begin + 5400 * rate,
+                            begin + 9000 * rate,
+                            end - 1,
+                            end,
+                            end,
+                            end + 1,
+                        ]
+                    ),
+                )
+                .with_dtype(dtype)
+                .slice(1, 7)
+            )
+            var frame = DataFrame(
+                [
+                    clock^,
+                    Series(
+                        "v",
+                        Column[Int32](
+                            [1, 2, 4, 8, 16, 32, 64],
+                            [True, True, True, True, True, False, True],
+                        ),
+                    ),
+                    Series("g", Column[Int32]([9, 1, 9, 1, 9, 1, 1])),
+                ]
+            )
+            var daily = frame.lazy().group_by_dynamic("t", "1d").agg(measures)
+            assert_true(Bool(plan_time_aggregate(daily)))
+            var expected = daily.collect(engine="cpu")
+            var actual = execute_time_aggregate(daily, False)[0].copy()
+            assert_true(actual.equals(expected))
+            assert_equal(actual.height(), 2)
+            assert_equal(actual.column("t").dtype(), dtype)
+            assert_equal(actual.item(0, "t").to_physical(), begin)
+            assert_equal(actual.item(1, "t").to_physical(), end)
+            assert_equal(actual.item(0, "total").int64(), Int64(15))
+            assert_equal(actual.item(1, "total").int64(), Int64(80))
+            var grouped = (
+                frame.lazy()
+                .group_by_dynamic("t", "1d", group_by="g")
+                .agg(measures)
+            )
+            for query in [daily^, grouped^]:
+                var profile = query.profile(accelerator=runtime)
+                assert_true(profile[0].equals(query.collect(engine="cpu")))
+                var last = profile[1].height() - 1
+                assert_equal(
+                    profile[1].item(last, "result_device").string(), "metal"
+                )
+                assert_true(
+                    profile[1].item(last, "gpu_completed_launches").int64() >= 4
+                )
+            # An elapsed 24 hours has a different meaning around DST.
+            var fixed = frame.lazy().group_by_dynamic("t", "24h").agg(v.sum())
+            assert_false(Bool(plan_time_aggregate(fixed)))
+            var blank = (
+                frame.clear().lazy().group_by_dynamic("t", "1d").agg(measures)
+            )
+            assert_true(
+                execute_time_aggregate(blank)[0].equals(
+                    blank.collect(engine="cpu")
+                )
+            )
+    for dtype in [
+        DataType.DATE,
+        DataType.datetime("us"),
+        DataType.datetime("ms", "Europe/Berlin"),
+    ]:
+        var day = Int64(1) if dtype.is_date() else dtype.per_second() * 86400
+        var frame = DataFrame(
+            [
+                Series(
+                    "t",
+                    Column[Int64](
+                        [-day, 0, 31 * day, 59 * day, 11016 * day, 11017 * day]
+                    ),
+                ).with_dtype(dtype),
+                Series("v", Column[Int32]([1, 2, 4, 8, 16, 32])),
+            ]
+        )
+        for period in ["1mo", "1q", "1y"]:
+            var q = frame.lazy().group_by_dynamic("t", period).agg(measures)
+            assert_true(Bool(plan_time_aggregate(q)))
+            assert_true(
+                execute_time_aggregate(q)[0].equals(q.collect(engine="cpu"))
+            )
+        var unsorted = (
+            frame.take([1, 0]).lazy().group_by_dynamic("t", "1mo").agg(v.sum())
+        )
+        assert_false(Bool(plan_time_aggregate(unsorted)))

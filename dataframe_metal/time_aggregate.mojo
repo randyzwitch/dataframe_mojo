@@ -10,7 +10,8 @@ from dataframe.planning.model import (
 from dataframe.expr import STRUCT_PACK, ROLLING_AGG, split_names, decode_nodes
 from dataframe.planning.properties import _same_expr
 from dataframe.kernels.temporal import Truncation
-from dataframe.time.windows import negate_period
+from dataframe.time.windows import negate_period, shift_time, truncate_time
+from dataframe.time.temporal import parse_interval, zone_of
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .rolling_by import execute_rolling_by
 from .rolling_by_plan import plan_rolling_by
@@ -184,6 +185,68 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
     )
 
 
+def _calendar_peers(
+    time: Series, period: String, mut representatives: List[Int]
+) raises -> Optional[Tuple[Series, Series]]:
+    """Return actual left labels and a dense Date clock for peer reduction.
+
+    Align each boundary to the original start as the CPU sink does. The
+    next boundary must coincide with the end of this window. A local
+    time adjustment could otherwise introduce a gap or double-count rows.
+    """
+    var parts = parse_interval(period)
+    if parts[2] != 0 or (parts[0] > 0) == (parts[1] > 0):
+        return None
+    var stride = max(parts[0], parts[1])
+    var unit = String("mo") if parts[0] else String("d")
+    var dtype = time.dtype()
+    var zone = zone_of(dtype)
+    var labels = List[Int64](capacity=len(time))
+    var peers = List[Int64](capacity=len(time))
+    if len(time):
+        ref clock = time._data[Column[Int64]]
+        var first = clock._get(0)
+        var last = clock._get(len(time) - 1)
+        var margin = (
+            Int64(0) if dtype.is_date() else dtype.per_second() * 172800
+        )
+        if first <= Int64.min + margin or last >= Int64.max - margin:
+            return None
+        for i in range(1, len(time)):
+            if clock._get(i) < clock._get(i - 1):
+                return None
+        var origin = truncate_time(first, dtype, period, zone)
+        if origin > first:
+            return None
+        var start = origin
+        var row = 0
+        var k = Int64(0)
+        while row < len(time):
+            # Bound work on sparse data as well as the number of rows.
+            if k >= 65536:
+                return None
+            k += 1
+            if stride > Int64.max // k:
+                return None
+            var end = shift_time(start, dtype, period, zone)
+            var following = shift_time(
+                origin, dtype, String(k * stride) + unit, zone
+            )
+            if end != following or end <= start:
+                return None
+            if clock._get(row) < end:
+                representatives.append(row)
+                while row < len(time) and clock._get(row) < end:
+                    labels.append(start)
+                    peers.append(Int64(len(representatives)))
+                    row += 1
+            start = following
+    return (
+        Series(time.name(), Column[Int64](labels^)).with_dtype(dtype),
+        Series(time.name(), Column[Int64](peers^)).with_dtype(DataType.DATE),
+    )
+
+
 def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
     ref nodes = region._plan._nodes
     if (
@@ -205,7 +268,7 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
     ):
         return None
     ref index = root.window_columns()[0]
-    ref period = root.window_period()
+    var period = root.window_period().copy()
     var closed = root.window_closed().copy()
     var prefix = region.copy()
     _ = prefix._plan._nodes.pop()
@@ -213,6 +276,7 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
     var names: List[String] = [index.copy()]
     var key = String("rolling_frame:v1:") + period + ":" + closed
     var buckets = Optional[Series]()
+    var peers = Optional[Series]()
     var representatives = List[Int]()
     var frame = row_scan_frame(region, 0)
     if root.kind == GROUP_BY_DYNAMIC:
@@ -228,39 +292,54 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         var dtype = time.dtype()
         if (
             not (dtype.is_date() or dtype.is_datetime())
-            or (dtype.is_datetime() and dtype.time_zone() != "")
             or time.is_chunked()
             or len(time) > 65536
             or (len(time) and time.null_count() != 0)
         ):
             return None
         var grid = Truncation(dtype, period)
-        if grid.months or grid.step <= 0:
-            return None
-        var physical = time.with_dtype(DataType.INT64)
-        ref clock = physical._data[Column[Int64]]
-        var labels = List[Int64](capacity=len(time))
-        for row in range(len(time)):
-            var tick = clock._get(row)
-            if row and tick < clock._get(row - 1):
+        if grid.months != 0 or Bool(dtype.time_zone()):
+            var calendar = Optional[Tuple[Series, Series]]()
+            try:
+                calendar = _calendar_peers(time, period, representatives)
+            except:
                 return None
-            if Int128(tick) < Int128(Int64.min) + Int128(
-                grid.step
-            ) * 2 + Int128(grid.origin) or Int128(tick) > Int128(
-                Int64.max
-            ) - Int128(
-                grid.step
-            ):
+            if not calendar:
                 return None
-            var label = grid.apply(tick)
-            if not row or label != labels[row - 1]:
-                representatives.append(row)
-            labels.append(label)
-        # Equal labels are peers. The right-closed trailing span at each
-        # label excludes the previous bucket and includes every peer.
-        buckets = Series(index, Column[Int64](labels^)).with_dtype(dtype)
+            var labels, codes = calendar.take()
+            buckets = labels^
+            peers = codes^
+            key = String("dynamic_calendar:v1:") + dtype.name() + ":" + period
+            # Every label has a distinct consecutive synthetic day. A
+            # right-closed one-day reduction consumes only equal peers.
+            period = "1d"
+        else:
+            if grid.step <= 0:
+                return None
+            var physical = time.with_dtype(DataType.INT64)
+            ref clock = physical._data[Column[Int64]]
+            var labels = List[Int64](capacity=len(time))
+            for row in range(len(time)):
+                var tick = clock._get(row)
+                if row and tick < clock._get(row - 1):
+                    return None
+                if Int128(tick) < Int128(Int64.min) + Int128(
+                    grid.step
+                ) * 2 + Int128(grid.origin) or Int128(tick) > Int128(
+                    Int64.max
+                ) - Int128(
+                    grid.step
+                ):
+                    return None
+                var label = grid.apply(tick)
+                if not row or label != labels[row - 1]:
+                    representatives.append(row)
+                labels.append(label)
+            # Equal labels are peers. The right-closed trailing span at each
+            # label excludes the previous bucket and includes every peer.
+            buckets = Series(index, Column[Int64](labels^)).with_dtype(dtype)
+            key = String("dynamic_frame:v1:") + period
         closed = "right"
-        key = String("dynamic_frame:v1:") + period
     elif (
         root.window_offset() != negate_period(period)
         or root.window_label() != "datapoint"
@@ -296,7 +375,14 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
                 return None
             prefix._plan._frames.replace(
                 nodes[0].source_slot(),
-                DataFrame([buckets.value().copy(), frame.column(source)]),
+                DataFrame(
+                    [
+                        peers.value()
+                        .copy() if peers else buckets.value()
+                        .copy(),
+                        frame.column(source),
+                    ]
+                ),
             )
         var query = prefix.select(projection.alias(expr._name))
         var offer = plan_rolling_by(query)

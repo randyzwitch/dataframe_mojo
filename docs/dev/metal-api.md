@@ -353,7 +353,7 @@ decoding occur on the CPU.
 | Math and calendars | [#2257](https://github.com/randyzwitch/dataframe_mojo/pull/2257), [#2261](https://github.com/randyzwitch/dataframe_mojo/pull/2261) | Positive normal Float32 log bases except an explicit base of one. When conversion rounds a different base to one, classify the CPU quotient by zero as signed infinity or NaN. Truncate by positive calendar months, quarters or years on Date and naive Datetime. Out-of-range midnights require CPU handling. |
 | Integer windows | [#2259](https://github.com/randyzwitch/dataframe_mojo/pull/2259), [#2260](https://github.com/randyzwitch/dataframe_mojo/pull/2260), [#2262](https://github.com/randyzwitch/dataframe_mojo/pull/2262), [#2265](https://github.com/randyzwitch/dataframe_mojo/pull/2265) | Metal emits incoming and outgoing pair differences for windows above 1,024 rows. The host carries exact Int128 totals across tiles. Int32 rolling quantiles and deterministic ranks use a shared sort for widths from 65 to 255. Short nullable Int32 shifts search a shared index of valid positions. Other nullable shifts use device prefix sums and a UInt32 row index. The index and block counts must fit the query budget. |
 | UTF-8 boundaries | [Split on one ASCII byte](https://github.com/randyzwitch/dataframe_mojo/pull/2177), [insertion points](https://github.com/randyzwitch/dataframe_mojo/pull/2180) and [multiple replacements](https://github.com/randyzwitch/dataframe_mojo/pull/2190) | Metal marks split points and replacement matches for host assembly. Sorted search compares packed bytes with literal or column probes. Regex and case folding are excluded. |
-| Temporal offsets and groups | [Fixed offsets](https://github.com/randyzwitch/dataframe_mojo/pull/2178) and [tumbling windows](https://github.com/randyzwitch/dataframe_mojo/pull/2184) | Date or naive Datetime. For sorted ungrouped windows with equal width and stride, the host forms left labels and selects one representative per bucket. The GPU reduces Int32 payloads. |
+| Temporal offsets and groups | [Fixed offsets](https://github.com/randyzwitch/dataframe_mojo/pull/2178) and [tumbling windows](https://github.com/randyzwitch/dataframe_mojo/pull/2184) | For sorted tumbling windows, the host forms calendar or fixed labels and selects one representative per bucket. The GPU reduces the values of each group. See [calendar windows](#calendar-windows). |
 | List combinations | [Sets](https://github.com/randyzwitch/dataframe_mojo/pull/2179), [concatenation](https://github.com/randyzwitch/dataframe_mojo/pull/2183) and [element gather](https://github.com/randyzwitch/dataframe_mojo/pull/2191) | Int32 lists. Set pairs have at most 64 combined items. Concatenation accepts two columns including scalar inputs. Gather accepts up to 1,024 positions. |
 | Nested text | [Join](https://github.com/randyzwitch/dataframe_mojo/pull/2181) and [membership and counts](https://github.com/randyzwitch/dataframe_mojo/pull/2186) | Direct lists or arrays with raw UTF-8 children. Metal computes join sizes and null flags for host assembly. Separators and probes are capped at 256 bytes. |
 | Other nested projections | [Float64 membership](https://github.com/randyzwitch/dataframe_mojo/pull/2185) and [one struct field](https://github.com/randyzwitch/dataframe_mojo/pull/2187) | Compare integer bit patterns with signed-zero and NaN handling. For a nullable struct with an Int32 child, intersect masks on Metal and copy field values on the host. |
@@ -382,6 +382,21 @@ order. Null values and null times leave the state unchanged and produce
 nulls. Separate chunks for the clock and values are supported. This route
 accepts a single unpartitioned expression, at most 16,384 rows and a time
 span that fits in signed 64-bit ticks. Months are invalid as a half-life.
+
+### Calendar windows
+
+Use `group_by_dynamic("time", "1d")` for local days on a zoned clock.
+The host derives boundaries from the initial local midnight so a day
+can span 23 or 25 hours. Months, quarters and years also work on Date
+and naive Datetime. The GPU receives a consecutive day number for each
+nonempty bucket and reduces rows sharing that number. The result keeps
+the original left labels, timestamp resolution and timezone.
+
+Use equal period and stride, the default offset and left closure and
+labels. The clock must be sorted within each group and contain no nulls.
+Calendar planning visits at most 65,536 periods per group, including
+empty periods. Noncontiguous boundaries, overlapping windows and fixed
+elapsed intervals on zoned clocks such as `24h` stay on CPU.
 
 ### Named time zones
 
