@@ -3,7 +3,7 @@ from std.sys import argv
 from std.memory import bitcast
 from std.collections import Dict
 from dataframe.storage.nested import StructColumn
-from dataframe import concat_list
+from dataframe import concat_list, list
 from dataframe import (
     Expr,
     max_horizontal,
@@ -2436,6 +2436,8 @@ def check_partitions() raises -> Int:
     fails += check(
         "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
     )
+    fails += check("row_list_pair", times.lazy().select(list("x", "t")))
+    fails += check("row_list_nested", seq.lazy().select(list(x, x)))
     fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
@@ -3082,36 +3084,48 @@ def check_partitions() raises -> Int:
     var body_text = col("body").str()
     var part_text = col("part")
     fails += check(
-        "row_prefix_cpu",
+        "row_prefix",
         row_text.lazy().select(body_text.starts_with(part_text)),
-        False,
     )
     fails += check(
-        "row_suffix_cpu",
+        "row_suffix",
         row_text.lazy().select(body_text.ends_with(part_text)),
-        False,
     )
     fails += check(
-        "row_contains_cpu",
+        "row_contains",
         row_text.lazy().select(body_text.contains(part_text, literal=True)),
-        False,
     )
     fails += check(
-        "row_regex_cpu",
+        "row_contains_filter",
+        row_text.lazy().filter(body_text.contains(part_text, literal=True)),
+    )
+    fails += check(
+        "row_regex",
         row_text.lazy().select(body_text.contains(part_text)),
-        False,
     )
     fails += check(
-        "row_replace_cpu",
+        "row_regex_filter",
+        row_text.lazy().filter(
+            body_text.contains(part_text, strict=False).not_()
+        ),
+    )
+    fails += check(
+        "row_replace",
         row_text.lazy().select(body_text.replace("b", part_text, literal=True)),
-        False,
     )
     fails += check(
-        "row_replace_all_cpu",
+        "row_replace_all",
         row_text.lazy().select(
             body_text.replace_all("b", part_text, literal=True)
         ),
-        False,
+    )
+    fails += check(
+        "row_regex_replace",
+        row_text.lazy().select(body_text.replace_all("a+", part_text)),
+    )
+    fails += check(
+        "row_regex_template",
+        row_text.lazy().select(body_text.replace("([a-z])", part_text)),
     )
     fails += check(
         "regex_large_program_cpu",

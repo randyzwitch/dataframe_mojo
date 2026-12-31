@@ -362,9 +362,10 @@ struct _Scope(Copyable):
     var first: Int
     """The first column in view: ON sees only the tables it joins."""
     var last: Int
-    var inner: Int
-    """Where a subquery's own columns begin, after those of the query around
-    it. A name means one of its own if it has one; otherwise 0."""
+    var levels: List[Int]
+    """Where the columns of each subquery begin, after those of the queries
+    around it, the innermost last. A name means a column of the innermost
+    query that has one."""
     var empty: DataFrame
     """The rows expressions read, without any rows: their types come from
     evaluating them over it."""
@@ -384,7 +385,7 @@ struct _Scope(Copyable):
         self.hidden = List[Bool](length=len(self.names), fill=False)
         self.first = 0
         self.last = len(self.names)
-        self.inner = 0
+        self.levels = List[Int]()
         self.empty = empty^
         self.outputs = List[_Output]()
         self.clause = "SELECT"
@@ -559,6 +560,9 @@ struct _Binder(Movable):
     to itself."""
     var windows: List[Int]
     """The current query's WINDOW clause."""
+    var enclosing: List[_Scope]
+    """The FROM of each query being planned, the innermost last: what a name
+    that no plan reaches may have meant, for the error."""
 
     def __init__(out self, var tree: SqlTree, frames: Dict[String, LazyFrame]):
         self.tree = tree^
@@ -568,6 +572,7 @@ struct _Binder(Movable):
         self.used = Dict[String, Bool]()
         self.expanding = List[String]()
         self.windows = List[Int]()
+        self.enclosing = List[_Scope]()
 
     def error(self, at: Int, message: String) -> Error:
         return sql_error(self.tree.sql, at, message)
@@ -870,6 +875,7 @@ struct _Binder(Movable):
                 self.split(query.where_, "and", parts)
             var count = len(parts)
             var tables = self.from_tables(query.table, parts)
+            self.enclosing.append(tables.scope.copy())
             if len(parts) < count:
                 var written = List[Int]()
                 self.split(query.where_, "and", written)
@@ -894,6 +900,7 @@ struct _Binder(Movable):
             frame = self.joined(tables)
             scope = tables.scope.copy()
         if query.table < 0:
+            self.enclosing.append(scope.copy())
             scope.outputs = self.outputs(index, scope)
 
         if query.where_ >= 0:
@@ -958,7 +965,9 @@ struct _Binder(Movable):
             frame = frame.slice(query.offset, query.limit)
         self.used = around^
         self.windows = windows_around^
-        return frame^ if distinct else self.project(frame, scope)
+        var out = frame^ if distinct else self.project(frame, scope)
+        _ = self.enclosing.pop()
+        return out^
 
     def schema_of(self, frame: LazyFrame, at: Int) raises -> DataFrame:
         try:
@@ -1906,11 +1915,12 @@ struct _Binder(Movable):
         return len(self.tree.exprs) - 1
 
     def outer_columns(
-        self, expr: Int, own: _Scope, scope: _Scope, mut found: List[Int]
+        mut self, expr: Int, own: _Scope, scope: _Scope, mut found: List[Int]
     ) raises:
         """Append the columns of `scope`, the query around a subquery, that an
-        expression in the subquery reads. `own` are the subquery's columns."""
-        ref node = self.tree.exprs[expr]
+        expression in the subquery reads, also from subqueries inside it.
+        `own` are the subquery's columns."""
+        var node = self.tree.exprs[expr].copy()
         if node.kind == COLUMN and node.column < 0:
             var known = node.qualifier == ""
             known = known or node.qualifier.lower() in own.tables
@@ -1923,8 +1933,44 @@ struct _Binder(Movable):
             if at >= 0:
                 found.append(at)
             return
+        if node.query >= 0:
+            self.nested_outer_columns(node.query, own, scope, found)
         for arg in node.args:
             self.outer_columns(arg, own, scope, found)
+
+    def nested_outer_columns(
+        mut self, index: Int, own: _Scope, scope: _Scope, mut found: List[Int]
+    ) raises:
+        """Append the columns of `scope` that a subquery inside a subquery
+        reads past both. A name means a column of the nearest query that has
+        one, so the inner subquery's own columns come first, then `own`."""
+        var query = self.tree.queries[index].copy()
+        if query.kind != SELECT_QUERY:
+            return
+        var deeper = own.copy()
+        deeper.outputs = List[_Output]()
+        deeper.first = 0
+        deeper.levels.append(len(deeper.names))
+        # The two FROMs side by side need names of their own, as in a join.
+        var used = self.used.copy()
+        for name in own.names:
+            self.used[name] = True
+        deeper.append(self.own_scope(query))
+        self.used = used^
+        for part in self.parts_of(query):
+            self.outer_columns(part, deeper, scope, found)
+
+    def parts_of(self, query: SqlQuery) -> List[Int]:
+        """The expressions of a subquery that may read the query around it."""
+        var parts = List[Int]()
+        for item in query.items:
+            parts.append(item.expr)
+        for expr in [query.where_, query.having, query.qualify]:
+            if expr >= 0:
+                parts.append(expr)
+        for keys in query.group_by:
+            parts.extend(keys.copy())
+        return parts^
 
     def own_scope(mut self, query: SqlQuery) raises -> _Scope:
         """What a subquery's FROM provides."""
@@ -1947,15 +1993,7 @@ struct _Binder(Movable):
         if query.kind != SELECT_QUERY:
             return found^
         var own = self.own_scope(query)
-        var parts = List[Int]()
-        for item in query.items:
-            parts.append(item.expr)
-        for expr in [query.where_, query.having, query.qualify]:
-            if expr >= 0:
-                parts.append(expr)
-        for keys in query.group_by:
-            parts.extend(keys.copy())
-        for part in parts:
+        for part in self.parts_of(query):
             self.outer_columns(part, own, scope, found)
         return found^
 
@@ -2067,7 +2105,7 @@ struct _Binder(Movable):
         var what = String()
         if scope.clause == "":
             what = "after GROUP BY"
-        elif grouped and (query.group_by_all or query.grouping_sets):
+        elif query.group_by_all or query.grouping_sets:
             what = "with GROUP BY ALL or grouping sets"
         elif not grouped and (query.limit >= 0 or query.offset > 0):
             what = "with LIMIT"
@@ -2132,6 +2170,13 @@ struct _Binder(Movable):
                 )
             item = query.items[0].expr
         var inner = self.joined(own)
+        var nested = False
+        for part in outside:
+            nested = nested or self.has_subquery(part)
+        if nested:
+            return self.filter_pairs(
+                frame, scope, own.scope, inner, outside, node, value, item
+            )
         var both = self.beside(frame, scope, own.scope, inner)
         for part in outside:
             self.add_conditions(both, part, "WHERE", 0)
@@ -2148,6 +2193,43 @@ struct _Binder(Movable):
             node.start,
         )
 
+    def filter_pairs(
+        mut self,
+        frame: LazyFrame,
+        scope: _Scope,
+        own: _Scope,
+        inner: LazyFrame,
+        outside: List[Int],
+        node: SqlExpr,
+        value: Int,
+        item: Int,
+    ) raises -> LazyFrame:
+        """`filter_exists` when a subquery inside the subquery reads the rows
+        of `frame`, so that some conditions read both sides and a subquery.
+        The rows are numbered and joined with the subquery's rows on what
+        the conditions allow; each pair is then one row of a query whose
+        subqueries read it, planned as any other. A row has a match if some
+        pair of it is left."""
+        var row = self.fresh("row")
+        var numbered = frame.with_row_index(row)
+        var rows = scope.copy()
+        _ = self.add_result(rows, row, DataType.INT64, node.start)
+        var both = self.beside(numbered, rows, own, inner)
+        for part in outside:
+            self.add_conditions(both, part, "WHERE", 0)
+        if value >= 0:
+            var item_node = self.pinned(item, both.scope)
+            self.add_equality(both, self.pinned(value, rows), item_node)
+        var pairs = self.joined(both)
+        var paired = self.fresh("row")
+        var found = pairs.select_exprs([col(row).alias(paired)]).unique()
+        return numbered.join(
+            found,
+            left_on=[row],
+            right_on=[paired],
+            how="anti" if node.negated else "semi",
+        ).drop([row])
+
     def beside(
         self,
         frame: LazyFrame,
@@ -2163,7 +2245,7 @@ struct _Binder(Movable):
         var columns = len(outer.names)
         var both = _From(outer^, frame.copy())
         both.append(_From(own.copy(), inner.copy()))
-        both.scope.inner = columns
+        both.scope.levels.append(columns)
         return both^
 
     def add_equality(mut self, mut both: _From, left: Int, right: Int) raises:
@@ -2371,7 +2453,13 @@ struct _Binder(Movable):
                 continue
             var equal = self.tree.exprs[part].copy()
             var side = -1
-            if equal.kind == BINARY and equal.text == "=":
+            # A subquery that reads the outer query from inside this one
+            # needs the outer rows paired with these, as `row_scalar` does.
+            if (
+                equal.kind == BINARY
+                and equal.text == "="
+                and not self.has_subquery(part)
+            ):
                 for i in range(2):
                     var here = List[Int]()
                     self.outer_columns(equal.args[i], own, scope, here)
@@ -2561,9 +2649,9 @@ struct _Binder(Movable):
         ):
             raise self.unsupported(
                 node.start,
-                "a subquery that selects columns of the outer query, or"
-                " compares it other than by =, and has GROUP BY, HAVING or"
-                " LIMIT is",
+                "a subquery that selects columns of the outer query, compares"
+                " it other than by =, or reads it from a subquery inside, and"
+                " has GROUP BY, HAVING or LIMIT is",
             )
         var item = query.items[0].expr
         var row = self.fresh("row")
@@ -2597,6 +2685,9 @@ struct _Binder(Movable):
         var name = self.fresh("value")
         var found = self.fresh("found")
         var aggregated = self.has_aggregate(item)
+        if not aggregated:
+            # A subquery in the item reads the pair, as any row.
+            item = self.without_subqueries(item, pairs, seen)
         var values: LazyFrame
         if aggregated:
             # The row's own columns are the same in all its pairs.
@@ -3077,6 +3168,9 @@ struct _Binder(Movable):
         var query = self.tree.queries[node.query].copy()
         if query.kind != SELECT_QUERY:
             return -1
+        var ranked = self.ranked_subquery(node, query, scope)
+        if ranked >= 0:
+            return ranked
         if (
             query.qualify >= 0
             or len(query.windows) > 0
@@ -3095,6 +3189,305 @@ struct _Binder(Movable):
         if node.kind == IN_QUERY or node.kind == COMPARE_QUERY:
             return self.as_comparison(node, query)
         return -1
+
+    def ranked_subquery(
+        mut self, node: SqlExpr, query: SqlQuery, scope: _Scope
+    ) raises -> Int:
+        """A subquery tied to the outer query by equalities alone, whose
+        LIMIT, OFFSET, window functions, QUALIFY or DISTINCT ON, or for IN,
+        ANY and ALL whose GROUP BY or HAVING, apply to the rows of each outer
+        row apart. Those rows are the rows whose compared columns hold the
+        outer row's values. So the subquery computed once over all rows, with
+        the compared columns added to its windows' partitions, its groups and
+        its DISTINCT ON, and the first rows taken for each of their values,
+        is a table of every outer row's rows at once, marked by those
+        columns. The subquery then reads that table, tied to the outer row by
+        the equalities alone. -1 if that is not its form."""
+        if query.table < 0 or query.group_by_all or query.grouping_sets:
+            return -1
+        var windowed = query.qualify >= 0 or len(query.windows) > 0
+        for item in query.items:
+            windowed = windowed or self.has_window(item.expr)
+        var limited = query.limit >= 0 or query.offset > 0
+        var grouped = len(query.group_by) > 0
+        var folds = query.having >= 0 and not grouped
+        for item in query.items:
+            folds = folds or (not grouped and self.has_aggregate(item.expr))
+        var needed = windowed or len(query.distinct_on) > 0
+        if node.kind == EXISTS:
+            needed = needed or query.offset > 0
+        elif node.kind == SCALAR_QUERY:
+            needed = needed or (
+                limited and (query.limit != 1 or query.offset != 0)
+            )
+        else:
+            needed = needed or limited or grouped or query.having >= 0
+        if not needed:
+            return -1
+        var at = node.start
+        var own = self.own_scope(query)
+        var parts = List[Int]()
+        if query.where_ >= 0:
+            self.split(query.where_, "and", parts)
+        var local = -1
+        var keys = List[Int]()
+        var sides = List[Int]()
+        for part in parts:
+            var reads = List[Int]()
+            self.outer_columns(part, own, scope, reads)
+            if len(reads) == 0:
+                local = part if local < 0 else self.both("and", local, part)
+                continue
+            var equal = self.tree.exprs[part].copy()
+            if (
+                equal.kind != BINARY
+                or equal.text != "="
+                or self.has_subquery(part)
+            ):
+                return -1
+            var side = -1
+            for i in range(2):
+                var here = List[Int]()
+                self.outer_columns(equal.args[i], own, scope, here)
+                var there = List[Int]()
+                self.outer_columns(equal.args[1 - i], own, scope, there)
+                var mine = self.reads_own(equal.args[i], own)
+                if len(here) > 0 and not mine and len(there) == 0:
+                    side = i
+            if side < 0:
+                return -1
+            sides.append(equal.args[side])
+            keys.append(equal.args[1 - side])
+        if len(keys) == 0:
+            return -1
+        # Nothing but those equalities may read the outer row.
+        var rest = List[Int]()
+        for item in query.items:
+            rest.append(item.expr)
+        for expr in [query.having, query.qualify]:
+            if expr >= 0:
+                rest.append(expr)
+        for one in query.group_by:
+            rest.extend(one.copy())
+        for key in query.order_by:
+            rest.append(key.expr)
+        rest.extend(query.distinct_on.copy())
+        var around = self.windows.copy()
+        self.windows = query.windows.copy()
+        var found = List[Int]()
+        for expr in rest.copy():
+            self.find_windows(expr, found)
+        for window in found:
+            var spec = self.window(self.tree.exprs[window].window)
+            rest.extend(spec.partition_by.copy())
+            for key in spec.order_by:
+                rest.append(key.expr)
+        self.windows = around^
+        var outer_reads = List[Int]()
+        for expr in rest:
+            self.outer_columns(expr, own, scope, outer_reads)
+        if len(outer_reads) > 0:
+            return -1
+        if folds:
+            # An aggregate without GROUP BY makes one row (HAVING may drop
+            # it), which a LIMIT above 0 keeps and OFFSET or LIMIT 0 drop.
+            if windowed or len(query.distinct_on) > 0 or not limited:
+                return -1
+            var one = query.copy()
+            one.limit = -1
+            one.offset = 0
+            one.order_by = List[OrderKey]()
+            if query.offset > 0 or query.limit == 0:
+                one.where_ = self.truth_literal(False, at)
+                one.limit = 0
+            self.tree.queries.append(one^)
+            var out = node.copy()
+            out.query = len(self.tree.queries) - 1
+            self.tree.exprs.append(out^)
+            return len(self.tree.exprs) - 1
+        var items = query.items.copy()
+        for item in items:
+            if self.tree.exprs[item.expr].kind == STAR:
+                if node.kind != EXISTS or query.distinct:
+                    return -1
+                items = [SelectItem(self.truth_literal(True, at), "")]
+                break
+        # The item each ORDER BY key names by position or alias, or -1.
+        var named_items = List[Int]()
+        if limited:
+            for key in query.order_by:
+                self.refuse_parameter_key(key.expr, "ORDER BY")
+                var written = self.tree.exprs[key.expr].copy()
+                var named = -1
+                if written.kind == NUMBER_LITERAL:
+                    named = Int(written.text) - 1
+                    if named < 0 or named >= len(query.items):
+                        return -1
+                elif self.names_item(key.expr, query):
+                    for i in range(len(query.items)):
+                        if query.items[i].alias.lower() == written.text.lower():
+                            named = i
+                if len(items) != len(query.items):
+                    named = -1
+                # Another column would change which rows DISTINCT keeps.
+                if named < 0 and query.distinct:
+                    return -1
+                named_items.append(named)
+        var table = SqlQuery(SELECT_QUERY, query.start)
+        table.table = query.table
+        table.where_ = local
+        table.windows = query.windows.copy()
+        table.having = query.having
+        table.distinct = query.distinct
+        var columns = List[String]()
+        var around_windows = self.windows.copy()
+        self.windows = query.windows.copy()
+        for item in items:
+            var alias = item.alias.copy()
+            if alias == "":
+                alias = self.fresh("item")
+            table.items.append(
+                SelectItem(self.partitioned(item.expr, keys), alias^)
+            )
+            columns.append(self.fresh("value"))
+        var key_names = List[String]()
+        for key in keys:
+            table.items.append(SelectItem(key, self.fresh("key")))
+            key_names.append(self.fresh("key"))
+            columns.append(key_names[len(key_names) - 1])
+        if grouped:
+            var by = keys.copy()
+            by.extend(query.group_by[0].copy())
+            table.group_by.append(by^)
+        if query.qualify >= 0:
+            table.qualify = self.partitioned(query.qualify, keys)
+        if len(query.distinct_on) > 0:
+            var on = keys.copy()
+            on.extend(query.distinct_on.copy())
+            table.distinct_on = on^
+            for key in query.order_by:
+                var moved = key.copy()
+                moved.expr = self.partitioned(key.expr, keys)
+                table.order_by.append(moved^)
+        # The order that decides which rows are first, as columns: a
+        # position or an alias names an item's column.
+        var order = List[OrderKey]()
+        if limited:
+            for i in range(len(query.order_by)):
+                var key = query.order_by[i].copy()
+                var named = named_items[i]
+                var column: String
+                if named >= 0:
+                    column = columns[named].copy()
+                else:
+                    table.items.append(
+                        SelectItem(
+                            self.partitioned(key.expr, keys), self.fresh("by")
+                        )
+                    )
+                    column = self.fresh("order")
+                    columns.append(column.copy())
+                order.append(
+                    OrderKey(
+                        self.made(COLUMN, at, column, List[Int]()),
+                        key.descending,
+                        key.nulls_first,
+                    )
+                )
+        self.windows = around_windows^
+        var source = self.derived(table^, columns, at)
+        if limited:
+            # Number the rows of each key in order, and keep those past
+            # OFFSET, up to LIMIT of them.
+            var first = SqlQuery(SELECT_QUERY, query.start)
+            first.table = source
+            first.items = [SelectItem(self.made(STAR, at, "", List[Int]()), "")]
+            var window = SqlWindow(at)
+            for name in key_names:
+                window.partition_by.append(
+                    self.made(COLUMN, at, name, List[Int]())
+                )
+            window.order_by = order^
+            self.tree.windows.append(window^)
+            var number = SqlExpr(CALL, at, at, "row_number")
+            number.window = len(self.tree.windows) - 1
+            self.tree.exprs.append(number^)
+            var rank = len(self.tree.exprs) - 1
+            var past: List[Int] = [
+                rank,
+                self.made(
+                    NUMBER_LITERAL, at, String(query.offset), List[Int]()
+                ),
+            ]
+            var keep = self.made(BINARY, at, ">", past^)
+            if query.limit >= 0:
+                var upto: List[Int] = [
+                    rank,
+                    self.made(
+                        NUMBER_LITERAL,
+                        at,
+                        String(query.offset + query.limit),
+                        List[Int](),
+                    ),
+                ]
+                keep = self.both(
+                    "and", keep, self.made(BINARY, at, "<=", upto^)
+                )
+            first.qualify = keep
+            source = self.derived(first^, columns, at)
+        var name = self.tree.tables[source].alias.copy()
+        var reads = SqlQuery(SELECT_QUERY, query.start)
+        reads.table = source
+        for i in range(len(items)):
+            var column = SqlExpr(COLUMN, at, at, columns[i])
+            column.qualifier = name.copy()
+            self.tree.exprs.append(column^)
+            reads.items.append(SelectItem(len(self.tree.exprs) - 1, ""))
+        for i in range(len(keys)):
+            var column = SqlExpr(COLUMN, at, at, key_names[i])
+            column.qualifier = name.copy()
+            self.tree.exprs.append(column^)
+            var pair: List[Int] = [sides[i], len(self.tree.exprs) - 1]
+            var equal = self.made(BINARY, at, "=", pair^)
+            reads.where_ = equal if reads.where_ < 0 else self.both(
+                "and", reads.where_, equal
+            )
+        self.tree.queries.append(reads^)
+        var out = node.copy()
+        out.query = len(self.tree.queries) - 1
+        self.tree.exprs.append(out^)
+        return len(self.tree.exprs) - 1
+
+    def derived(
+        mut self, var query: SqlQuery, columns: List[String], at: Int
+    ) raises -> Int:
+        """A table in FROM that is `query`, its columns named `columns`."""
+        self.tree.queries.append(query^)
+        var table = SqlTable(TABLE_QUERY, at, query=len(self.tree.queries) - 1)
+        table.alias = self.fresh("rows")
+        table.column_aliases = columns.copy()
+        self.tree.tables.append(table^)
+        return len(self.tree.tables) - 1
+
+    def partitioned(mut self, expr: Int, keys: List[Int]) raises -> Int:
+        """`expr` with `keys` leading the partition of each window in it.
+        The windows of the current query's WINDOW clause must be in view."""
+        if not self.has_window(expr):
+            return expr
+        var node = self.tree.exprs[expr].copy()
+        if node.window >= 0:
+            var window = self.window(node.window)
+            window.base = ""
+            window.name = ""
+            var by = keys.copy()
+            by.extend(window.partition_by.copy())
+            window.partition_by = by^
+            self.tree.windows.append(window^)
+            node.window = len(self.tree.windows) - 1
+        for ref arg in node.args:
+            arg = self.partitioned(arg, keys)
+        self.tree.exprs.append(node^)
+        return len(self.tree.exprs) - 1
 
     def without_from(
         mut self, node: SqlExpr, query: SqlQuery, scope: _Scope
@@ -3156,7 +3549,6 @@ struct _Binder(Movable):
             len(query.group_by) > 0
             or query.group_by_all
             or query.grouping_sets
-            or query.having >= 0
             or query.offset > 0
             or query.limit == 0
             or len(query.items) != 1
@@ -3164,11 +3556,22 @@ struct _Binder(Movable):
             return -1
         if not self.has_aggregate(query.items[0].expr):
             return -1
+        if query.having >= 0 and self.names_item(query.having, query):
+            return -1
         var at = node.start
         var value = self.scalar_of(query, query.items[0].expr, at)
         var op = String("=") if node.kind == IN_QUERY else node.text.copy()
         var sides: List[Int] = [node.args[0], value]
         var out = self.made(BINARY, at, op, sides^)
+        if query.having >= 0:
+            # HAVING keeps the one row or none. Without it, ALL is true and
+            # IN and ANY false; a null HAVING keeps no row either.
+            var holds = self.scalar_of(query, query.having, at)
+            var empty = self.truth_literal(
+                node.kind == COMPARE_QUERY and node.flag, at
+            )
+            var branches: List[Int] = [holds, out, empty]
+            out = self.made(CASE, at, "", branches^)
         return self.negated(out) if node.negated else out
 
     def lifted_scalar(
@@ -3241,11 +3644,11 @@ struct _Binder(Movable):
         return len(self.tree.exprs) - 1
 
     def reads_outer_outside_aggregates(
-        self, expr: Int, own: _Scope, scope: _Scope
+        mut self, expr: Int, own: _Scope, scope: _Scope
     ) raises -> Bool:
         """Whether `expr` in a subquery reads the outer query other than
         inside an aggregate."""
-        ref node = self.tree.exprs[expr]
+        var node = self.tree.exprs[expr].copy()
         if node.kind == CALL and node.window < 0 and is_aggregate(node.text):
             return False
         if node.kind == COLUMN:
@@ -3802,6 +4205,9 @@ struct _Binder(Movable):
 
     def check_qualifier(self, node: SqlExpr, scope: _Scope) raises:
         if node.qualifier != "" and node.qualifier.lower() not in scope.tables:
+            for outer in self.enclosing:
+                if node.qualifier.lower() in outer.tables:
+                    raise self.unsupported(node.start, self.outer_read(node))
             raise self.error(
                 node.start,
                 "there is no table named '" + node.qualifier + "' in FROM",
@@ -3814,15 +4220,18 @@ struct _Binder(Movable):
         if node.column >= 0:
             return node.column
         self.check_qualifier(node, scope)
-        if scope.inner > 0:
+        if len(scope.levels) > 0:
             var own = scope.copy()
-            own.first = scope.inner
-            own.inner = 0
+            var start = own.levels.pop()
+            own.first = start
+            var outer_levels = own.levels.copy()
+            own.levels = List[Int]()
             var found = self.find_column(node, own)
             if found >= 0:
                 return found
             own.first = scope.first
-            own.last = scope.inner
+            own.last = start
+            own.levels = outer_levels^
             return self.find_column(node, own)
         var found = self.find_spelled(node, scope, False)
         return found if found >= 0 else self.find_spelled(node, scope, True)
@@ -3856,6 +4265,19 @@ struct _Binder(Movable):
                 )
             found = i
         return found
+
+    def outer_read(self, node: SqlExpr) -> String:
+        """The error for a name of an outer query read where no plan of a
+        subquery reaches it."""
+        var what = (
+            "'" + node.qualifier + "', a table"
+        ) if node.qualifier else ("'" + node.text + "', a column")
+        return (
+            "reading "
+            + what
+            + " of an outer query, from a subquery in FROM, a set operation,"
+            " a join's ON or ORDER BY inside a subquery, is"
+        )
 
     def described(self, scope: _Scope, at: Int) -> String:
         """A column as it can be written to mean no other."""
@@ -3895,6 +4317,17 @@ struct _Binder(Movable):
             var out = self.bind(scope.outputs[alias].expr, scope)
             _ = self.expanding.pop()
             return out^
+        # The innermost query is the one being planned, whose names a clause
+        # may not all see, as ON sees only the tables it joins.
+        for i in range(len(self.enclosing) - 1):
+            var outer = self.enclosing[i].within("SELECT")
+            var found: Int
+            try:
+                found = self.find_column(node, outer)
+            except:
+                found = -1
+            if found >= 0:
+                raise self.unsupported(node.start, self.outer_read(node))
         var known = String("")
         var shown = 0
         for i in range(scope.first, scope.last):
