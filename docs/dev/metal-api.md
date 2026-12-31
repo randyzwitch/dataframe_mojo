@@ -626,16 +626,21 @@ patterns generally retain CPU behavior. For whole-match predicates,
 the planner can also reduce fixed repetitions such as `(ab){40}` to
 a single literal when the program exceeds the instruction limit.
 Literal scalars, groups, concatenation and positive exact repeats qualify.
-Every intermediate result must fit in 256 UTF-8 bytes.
+The expanded literal must fit in 256 UTF-8 bytes.
 
-For exact repetitions such as `(ab|cd){40}` and `(a|cd){40}`, Metal
-stores 2 to 16 nonempty literal branches in a table of at most 256 bytes,
-including the header and any byte offsets. The longest possible match
-must fit in 256 bytes. For example, `(a|cd){129}` can reach 258 bytes and
-stays on CPU when it exceeds the instruction limit.
+A whole exact repetition can instead use a table of 1 to 16 nonempty
+literal alternatives. The table includes the header, any byte offsets
+and an extra count byte for more than 256 repetitions. It must fit in
+256 bytes. The longest possible match may span up to 4,096 bytes.
+For example, `a{257}` stores one literal byte and `(a|cd){129}` stores
+three. Neither requires a buffer as large as the match.
 
-If one alternative is a prefix of another, the matcher respects branch
-order. When the first path fails, it checks which suffixes can complete
+When one alternative is a prefix of another, the
+difference between the longest and shortest possible matches must be at
+most 256 bytes. For example, `(aa|a){256}` qualifies and `(aa|a){257}`
+stays on CPU.
+
+The matcher respects branch order. When the first path fails, it checks which suffixes can complete
 the required repetitions. On 120 copies of `a`, `(a|aa){40}` matches
 three times and `(aa|a){40}` matches twice. This applies to containment,
 byte positions and non-overlapping counts, including per-row containment.

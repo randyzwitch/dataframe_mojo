@@ -16,6 +16,8 @@ from regex_mojo.pikevm import look_holds
 from .accelerator.gpu.regex_program import (
     PROGRAM_LIMIT,
     CHOICE_LIMIT,
+    LONG_REPEAT,
+    REPEAT_BYTES,
     VARIABLE_ARMS,
     PREFIX_ARMS,
     ACCEPT,
@@ -201,6 +203,13 @@ def regex_program_bytes(
     return List[UInt8]()
 
 
+def _finish_repeat(mut table: List[UInt8], copies: Int):
+    table[3] = UInt8((copies - 1) & 255)
+    if copies > 256:
+        table[1] |= UInt8(LONG_REPEAT)
+        table.append(UInt8((copies - 1) >> 8))
+
+
 def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
     """Lower exact literals or a repeated choice of bounded literals."""
     from regex_mojo.syntax import (
@@ -247,14 +256,14 @@ def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
                 var total = 0
                 for i in range(branches):
                     var width = len(parts[tree.kid(node, i)])
-                    if not width or copies > CHOICE_LIMIT // width:
+                    if not width or copies > REPEAT_BYTES // width:
                         return List[UInt8]()
                     shortest = min(shortest, width)
                     longest = max(longest, width)
                     total += width
                 var variable = shortest != longest
                 var header = 6 + branches if variable else 4
-                if header + total > CHOICE_LIMIT:
+                if header + total + Int(copies > 256) > CHOICE_LIMIT:
                     return List[UInt8]()
                 # Preserve the four-byte fixed-width format. Variable
                 # arms add a minimum width and relative byte boundaries.
@@ -262,7 +271,7 @@ def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
                     0,
                     UInt8(branches),
                     UInt8(longest - 1),
-                    UInt8(copies - 1),
+                    0,
                 ]
                 if variable:
                     var mode = VARIABLE_ARMS | branches
@@ -284,9 +293,15 @@ def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
                                     break
                             if prefix:
                                 mode |= PREFIX_ARMS
+                    if (
+                        mode & PREFIX_ARMS
+                        and (longest - shortest) * copies > CHOICE_LIMIT
+                    ):
+                        return List[UInt8]()
                     table[1] = UInt8(mode)
                 for i in range(branches):
                     table.extend(parts[tree.kid(node, i)].copy())
+                _finish_repeat(table, copies)
                 alternatives = True
                 return table^
             if kind == NODE_LITERAL:
@@ -296,8 +311,20 @@ def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
                 if count < 1 or count != tree.b[node]:
                     return List[UInt8]()
                 ref child = parts[tree.kid(node, 0)]
-                if not child or count > 256 // len(child):
+                if not child or count > REPEAT_BYTES // len(child):
                     return List[UInt8]()
+                if count > CHOICE_LIMIT // len(child):
+                    # Only a whole repetition can use a one-arm table.
+                    if (
+                        node != root
+                        or 4 + len(child) + Int(count > 256) > CHOICE_LIMIT
+                    ):
+                        return List[UInt8]()
+                    var table: List[UInt8] = [0, 1, UInt8(len(child) - 1), 0]
+                    table.extend(child.copy())
+                    _finish_repeat(table, count)
+                    alternatives = True
+                    return table^
                 for _ in range(count):
                     part.extend(child.copy())
             elif kind == NODE_GROUP or kind == NODE_CONCAT:

@@ -428,6 +428,13 @@ states per lane in thread-private storage. They require no query buffer.
 The budget covers the explicit device and staging allocations. Host
 compiler storage and compiler-managed private memory are outside it.
 
+Whole exact repetitions can use a [literal table](metal-api.md#compiled-regex-programs)
+of at most 256 bytes. When a shorter alternative can also start a longer
+one, each lane can use 257 private UInt16 endpoints (514 bytes). Each
+step indexes offsets relative to the shortest possible prefix of that
+length. This bounds scratch space by the difference between the longest
+and shortest possible matches, even when the match spans thousands of bytes.
+
 For [first-match captures](metal-api.md#regex-captures), each lane
 keeps two 64-entry arrays of UInt64 endpoint pairs in private storage.
 A row with three requested fields needs six UInt32 output words on

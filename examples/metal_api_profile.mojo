@@ -3087,8 +3087,19 @@ def check_partitions() raises -> Int:
         text.lazy().select(s.count_matches("(aa|a){40}")),
     )
     fails += check(
-        "regex_large_program_cpu",
+        "regex_long_variable",
         text.lazy().select(s.contains("(a|cd){129}")),
+    )
+    fails += check("regex_long_literal", text.lazy().select(s.find("a{257}")))
+    fails += check(
+        "regex_long_fixed", text.lazy().select(s.count_matches("(ab|cd){257}"))
+    )
+    fails += check(
+        "regex_long_priority", text.lazy().select(s.contains("(aa|a){256}"))
+    )
+    fails += check(
+        "regex_large_program_cpu",
+        text.lazy().select(s.contains("(a|aa){257}")),
         False,
     )
     fails += check(

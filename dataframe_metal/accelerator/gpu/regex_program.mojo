@@ -16,9 +16,12 @@ comptime INSTRUCTION_BYTES = 6
 comptime INTERVAL_BYTES = 12
 comptime PATTERN_HEADER = 4
 # Zero instructions select a literal repetition. Arm counts use five bits;
-# the next two flags identify an offset table and ambiguous prefixes.
+# flags identify an offset table, ambiguous prefixes and an optional
+# high count byte after the literal data.
 comptime VARIABLE_ARMS = 0x80
 comptime PREFIX_ARMS = 0x40
+comptime LONG_REPEAT = 0x20
+comptime REPEAT_BYTES = 4096
 comptime ARM_COUNT = 0x1F
 comptime CHOICE_LIMIT = 256
 comptime Bytes = Pointer[UInt8, UntrackedOrigin[mut=False]]
@@ -73,16 +76,19 @@ def _choice_endpoint(
     longest: Int,
 ) -> Int:
     # A shorter or longer alternative may rescue a dead end. For each
-    # suffix, keep the endpoint of its first successful branch. Positive
-    # widths let us overwrite the previous layer from left to right.
+    # suffix, keep its first successful endpoint relative to pos. Index
+    # each layer from its minimum possible offset, so only the spread
+    # (longest - shortest) * copies needs scratch. A transition advances
+    # by width - shortest >= 0, allowing left-to-right updates in place.
     var endpoints = unsafe_stack_allocation[CHOICE_LIMIT + 1, UInt16]()
     var limit = min(end - pos, longest * copies)
     for at in range(copies * shortest, limit + 1):
-        endpoints[unsafe_offset=at] = UInt16(at)
+        endpoints[unsafe_offset=at - copies * shortest] = UInt16(at)
     for depth in range(copies):
         var left = copies - 1 - depth
         var last = min(left * longest, limit - (depth + 1) * shortest)
         for at in range(left * shortest, last + 1):
+            var index = at - left * shortest
             var hit = UInt16(0)
             for arm in range(arms):
                 var width = _arm_width(
@@ -94,11 +100,19 @@ def _choice_endpoint(
                     arm,
                 )
                 if width:
-                    hit = endpoints[unsafe_offset=at + width]
+                    hit = endpoints[unsafe_offset=index + width - shortest]
                     if hit:
                         break
-            endpoints[unsafe_offset=at] = hit
+            endpoints[unsafe_offset=index] = hit
     return Int(endpoints[unsafe_offset=0])
+
+
+@always_inline
+def _repeat_count(pattern: Bytes, after: Int) -> Int:
+    var copies = Int(pattern[unsafe_offset=3]) + 1
+    if Int(pattern[unsafe_offset=1]) & LONG_REPEAT:
+        copies += Int(pattern[unsafe_offset=after]) << 8
+    return copies
 
 
 def _variable_choice(
@@ -107,7 +121,9 @@ def _variable_choice(
     var mode = Int(pattern[unsafe_offset=1])
     var arms = mode & ARM_COUNT
     var longest = Int(pattern[unsafe_offset=2]) + 1
-    var copies = Int(pattern[unsafe_offset=3]) + 1
+    var copies = _repeat_count(
+        pattern, 6 + arms + Int(pattern[unsafe_offset=5 + arms])
+    )
     var shortest = Int(pattern[unsafe_offset=4]) + 1
     var pos = start
     var count = UInt64(0)
@@ -150,9 +166,9 @@ def _repeat_choice(
         return _variable_choice(text, start, end, pattern, op)
     # An arm is a complete UTF-8 literal and every arm has the same byte
     # width. All successful paths therefore share both match endpoints.
-    var arms = Int(pattern[unsafe_offset=1])
+    var arms = Int(pattern[unsafe_offset=1]) & ARM_COUNT
     var width = 1 + Int(pattern[unsafe_offset=2])
-    var length = width * (1 + Int(pattern[unsafe_offset=3]))
+    var length = width * _repeat_count(pattern, PATTERN_HEADER + arms * width)
     var count = UInt64(0)
     var pos = start
     while pos <= end - length:
@@ -182,8 +198,9 @@ def _repeat_choice(
             count += 1
             pos = at
         else:
-            # No legal literal starts with a continuation byte.
-            pos += 1
+            # Every shorter suffix of a one-byte run would encounter
+            # the same mismatch. Wider arms may match at another alignment.
+            pos = at + 1 if width == 1 else pos + 1
     return UInt64(UInt32.max) if op == STR_FIND else count
 
 
