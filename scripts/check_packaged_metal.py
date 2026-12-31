@@ -133,6 +133,8 @@ def contracts():
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_mixed_validity_budgets":
             "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_matching_typed_comparison_bounds":
+            "tests.execution_modes.test_metal_predicates",
         "test_metal_predicate_validity_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_nested_and_temporal":
