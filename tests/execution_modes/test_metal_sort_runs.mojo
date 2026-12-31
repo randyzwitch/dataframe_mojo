@@ -290,3 +290,102 @@ def test_metal_sort_runs_global_ranks_and_group_consumers() raises:
     _check_limited_order(
         frame.lazy().group_by("g", maintain_order=True).tail(2), 1024
     )
+
+
+# requires: metal
+def test_metal_disk_merge_stability_and_prefixes() raises:
+    from dataframe.storage.boolean import BoolColumn
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = 20017
+    var nan = Float64(0) / Float64(0)
+    var classes: List[Float64] = [nan, 0.0, -0.0, 2.0, -3.0, nan]
+    var flags = List[Bool]()
+    var valid = List[Bool]()
+    var values = List[Float64]()
+    var present = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(n + 5):
+        flags.append(i % 5 < 2)
+        valid.append(i % 11 != 0)
+        values.append(classes[i % len(classes)])
+        present.append(i % 7 != 0)
+        ids.append(Int32(i))
+    var a = Series("a", BoolColumn(flags^, valid^))
+    var b = Series("b", Column[Float64](values^, present^))
+    var frame = DataFrame(
+        [
+            Series._from_chunks(
+                [a.slice(3, 27), a.slice(30, 8301), a.slice(8331, n - 8328)]
+            ),
+            Series._from_chunks([b.slice(5, 8111), b.slice(8116, n - 8111)]),
+            Series("id", Column[Int32](ids^)).slice(0, n),
+        ]
+    )
+    var query = frame.lazy().sort(
+        ["a", "b"],
+        descending=[True, False],
+        nulls_last=[False, True],
+        maintain_order=True,
+    )
+    var expected = query.collect(engine="cpu")
+    for k in [n, 7001, 37]:
+        var limited = query.copy()
+        limited._plan._nodes[1].set_sort_limit(k)
+        limited._plan._device_memory_limit = 32768
+        var stats = ArcPointer(DeviceObservation())
+        limited._plan._device_observation = stats
+        var actual, times = execute_general_sort(limited, True)
+        assert_true(actual.equals(expected.slice(0, k)))
+        assert_true(stats[].peak_reserved_bytes.load() <= 32768)
+        assert_true(stats[].completed_launches.load() > 1)
+        if k == 37:
+            assert_equal(times.sort_spill_bytes, 0)
+        else:
+            assert_true(times.sort_spill_bytes >= 4 * (n + k))
+    _check_limited_order(query, 32768)
+    _check_limited_order(
+        frame.lazy().select(col("id").quantile(0.91, "linear")), 32768
+    )
+
+
+# requires: metal
+def test_metal_disk_merge_rank_order_and_io() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.ticket_file import TicketFile
+    from dataframe_metal.general_sort_plan import plan_general_sort
+    from dataframe_metal.general_sort_reduce import _merge_spilled
+    from dataframe_metal.accelerator.gpu.reduction_inputs import HandoffTimings
+
+    _ = require_metal()
+    var keys = Series("k", Column[Int32]([3, 1, 1, 2, 1, 0, 2]))
+    var query = DataFrame([keys.copy()]).lazy().sort(["k"], maintain_order=True)
+    var plan = plan_general_sort(query)
+    var source = TicketFile()
+    source.append(List[UInt32]([UInt32(1), UInt32(2), UInt32(0)]))
+    source.append(List[UInt32]([UInt32(5), UInt32(4), UInt32(3)]))
+    source.append(List[UInt32]([UInt32(6)]))
+    var times = HandoffTimings()
+    var selected = _merge_spilled(
+        [keys.copy()], plan.value(), source^, 7, 3, 6, [5, 0, 3, 3, 1], times
+    )
+    assert_equal(
+        selected,
+        List[UInt32]([UInt32(6), UInt32(5), UInt32(4), UInt32(4), UInt32(1)]),
+    )
+    assert_equal(times.sort_spill_bytes, 4 * (7 + 7 + 6))
+    var file = TicketFile()
+    file.append(List[UInt32]([UInt32(2), UInt32(4), UInt32(6)]))
+    file.finish()
+    var buffer = List[UInt32](length=2, fill=0)
+    file.read(1, buffer, 2)
+    assert_equal(buffer, List[UInt32]([UInt32(4), UInt32(6)]))
+    with assert_raises(contains="range"):
+        file.read(2, buffer, 2)
+    with assert_raises(contains="range"):
+        file.read(0, buffer, 3)
+    # Simulate truncation after writing the directory length.
+    file.length += 1
+    with assert_raises(contains="Short read"):
+        file.read(2, buffer, 2)
