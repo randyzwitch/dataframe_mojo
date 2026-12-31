@@ -179,6 +179,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_summary_checked_conditions":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_summary_typed_windows":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_numeric_bitmap_boundaries":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_row_text":

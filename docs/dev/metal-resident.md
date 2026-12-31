@@ -248,6 +248,14 @@ field for the matching row count. Wider direct counts use separate scans. Varian
 default to a sample estimate and accept `ddof=0` for a population estimate.
 An empty or insufficient sample yields a null estimate.
 
+For supported Int32, Int64 and Float32 expressions, the summary scan
+also evaluates conditions and casts. For example,
+`when(col("units") > 0).then(col("sales") + 1).otherwise(0).sum()`
+checks the addition only on selected rows with positive units. Use
+`col("sales").cast(DataType.INT32, strict=False).count()` to count
+valid conversions. A strict conversion error raises and the snapshot
+remains available for another query.
+
 ### Counting rows and missing values
 
 Use `col("label").len()` for all selected rows, `count()` for valid
