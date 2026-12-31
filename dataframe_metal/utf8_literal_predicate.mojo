@@ -67,6 +67,7 @@ from .accelerator.gpu.regex_program import (
     regex_matches,
 )
 from .regex_program import regex_program_bytes, fixed_regex_bytes
+from .accelerator.gpu.regex_program import VARIABLE_ARMS, PREFIX_ARMS, ARM_COUNT
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_selection import compact_row_flags, gather_row_tickets
@@ -668,6 +669,25 @@ def literal_key(plan: LiteralFilter) -> String:
         )
     if plan.regex_program:
         if not plan.literal[0]:
+            var mode = Int(plan.literal[1])
+            if mode & VARIABLE_ARMS:
+                return (
+                    String("utf8_variable_choice:v1:")
+                    + String(plan.options)
+                    + ":arms="
+                    + String(mode & ARM_COUNT)
+                    + ":min="
+                    + String(Int(plan.literal[4]) + 1)
+                    + ":max="
+                    + String(Int(plan.literal[2]) + 1)
+                    + ":repeat="
+                    + String(Int(plan.literal[3]) + 1)
+                    + ":prefix="
+                    + String(Int(Bool(mode & PREFIX_ARMS)))
+                    + ":bytes="
+                    + String(len(plan.literal))
+                    + (":select" if plan.project else ":filter")
+                )
             return (
                 String("utf8_repeat_choice:v1:")
                 + String(plan.options)

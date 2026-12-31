@@ -97,7 +97,7 @@ def test_metal_mixed_feature_columns_read_original_fields() raises:
     assert_false(
         supports_features(
             frame.lazy().select_exprs(
-                [col("x").sqrt(), col("s").str().contains("(a|cd){40}")]
+                [col("x").sqrt(), col("s").str().contains("(a|cd){129}")]
             )
         )
     )
