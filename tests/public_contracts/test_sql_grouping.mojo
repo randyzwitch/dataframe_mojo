@@ -443,6 +443,38 @@ def test_subqueries_that_read_two_levels_out() raises:
     )
 
 
+def test_first_rows_of_each_outer_row() raises:
+    """LIMIT, OFFSET, windows, QUALIFY and DISTINCT ON apply to the rows of
+    each outer row apart, and so do GROUP BY and HAVING under IN."""
+    _gives(
+        "SELECT i, (SELECT k FROM u WHERE u.i = a.i ORDER BY k DESC NULLS"
+        " FIRST LIMIT 1 OFFSET 1) x FROM t a ORDER BY i, j",
+        "i,x / 1, / 2,200 / 2,200 / 4, / 7, / ,",
+    )
+    _gives(
+        "SELECT i, i IN (SELECT u.i FROM u WHERE u.g = a.g ORDER BY u.k DESC"
+        " LIMIT 1) x FROM t a ORDER BY i, j",
+        "i,x / 1,false / 2,true / 2,false / 4,false / 7,false / ,",
+    )
+    _gives(
+        "SELECT i, (SELECT k FROM u WHERE u.g = a.g QUALIFY row_number() OVER"
+        " (ORDER BY k DESC) = 2) x, (SELECT DISTINCT ON (u.g) k FROM u WHERE"
+        " u.g = a.g ORDER BY u.g, k) y FROM t a ORDER BY i, j",
+        "i,x,y / 1,100,100 / 2,100,100 / 2,, / 4,, / 7,, / ,,",
+    )
+    _gives(
+        "SELECT i, j FROM t a WHERE i IN (SELECT count(*) FROM u WHERE u.g ="
+        " a.g GROUP BY u.i) ORDER BY i, j",
+        "i,j / 1,10",
+    )
+    # HAVING keeps the one row or none; none is not a null to compare.
+    _gives(
+        "SELECT i, i IN (SELECT max(k) / 100 FROM u WHERE u.g = a.g HAVING"
+        " count(*) > 1) x FROM t a ORDER BY i, j",
+        "i,x / 1,false / 2,true / 2,false / 4,false / 7,false / ,false",
+    )
+
+
 def test_aggregates_of_constants() raises:
     """A constant has a value at every row of the aggregate's input: the
     rows of the table, of a group, or those a FILTER keeps."""
@@ -544,15 +576,22 @@ def test_errors_name_the_form() raises:
         "and has GROUP BY, HAVING or LIMIT is not supported yet",
     )
     _fails(
-        "SELECT (SELECT k FROM u WHERE u.i = a.i LIMIT 2) FROM t a",
+        "SELECT (SELECT k FROM u WHERE u.i > a.i ORDER BY k LIMIT 1 OFFSET"
+        " 1) FROM t a",
         8,
-        "a LIMIT other than 1 is not supported yet",
+        "and has GROUP BY, HAVING or LIMIT is not supported yet",
+    )
+    _fails(
+        "SELECT (SELECT k FROM u WHERE u.i = a.i QUALIFY row_number() OVER"
+        " (ORDER BY k * a.j) = 1) FROM t a",
+        8,
+        "with window functions is not supported yet",
     )
     _fails(
         "SELECT i FROM t a WHERE i > ALL (SELECT max(k) FROM u WHERE u.i ="
-        " a.i GROUP BY u.g)",
+        " a.i GROUP BY ROLLUP (u.g))",
         25,
-        "with GROUP BY is not supported yet",
+        "with GROUP BY ALL or grouping sets is not supported yet",
     )
     # After GROUP BY a subquery may read only grouping keys of the rows.
     _fails(
