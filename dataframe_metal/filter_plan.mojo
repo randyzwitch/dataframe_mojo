@@ -141,27 +141,46 @@ def _predicate(mut plan: FilterSum, predicate: Expr, at: Int) raises -> Bool:
         or node.op == EQ
     ):
         return False
-    ref left = predicate._nodes[node.left]
-    ref right = predicate._nodes[node.right]
+    var column = node.left
+    var literal = node.right
+    var op = node.op
+    if predicate._nodes[column].op != COL:
+        column = node.right
+        literal = node.left
+        if op == GT:
+            op = LT
+        elif op == GE:
+            op = LE
+        elif op == LT:
+            op = GT
+        elif op == LE:
+            op = GE
+    ref left = predicate._nodes[column]
+    ref right = predicate._nodes[literal]
     if left.op != COL or left.text != plan.filter_column:
         return False
-    if plan.filter_dtype.is_temporal():
-        if (
-            right.op != LIT_INT
-            or len(right.dtypes) != 1
+    if plan.filter_dtype.is_temporal() or right.text != UNTYPED:
+        # lit(Int64) uses the default integer node. Narrower numbers
+        # and temporal ticks carry explicit dtype metadata. Do not
+        # silently coerce typed operands across a promotion boundary.
+        var default_integer = (
+            right.op == LIT_INT
+            and not right.text
+            and len(right.dtypes) == 0
+            and plan.filter_dtype == DataType.INT64
+        )
+        if not default_integer and (
+            len(right.dtypes) != 1
             or not right.dtypes[0]
             or right.dtypes[0].value() != plan.filter_dtype
         ):
             return False
-        return plan._narrow(node.op, right.integer, 0)
-    if right.text != UNTYPED:
-        return False
     if right.op == LIT_INT:
         if plan.filter_dtype == DataType.FLOAT32:
-            return plan._narrow(node.op, 0, Float64(right.integer))
-        return plan._narrow(node.op, right.integer, 0)
+            return plan._narrow(op, 0, Float64(right.integer))
+        return plan._narrow(op, right.integer, 0)
     if right.op == LIT_FLOAT and plan.filter_dtype == DataType.FLOAT32:
-        return plan._narrow(node.op, 0, right.floating)
+        return plan._narrow(op, 0, right.floating)
     return False
 
 

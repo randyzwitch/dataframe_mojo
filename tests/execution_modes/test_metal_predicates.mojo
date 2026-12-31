@@ -170,11 +170,20 @@ def test_compound_predicate_schema_range_folding_clause_and_binding_limits() rai
             )
         )
     )
-    assert_false(
+    assert_true(
         Bool(
             plan_predicates(
                 frame.lazy()
                 .filter((col("v0") > lit(Int32(0))) | (col("p") > 0))
+                .select(col("v0").sum())
+            )
+        )
+    )
+    assert_false(
+        Bool(
+            plan_predicates(
+                frame.lazy()
+                .filter((col("v0") > lit(Int64(0))) | (col("p") > 0))
                 .select(col("v0").sum())
             )
         )
@@ -591,3 +600,75 @@ def test_compound_predicate_adjacent_and_independent_allocation_lifetimes() rais
         assert_equal(scope.info()[0], 0)
         scope.mark_success()
         assert_true(execute_timed(query, zero_copy=False)[0].equals(expected))
+
+
+# requires: metal
+def test_metal_matching_typed_comparison_bounds() raises:
+    from dataframe_metal.resident import ResidentFrame
+    from dataframe_metal.filter_plan import plan_region
+
+    var valid: List[Bool] = [True, True, False, True, True]
+    var frame = DataFrame(
+        [
+            Series("i", Column[Int32]([Int32.min, -1, 0, 1, Int32.max], valid)),
+            Series("l", Column[Int64]([Int64.min, -1, 0, 1, Int64.max], valid)),
+            Series("f", Column[Float32]([-0.0, 0.0, 1, 0.1, 2], valid)),
+            Series("id", Column[Int32]([1, 2, 4, 8, 16])),
+        ]
+    )
+    var base = ResidentFrame(frame)
+    var i = col("i")
+    var l = col("l")
+    var f = col("f")
+    var bound = lit(Float32(0.1))
+    var cases = List[Expr](
+        [
+            i > lit(Int32.min),
+            lit(Int32.max) > i,
+            l < lit(Int64.max),
+            lit(Int64.min) < l,
+            lit(Int64.max) <= l,
+            lit(Int32.min) >= i,
+            i > lit(Int32.max),
+            l < lit(Int64.min),
+            f >= bound,
+            bound == f,
+            (bound > f) & (f >= lit(Float32(-0.0))),
+        ]
+    )
+    for predicate in cases:
+        var query = frame.lazy().filter(predicate)
+        var total = query.select(col("id").sum())
+        assert_true(Bool(plan_region(total)))
+        var positions = base.filter(predicate).selected_indices()
+        assert_true(frame.take(positions).equals(query.collect(engine="cpu")))
+        same_outcome(total)
+    for predicate in List[Expr](
+        [
+            bound != f,
+            lit(Float32(0)).ne_missing(f),
+            (lit(Int32(1)) == i) | (l <= lit(Int64(-1))),
+        ]
+    ):
+        var selected = base.filter(predicate).selected_indices()
+        assert_true(
+            frame.take(selected).equals(
+                frame.lazy().filter(predicate).collect(engine="cpu")
+            )
+        )
+    for predicate in List[Expr](
+        [
+            i > lit(Int64(1)),
+            lit(Int32(1)) < l,
+            f < lit(Float64(1)),
+            f == lit(bitcast[DType.float32](UInt32(0x7FC00000))),
+            f >= lit(bitcast[DType.float32](UInt32(0x7F800000))),
+        ]
+    ):
+        assert_false(
+            Bool(
+                plan_region(
+                    frame.lazy().filter(predicate).select(col("id").sum())
+                )
+            )
+        )
