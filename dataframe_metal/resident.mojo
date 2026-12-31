@@ -13,7 +13,7 @@ from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.target import METAL_SIMD32
 from std.memory import ArcPointer
 from .resident_text import ResidentText
-from .resident_double import resident_double_plan, resident_doubles
+from .resident_double import resident_double_plan, ResidentDoubleScan
 from .resident_counts import (
     direct_count,
     separate_counts,
@@ -662,22 +662,54 @@ struct ResidentFrame(Movable):
         var filtered = Bool(self._filters) or Bool(predicate)
         var doubles = resident_double_plan(self._schema, expressions)
         if doubles:
-            var selection = Optional[ResidentPredicate]()
+            var scan = ResidentDoubleScan(doubles.take())
+            var other = List[Expr]()
+            var packed = METAL_SIMD32
+            for expr in expressions:
+                if scan.owns(expr._name):
+                    continue
+                other.append(expr.copy())
+                if not direct_count(expr) and (
+                    not expr._nodes
+                    or expr._nodes[len(expr._nodes) - 1].op not in [CORR, COV]
+                ):
+                    packed = False
             if filtered:
                 var filters = self._filters.copy()
                 if predicate:
                     filters.append(predicate.value().copy())
-                selection = resident_predicate(self._schema, filters)
+                var selection = resident_predicate(self._schema, filters)
                 if not selection:
                     raise Error("Unsupported resident Float64 filter")
-            return resident_doubles(
-                self._scope,
-                self._columns,
-                self._text,
-                self._rows,
-                doubles.value(),
-                selection,
+                if self._rows:
+                    # Validate unrelated count inputs before the first launch.
+                    _ = separate_counts(self._schema, other, True)
+                    if packed:
+                        return self._selection_windows[True](
+                            selection.value(), expressions, Optional(scan^)
+                        )
+                    return self._selection_windows[False](
+                        selection.value(), expressions, Optional(scan^)
+                    )
+            if not other:
+                return scan.unfiltered(self._scope, self._columns, self._rows)
+            # Keep direct counts within their own scratch budget even when
+            # they are the only outputs outside the Float64 scan.
+            var remaining = self._summaries(
+                resident_region(self._schema),
+                other,
+                filtered,
+                None,
+                separate_direct=True,
             )
+            var wide = scan.unfiltered(self._scope, self._columns, self._rows)
+            var columns = List[Series]()
+            for expr in expressions:
+                if scan.owns(expr._name):
+                    columns.append(wide.column(expr._name))
+                else:
+                    columns.append(remaining.column(expr._name))
+            return DataFrame(columns^)
         var counts = separate_counts(self._schema, expressions, filtered)
         if filtered:
             var predicates = self._filters.copy()
@@ -731,7 +763,10 @@ struct ResidentFrame(Movable):
     def _selection_windows[
         packed: Bool
     ](
-        self, plan: ResidentPredicate, expressions: List[Expr]
+        self,
+        plan: ResidentPredicate,
+        expressions: List[Expr],
+        var doubles: Optional[ResidentDoubleScan] = None,
     ) raises -> DataFrame:
         # Reuse one mask across every reduction in the window. Counts
         # and pairs can consume packed flags. The numeric field grid reads
@@ -742,6 +777,8 @@ struct ResidentFrame(Movable):
         var computed_nulls = List[String]()
         var selected = 0
         for field in fields:
+            if doubles and doubles.value().owns(field._name):
+                continue
             if direct_count(field):
                 counts.append(field.copy())
             else:
@@ -781,37 +818,44 @@ struct ResidentFrame(Movable):
             var fixed = 1 + plan.metadata()
             var per_word = 4 * plan.masks
             var lanes = 32 if packed else 1
-            if binding:
-                # More rows can increase both the mask and partial count.
-                # Find the widest window fitting either sequential consumer.
-                ref grid = binding.value()
-                var low = 0
-                var high = window
-                while low < high:
-                    var mid = low + (high - low + 1) // 2
-                    var needed = resident_scan_bytes(
-                        grid.bundle, grid.program, Bool(moments), mid
+            # One selection stays live. Only the largest sequential
+            # consumer needs to fit beside it. Float64 output size steps
+            # up every 128 rows, independently of the other field grid.
+            var low = 0
+            var high = window
+            while low < high:
+                var mid = low + (high - low + 1) // 2
+                var needed = scratch
+                if binding:
+                    ref grid = binding.value()
+                    needed = max(
+                        needed,
+                        resident_scan_bytes(
+                            grid.bundle, grid.program, Bool(moments), mid
+                        ),
                     )
-                    if (
-                        fixed + mid * per_word + max(scratch, needed)
-                        <= budget - live
-                    ):
-                        low = mid
-                    else:
-                        high = mid - 1
-                window = low
-                scratch = max(
-                    scratch,
-                    resident_scan_bytes(
-                        grid.bundle, grid.program, Bool(moments), 1
-                    ),
-                )
-            _ = self._scope.check(fixed + scratch + per_word)
-            window = min(
-                window,
-                lanes
-                * min((budget - live - fixed - scratch) // per_word, 4194304),
-            )
+                if doubles:
+                    needed = max(needed, doubles.value().scratch(mid))
+                var masks = ((mid + lanes - 1) // lanes) * per_word
+                if fixed + masks + needed <= budget - live:
+                    low = mid
+                else:
+                    high = mid - 1
+            if not low:
+                # A single row and its partial state must fit before
+                # submitting any predicate or aggregate.
+                if binding:
+                    ref grid = binding.value()
+                    scratch = max(
+                        scratch,
+                        resident_scan_bytes(
+                            grid.bundle, grid.program, Bool(moments), 1
+                        ),
+                    )
+                if doubles:
+                    scratch = max(scratch, doubles.value().scratch(1))
+                _ = self._scope.check(fixed + per_word + scratch)
+            window = low
         var dummy = _NativeReservation(self._scope, 1, owned=1)
         var ctx = self._scope.context()
         var bits = ctx.enqueue_create_buffer[DType.uint8](1)
@@ -857,6 +901,16 @@ struct ResidentFrame(Movable):
                             carry=carry^,
                         )
                         carry = part^
+                if doubles:
+                    doubles.value().accumulate(
+                        self._scope,
+                        self._columns,
+                        bits,
+                        start,
+                        rows,
+                        Optional(mask.flags.copy()),
+                        packed=packed,
+                    )
                 if counts or computed_nulls:
                     selected += accumulate_counts(
                         self._scope,
@@ -891,6 +945,10 @@ struct ResidentFrame(Movable):
             _ = (mask^, inputs^)
         _ = (dummy^, bits^)
         var outputs = Dict[String, Series]()
+        if doubles:
+            var wide = doubles.value().finish()
+            for field in wide._columns:
+                outputs[field.name()] = field.copy()
         if binding:
             var scan = carry.take()
             var result: DataFrame
@@ -916,7 +974,7 @@ struct ResidentFrame(Movable):
                 outputs[field.name()] = field.copy()
         var columns = List[Series]()
         for expr in expressions:
-            if direct_count(expr):
+            if direct_count(expr) and expr._name not in outputs:
                 columns.append(
                     Series(
                         expr._name, Column[Int64]([Int64(totals[expr._name])])
@@ -993,8 +1051,13 @@ struct ResidentFrame(Movable):
         expressions: List[Expr],
         filtered: Bool,
         selection: Optional[DeviceBuffer[DType.uint32]],
+        *,
+        separate_direct: Bool = False,
     ) raises -> DataFrame:
-        if separate_counts(self._schema, expressions, filtered):
+        if (
+            separate_counts(self._schema, expressions, filtered)
+            or separate_direct
+        ):
             var names = List[String]()
             var ordinary = List[Expr]()
             for expr in expressions:
