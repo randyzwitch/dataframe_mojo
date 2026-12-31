@@ -113,7 +113,7 @@ def general_grouped_partials[
         if metadata[unsafe_offset=9] & DROP_NULL_GROUP_KEYS:
             comptime for index in range(4):
                 if index < Int(metadata[unsafe_offset=11]):
-                    present &= _key_valid(
+                    present &= _key_valid[translated_keys](
                         _key_buffer(index, kb0, kb1, kb2, kb3),
                         metadata[unsafe_offset=12 + index],
                         row,

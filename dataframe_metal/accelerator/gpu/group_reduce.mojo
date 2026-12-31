@@ -12,6 +12,8 @@ from .native_numeric import (
 from ...expression_format import TREE_OP
 from .multi_reduce import Bytes, read_integer
 from .filter_sum import _valid
+from ...group_key_format import TEXT_COUNT_FLAG
+from .resident_text import MISSING_BYTE_RANGE
 from .compound_predicate import _pointer, predicate_matches
 from .arithmetic_sum import integer_binary
 from .value_ops import checked_float_value
@@ -91,6 +93,17 @@ def group_value[
     var li = Int(descriptor[unsafe_offset=1]) - 1
     var ri = Int(descriptor[unsafe_offset=2]) - 1
     var flags = UInt32(descriptor[unsafe_offset=3])
+    if flags & TEXT_COUNT_FLAG:
+        # COUNT and NULL_COUNT only need the validity bit. Never interpret
+        # a variable-width payload as a numeric input.
+        var directory = _pointer(
+            li, b0, b1, b2, b3, b4, b5, b6, b7, b7
+        ).unsafe_bitcast[UInt32]()
+        return (
+            UInt64(0),
+            not Bool(directory[unsafe_offset=row] & MISSING_BYTE_RANGE),
+            UInt32(want),
+        )
     if op == UInt32(FILL_NULL) or op == UInt32(FILL_NAN):
         var result = native_fill_bits(
             _pointer(li, v0, v1, v2, v3, v4, v5, v6, v7, v7),

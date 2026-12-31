@@ -32,7 +32,6 @@ from .accelerator.faults import data_fault
 from .accelerator.gpu.erased_input import (
     NumericView,
     numeric_views,
-    resident_group_view,
     single_native_span,
 )
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
@@ -67,29 +66,16 @@ def _group_scan_segments(
     allow_windows: Bool,
     empty: DeviceBuffer[DType.uint8],
     mut owners: List[NativeColumnAny],
-    resident: Dict[String, NativeColumnAny],
-    selection: Optional[DeviceBuffer[DType.uint32]],
-    filter_column: String,
+    resident: Dict[String, NumericView],
 ) raises -> List[List[NumericView]]:
     var columns = List[List[NumericView]]()
     var first = List[NumericView]()
     var segmented = False
     for name in names:
         if resident:
-            if selection and name == filter_column:
-                # The resident predicate emits a zero/one Int32 word per row.
-                if name in resident:
-                    raise Error("Resident selection shadows a group input")
-                ref flags = selection.value()
-                var rows = len(flags)
-                var payload = flags.create_sub_buffer[DType.uint8](0, 4 * rows)
-                first.append(
-                    NumericView(payload^, empty.copy(), 0, rows, 0, False)
-                )
-                continue
             if name not in resident:
                 raise Error("Missing resident group input")
-            first.append(resident_group_view(resident[name], empty))
+            first.append(resident[name].copy())
             continue
         var mapped = numeric_views(
             frame,
@@ -133,8 +119,7 @@ def scan_general_groups[
         ArcPointer[DictionaryCodeMap]
     ](),
     *,
-    resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
-    selection: Optional[DeviceBuffer[DType.uint32]] = None,
+    resident: Dict[String, NumericView] = Dict[String, NumericView](),
     drop_null_keys: Bool = False,
 ) raises -> GroupedPartials:
     comptime if not METAL_TARGET:
@@ -153,7 +138,11 @@ def scan_general_groups[
                 )
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
-        var empty = ctx.enqueue_create_buffer[DType.uint8](1)
+        # Unused slots need a valid buffer. A resident binding already
+        # owns one, including the sentinel used by non-nullable inputs.
+        var empty = resident[
+            plan.keys.names[0]
+        ].bits.copy() if resident else ctx.enqueue_create_buffer[DType.uint8](1)
         var owners = List[NativeColumnAny]()
         ref bundle = plan.selected.bundle
         var names = bundle.inputs.copy()
@@ -175,12 +164,6 @@ def scan_general_groups[
                 needs_resolver |= (
                     bundle.fields[output.field].dtype == DataType.INT64
                 )
-        if selection and (
-            not resident
-            or bundle.predicate.filter_dtype != DataType.INT32
-            or len(selection.value()) != resident[plan.keys.names[0]].length
-        ):
-            raise Error("Invalid resident group selection")
         var segments = _group_scan_segments(
             frame,
             names,
@@ -190,8 +173,6 @@ def scan_general_groups[
             empty,
             owners,
             resident,
-            selection,
-            bundle.predicate.filter_column,
         )
         # A snapshot binds an empty schema and one retained device span.
         var height = segments[0][0].rows if resident else frame.height()
@@ -522,8 +503,7 @@ def dispatch_general[
     moment_mask: UInt32 = 0,
     cached: Bool = False,
     *,
-    resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
-    selection: Optional[DeviceBuffer[DType.uint32]] = None,
+    resident: Dict[String, NumericView] = Dict[String, NumericView](),
     drop_null_keys: Bool = False,
 ) raises -> GroupedPartials:
     var dtypes = List[DataType]()
@@ -546,7 +526,6 @@ def dispatch_general[
                     moment_mask,
                     cached,
                     resident=resident,
-                    selection=selection,
                     drop_null_keys=drop_null_keys,
                 )
             if case_mode == 1:
@@ -562,7 +541,6 @@ def dispatch_general[
                     moment_mask,
                     cached,
                     resident=resident,
-                    selection=selection,
                     drop_null_keys=drop_null_keys,
                 )
             return scan_general_groups[
@@ -577,7 +555,6 @@ def dispatch_general[
                 moment_mask,
                 cached,
                 resident=resident,
-                selection=selection,
                 drop_null_keys=drop_null_keys,
             )
     raise Error("Metal grouped value dtype mask was not dispatched")
