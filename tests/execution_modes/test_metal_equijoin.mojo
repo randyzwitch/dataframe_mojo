@@ -1261,3 +1261,410 @@ def test_metal_plain_text_joins_share_ids_across_chunks() raises:
     assert_equal(domain.remaining, 0)
     with assert_raises(contains="lookup budget"):
         _ = domain.encode(source.slice(3, 1))
+
+
+# requires: metal
+def test_metal_join_streams_payload_pages() raises:
+    _ = require_metal()
+    var keys = List[Int32]()
+    var valid = List[Bool]()
+    var right_keys = List[Int32]()
+    var other_valid = List[Bool]()
+    var ids = List[Int32]()
+    var labels = List[String]()
+    for i in range(271):
+        keys.append(Int32(7 if i % 53 else 11))
+        right_keys.append(Int32(7 if i % 47 else 13))
+        valid.append(i % 89 != 0)
+        other_valid.append(i % 97 != 0)
+        ids.append(Int32(i))
+        labels.append(String("é-") + String(i))
+    var left = DataFrame(
+        [
+            _cut[DType.int32]("k", keys, valid, 73),
+            Series("a", Column[Int32](ids.copy())),
+        ]
+    )
+    var right = DataFrame(
+        [
+            _cut[DType.int32]("rk", right_keys, other_valid, 119),
+            Series("b", Column[Int32](ids^)),
+            Series("label", StringColumn(labels^, other_valid)),
+        ]
+    )
+    for how in ["inner", "left", "right", "full"]:
+        for coalesce in [True, False]:
+            var q = left.lazy().join(
+                right.lazy(),
+                left_on=["k"],
+                right_on=["rk"],
+                how=how,
+                coalesce=coalesce,
+            )
+            var full = execute_equijoin(q, False)[0].copy()
+            var expected = q.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+            assert_true(
+                full.sort(["a", "b"]).equals(expected.sort(["a", "b"])), how
+            )
+            for budget in [65536, 1048576]:
+                var stats = ArcPointer(DeviceObservation())
+                q._plan._device_memory_limit = budget
+                q._plan._device_observation = stats
+                var actual = execute_equijoin(q, False)[0].copy()
+                assert_true(actual.equals(full), how)
+                assert_true(actual.height() > 65536)
+                assert_true(actual.column("a").is_chunked())
+                for piece in actual.column("a").chunks():
+                    assert_true(len(piece) <= 65536)
+                assert_true(stats[].peak_reserved_bytes.load() <= Int64(budget))
+                assert_true(stats[].completed_launches.load() > 1)
+                assert_equal(
+                    stats[].completed_launches.load(), stats[].launches.load()
+                )
+
+
+# requires: metal
+def test_metal_join_page_order_rejects_cross_page_errors() raises:
+    from dataframe_metal.equijoin import _PairOrder
+
+    var first: List[UInt32] = [0, 0]
+    var ids: List[UInt32] = [1, 3]
+    var next: List[UInt32] = [0]
+    var duplicate: List[UInt32] = [3]
+    var missing: List[UInt32] = [UInt32.max]
+    var gap: List[UInt32] = [2]
+    var state = _PairOrder()
+    state.consume(Span(first), Span(ids), 3, 5, True)
+    with assert_raises(contains="Invalid build"):
+        state.consume(Span(next), Span(duplicate), 3, 5, True)
+    with assert_raises(contains="Invalid null"):
+        state.consume(Span(next), Span(missing), 3, 5, True)
+    with assert_raises(contains="Invalid preserved"):
+        state.consume(Span(gap), Span(duplicate), 3, 5, True)
+    with assert_raises(contains="Incomplete outer"):
+        state.finish(3, True)
+
+
+# requires: metal
+def test_metal_join_reuses_build_across_probe_windows() raises:
+    from dataframe_metal.metal import MetalRuntime
+    from dataframe_metal.equijoin import _window_sizes
+    from dataframe.storage.boolean import BoolColumn
+
+    _ = require_metal()
+    var values = List[Int32]()
+    var ids = List[Int32]()
+    var flag = List[Bool]()
+    var valid = List[Bool]()
+    for i in range(1037):
+        values.append(Int32(i % 21))
+        ids.append(Int32(i))
+        flag.append(i % 4 < 2)
+        valid.append(i % 17 != 2)
+    var large = DataFrame(
+        [
+            _cut[DType.int32](
+                "k", values, List[Bool](length=len(values), fill=True), 331
+            ),
+            Series("flag", BoolColumn(flag^, valid^)),
+            Series("a", Column[Int32](ids^)),
+        ]
+    ).slice(3, 1031)
+    var small = DataFrame(
+        [
+            Series("k", Column[Int32]([0, 1, 1, 2, 5, 8, 13, 50])),
+            Series(
+                "flag",
+                BoolColumn([True, False, False, True, True, True, True, False]),
+            ),
+            Series("b", Column[Int32]([0, 1, 2, 3, 4, 5, 6, 7])),
+        ]
+    )
+    for composite in [False, True]:
+        var names: List[String] = ["k"]
+        if composite:
+            names.append("flag")
+        var width, _ = _window_sizes(
+            large.height(), small.height(), len(names), 4096
+        )
+        assert_true(0 < width and width < large.height() // 5)
+        for how in ["left", "inner", "right", "full"]:
+            var right = how == "right"
+            var a = small.copy() if right else large.copy()
+            var b = large.copy() if right else small.copy()
+            var q = a.lazy().join(b.lazy(), on=names, how=how, coalesce=True)
+            var expected = q.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+            var whole = execute_equijoin(q, False)[0].copy()
+            assert_true(
+                whole.sort(["a", "b"]).equals(expected.sort(["a", "b"])), how
+            )
+            var stats = ArcPointer(DeviceObservation())
+            q._plan._device_observation = stats
+            q._plan._device_memory_limit = 4096
+            var bounded = execute_equijoin(q)[0].copy()
+            assert_true(bounded.equals(whole), how)
+            assert_true(stats[].peak_reserved_bytes.load() <= 4096)
+            assert_true(stats[].completed_launches.load() > 10)
+            assert_equal(
+                stats[].completed_launches.load(), stats[].launches.load()
+            )
+            if not composite:
+                # Exactly one build and one complete probe, with no validity buffers.
+                assert_equal(
+                    stats[].upload_bytes.load(),
+                    Int64(4 * (large.height() + small.height())),
+                )
+            if how == "left":
+                var result, report = q.profile(
+                    accelerator=MetalRuntime(memory_limit_bytes=4096)
+                )
+                assert_true(result.equals(whole))
+                assert_equal(
+                    report.item(report.height() - 1, "result_device").string(),
+                    "metal",
+                )
+    # A one-to-one promise spans the entire probe, including distinct
+    # slices whose individual keys might each appear unique.
+    var unique = large.lazy().join(
+        small.slice(0, 2).lazy(), on=["k"], how="left", validate="1:1"
+    )
+    var before = ArcPointer(DeviceObservation())
+    unique._plan._device_observation = before
+    unique._plan._device_memory_limit = 4096
+    with assert_raises(contains="left input has key"):
+        _ = execute_equijoin(unique)
+    assert_equal(before[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_join_spills_build_and_probe() raises:
+    from dataframe_metal.metal import MetalRuntime
+    from dataframe_metal.equijoin import _window_sizes
+
+    _ = require_metal()
+    var n = 293
+    var ids = List[Int32]()
+    var keys = List[Int32]()
+    var valid = List[Bool]()
+    var groups = List[Float64]()
+    var nan = Float64(0) / Float64(0)
+    for i in range(n):
+        keys.append(Int32(3 if i % 31 else i + 10))
+        ids.append(Int32(i))
+        valid.append(i % 53 != 0)
+        groups.append([nan, 0.0, -0.0, 5.0][i % 4])
+    var left = DataFrame(
+        [
+            _cut[DType.int32]("k", keys, valid, 91),
+            Series("x", Column[Float64](groups.copy())),
+            Series("a", Column[Int32](ids.copy())),
+        ]
+    ).slice(1, 289)
+    var right = DataFrame(
+        [
+            _cut[DType.int32]("k", keys, valid, 133),
+            Series("x", Column[Float64](groups^)),
+            Series("b", Column[Int32](ids^)),
+        ]
+    ).slice(2, 282)
+    for composite in [False, True]:
+        var names: List[String] = ["k"]
+        if composite:
+            names.append("x")
+        var _, width = _window_sizes(
+            left.height(), right.height(), len(names), 4096
+        )
+        assert_true(0 < width and width < right.height() // 5)
+        for how in ["inner", "left", "right", "full"]:
+            var query = left.lazy().join(
+                right.lazy(), on=names, how=how, coalesce=True
+            )
+            var expected = query.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+            var whole, baseline = execute_equijoin(query, False)
+            assert_equal(baseline.join_spill_bytes, 0)
+            assert_true(
+                whole.sort(["a", "b"]).equals(expected.sort(["a", "b"])), how
+            )
+            var stats = ArcPointer(DeviceObservation())
+            query._plan._device_observation = stats
+            query._plan._device_memory_limit = 4096
+            var actual, times = execute_equijoin(query, False)
+            assert_true(actual.equals(whole), how)
+            assert_true(times.join_spill_bytes > 0)
+            assert_true(stats[].peak_reserved_bytes.load() <= 4096)
+            assert_true(stats[].completed_launches.load() > 10)
+            assert_equal(
+                stats[].launches.load(), stats[].completed_launches.load()
+            )
+            if not composite:
+                # Dense duplicates share ranges instead of one record per pair.
+                assert_true(times.join_spill_bytes < actual.height() * 4)
+                assert_true(actual.height() > 65536)
+                for chunk in actual.column("a").chunks():
+                    assert_true(len(chunk) <= 4096)
+                if how == "left":
+                    var value, report = query.profile(
+                        accelerator=MetalRuntime(memory_limit_bytes=4096)
+                    )
+                    assert_true(value.equals(whole))
+                    assert_equal(
+                        report.item(
+                            report.height() - 1, "result_device"
+                        ).string(),
+                        "metal",
+                    )
+
+
+# requires: metal
+def test_metal_join_spill_unmatched_and_late_hits() raises:
+    _ = require_metal()
+    var keys = List[Int64](length=263, fill=99)
+    keys[0] = 3
+    keys[129] = 3
+    keys[262] = 3
+    var ids = List[Int32]()
+    for i in range(len(keys)):
+        ids.append(Int32(i))
+    var build = DataFrame(
+        [
+            Series("k", Column[Int64](keys^)),
+            Series("id", Column[Int32](ids^)),
+        ]
+    )
+    for key in [1, 3]:
+        var probe = DataFrame([Series("k", Column[Int64]([Int64(key), -1]))])
+        for how in ["left", "inner", "full"]:
+            var query = probe.lazy().join(
+                build.lazy(), on=["k"], how=how, coalesce=True
+            )
+            var expected = execute_equijoin(query, False)[0].copy()
+            query._plan._device_memory_limit = 2048
+            var actual, times = execute_equijoin(query, False)
+            assert_true(actual.equals(expected))
+            assert_equal(times.join_spill_bytes > 0, key == 3)
+            if how == "left" and key == 3:
+                assert_equal(actual.height(), 4)
+                assert_equal(actual.item(0, "id").int32(), Int32(0))
+                assert_equal(actual.item(1, "id").int32(), Int32(129))
+                assert_equal(actual.item(2, "id").int32(), Int32(262))
+                assert_true(actual.item(3, "id").is_null())
+
+
+# requires: metal
+def test_metal_join_string_domain_windows() raises:
+    from .test_metal_dictionary_group import _coded_key
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var vocab: List[String] = ["é", "é", "", "雪", "a\x00b", "a", "left"]
+    var reverse: List[String] = [
+        "right",
+        "a",
+        "a\x00b",
+        "雪",
+        "",
+        "é",
+        "é",
+        "é",
+    ]
+    var values = List[String]()
+    var codes = List[UInt32]()
+    var reversed_codes = List[UInt32]()
+    var valid = List[Bool]()
+    var ids = List[Int32]()
+    for i in range(109):
+        values.append(vocab[i % 7])
+        codes.append(UInt32(i % 7))
+        reversed_codes.append(UInt32(7 if i % 11 == 1 else i % 7))
+        valid.append(i % 13 != 0)
+        ids.append(Int32(i))
+    var a = _coded_key("k", vocab, codes^, valid)
+    var b = _coded_key("k", reverse, reversed_codes^, valid)
+    var plain = Series("k", StringColumn(values^, valid))
+    var left = DataFrame(
+        [
+            Series._from_chunks([plain.slice(1, 44), a.slice(45, 59)]),
+            b.slice(2, 103).rename("s"),
+            Series("lid", Column[Int32](ids.copy())).slice(1, 103),
+        ]
+    )
+    var right = DataFrame(
+        [
+            b.slice(3, 101),
+            a.slice(6, 101).rename("s"),
+            Series("rid", Column[Int32](ids^)).slice(3, 101),
+        ]
+    )
+    for composite in [False, True]:
+        var names: List[String] = ["k"]
+        if composite:
+            names.append("s")
+        for reuse in [False, True]:
+            var short = right.slice(0, 9 if reuse else right.height())
+            for how in ["left", "right", "inner", "full"]:
+                var flip = how == "right"
+                var probe = short.copy() if flip else left.copy()
+                var build = left.copy() if flip else short.copy()
+                var q = probe.lazy().join(
+                    build.lazy(), on=names, how=how, coalesce=True
+                )
+                var reference = q.collect(
+                    engine="cpu", optimize=False, streaming=False
+                )
+                var whole = execute_equijoin(q, False)[0].copy()
+                var order: List[String] = ["lid", "rid"]
+                assert_true(
+                    whole.sort(order).equals(reference.sort(order)), how
+                )
+                var stats = ArcPointer(DeviceObservation())
+                q._plan._device_observation = stats
+                q._plan._device_memory_limit = 3072
+                var actual, timing = execute_equijoin(q)
+                assert_true(actual.equals(whole), how)
+                assert_equal(timing.join_spill_bytes > 0, not reuse)
+                assert_true(stats[].peak_reserved_bytes.load() <= 3072)
+                assert_true(stats[].completed_launches.load() > 1)
+                assert_equal(
+                    stats[].completed_launches.load(), stats[].launches.load()
+                )
+                if how == "full" and composite:
+                    var answer, report = q.profile(
+                        accelerator=MetalRuntime(memory_limit_bytes=3072)
+                    )
+                    assert_true(answer.equals(whole))
+                    _assert_used_key_operator(
+                        report, "JOIN ", "windowed string join"
+                    )
+
+
+# requires: metal
+def test_metal_join_build_staging_boundary() raises:
+    from dataframe_metal.equijoin import _window_sizes
+
+    _ = require_metal()
+    # 1600 bytes of build codes fit at every budget below. The two order
+    # arrays alone take another 800, before accounting for native inputs.
+    var probe = DataFrame([Series("k", Column[Int64]([1, 2, 3, 4]))])
+    var build = DataFrame(
+        [Series("k", Column[Int64](List[Int64](length=100, fill=3)))]
+    )
+    var query = probe.lazy().join(build.lazy(), on=["k"], how="left")
+    var reference = execute_equijoin(query, False)[0].copy()
+    for budget in [2048, 3612, 3613, 3805]:
+        var width, spill = _window_sizes(4, 100, 1, budget)
+        assert_equal(spill > 0, budget < 3613)
+        assert_equal(width, 4 if budget == 3613 else 0)
+        var observed = ArcPointer(DeviceObservation())
+        query._plan._device_observation = observed
+        query._plan._device_memory_limit = budget
+        var actual, timing = execute_equijoin(query, False)
+        assert_true(actual.equals(reference))
+        assert_equal(timing.join_spill_bytes > 0, budget < 3613)
+        assert_true(observed[].peak_reserved_bytes.load() <= Int64(budget))
+        assert_true(observed[].completed_launches.load() > 0)

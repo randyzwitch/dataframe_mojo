@@ -123,7 +123,7 @@ def test_group_sort_unique_counts_top_bottom_and_positions_match_literal_cells()
             source,
             col("x").unique_counts(),
             [0, 2, 5],
-            Series("", Column[Int64]([2, 1, 1, 1, 1])),
+            Series("", Column[UInt32]([2, 1, 1, 1, 1])),
         )
         assert_ordered_groups(
             source,
@@ -208,7 +208,7 @@ def test_multi_key_ordering_scalar_extrema_empty_keys_and_whole_columns() raises
         )
         assert_frame(
             source.select(col("x").unique_counts()),
-            DataFrame([Series("x", Column[Int64]([2, 1, 2, 1]))]),
+            DataFrame([Series("x", Column[UInt32]([2, 1, 2, 1]))]),
         )
         assert_frame(
             source.select(col("x").arg_sort()),
@@ -336,7 +336,7 @@ def test_ordering_nan_signed_zero_nulls_and_categorical_labels() raises:
         )
         assert_frame(
             source.select(col("x").unique_counts()),
-            DataFrame([Series("x", Column[Int64]([2, 2, 1, 1]))]),
+            DataFrame([Series("x", Column[UInt32]([2, 2, 1, 1]))]),
         )
     var categorical = DataFrame(
         [

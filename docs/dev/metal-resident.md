@@ -178,7 +178,17 @@ uses the same literal, membership, comparison and bounded regex rules as
 support literal prefix, suffix and containment tests. Use explicit null tests or
 null-safe comparisons to select missing rows.
 
-Each window uploads a predicate descriptor padded to whole eight-byte
+A second resident string column can supply a different prefix, suffix or
+literal search term for each row. For example,
+`snapshot.filter(col("label").str().starts_with(col("region"))).selected_indices()`
+reads both columns from the existing snapshot. Neither payload nor a
+pattern descriptor needs uploading. Null arguments remain unknown under
+negation. Present strings can use up to 65,536 bytes for the source and
+256 for the pattern. The snapshot records the maximum valid width on
+upload and checks both columns before running the filter. Per-row regexes
+and computed patterns are unsupported on resident snapshots.
+
+For a fixed pattern each window uploads a predicate descriptor padded to whole eight-byte
 words, with a minimum of one word. A host copy and a device copy remain
 charged until the mask is consumed. Small selections may additionally
 upload one four-byte prefix per 256 rows during ticket compaction.
@@ -318,16 +328,22 @@ var totals = snapshot.filter(col("label").str().starts_with("EU-")).select(
 )
 ```
 
-For a bundle like this one with an ordinary sum, the
-[snapshot](../../dataframe_metal/resident.mojo) builds one device selection
-for the entire call. Ordinary reductions read it as a zero-or-one
-input. [Covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
-use the same buffer directly. Each distinct ordered pair adds one reduction
-launch. Only partial results are read back. Each live mask needs four bytes
-per snapshot row in addition to the predicate descriptors and reduction
-scratch. It must fit the budget for the whole call. There is no row gather
-or transfer of the mask. Text can filter the numeric fields but cannot be
-a numeric measure itself.
+For a bundle like this one, ordinary reductions read zero-or-one flags
+and [covariance and correlation](../../dataframe_metal/resident_pairs.mojo)
+use the same flags directly. With a finite memory limit the
+[snapshot](../../dataframe_metal/resident.mojo) chooses a row window
+that fits the live masks, metadata and largest reduction buffer. Each mask
+uses four bytes per row in the current window. Each distinct ordered pair
+adds one reduction launch per window. The host reads partial results and
+combines integer totals, exact Float32 bins and moment sums before rounding
+or applying sample corrections. Neither row payloads nor masks return to
+the host.
+
+Direct counts share these windows. A null count of a supported computed
+expression subtracts its valid count from the selected row count.
+Without a memory limit, mixed summaries
+share one selection for the entire call. Text can filter the numeric fields
+but cannot be a numeric measure itself.
 
 Both forms also accept a supported numeric `predicate` on a summary-compatible column. A single
 sum with a range on the same column retains the specialized sum kernel.

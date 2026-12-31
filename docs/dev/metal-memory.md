@@ -359,10 +359,25 @@ runs, the host selects those ranks after merging the prefixes. The same
 sorter supports ordinal rank, ordered payloads, value counts, grouped
 quantiles and grouped head and tail.
 
-The input and final frame remain on the host. A full order can still need
-memory proportional to the input row count for intermediate and final row
-positions. There is no disk spill. The separate filtered Top-K path has
-its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
+When several runs are needed, the sorter estimates retained ticket bytes
+as four times the smaller of the input length and K times the number of
+merge levels, counting the initial run level. The host merge threshold
+is the finite device budget clamped to 48 KiB through 64 MiB. Below or
+at that threshold, one sorted prefix per level stays in memory.
+
+Above the threshold, [temporary files](../../dataframe_metal/ticket_file.mojo)
+hold only UInt32 row positions. The host merges adjacent sorted prefixes
+in passes, using two 4,096-ticket input pages and one output page. At most
+two anonymous files coexist. Allow up to eight bytes of temporary storage
+per input row, plus filesystem overhead. The files close on success and
+error. Creation, seek, flush and short I/O failures raise errors.
+The merge reads the original keys to break ties in input order. Quantiles
+read just the requested final positions, including duplicates.
+
+The input, requested output tickets and final frame still need host memory.
+The device limit covers GPU allocations and their charged staging buffers.
+It does not cap host merge pages, operating system file caches or final
+results. The separate filtered Top-K path has its own limits. See the [run tests](../../tests/execution_modes/test_metal_sort_runs.mojo)
 and [ordering tests](../../tests/execution_modes/test_metal_general_sort.mojo).
 
 ## String join keys
@@ -372,9 +387,18 @@ an exact label lookup for that pair. The lookup charges the UTF-8 byte
 length plus 32 bytes per distinct label against a 32 MiB allowance.
 This limits bytes and cardinality. The allocator and hash table can use
 additional host memory. Exceeding the allowance requests CPU replay.
-Materialized joins encode both inputs as nullable Int32 IDs, so the
-host arrays scale with the combined row count. Match tickets and
-payload gathers can be much larger when keys repeat.
+The whole-input route uses nullable Int32 IDs for both inputs. With
+a finite device budget, [windowed joins](#duplicate-key-joins) use the
+same label allowance per String field. Each field has its own lookup.
+When the build fits, its labels define the lookup once. When both sides
+are sliced, each probe slice defines a fresh lookup for all build slices
+it visits. The other side can only look up IDs. Labels absent from the
+lookup receive a reserved ID that cannot match the defining side.
+
+The windowed route reads the actual UTF-8 values even for dictionary
+chunks. Codes local to one chunk are never compared with codes from
+another. This can add host work when the dictionaries already agree.
+Only the current slices need temporary ID arrays.
 
 For semi and anti joins, only build labels enter the lookup. Each probe
 window uses those IDs, reserving a separate value for an unknown label.
@@ -454,19 +478,28 @@ column. A replacement can increase that column beyond the input size.
 
 ## Floating-point rolling sums and means
 
-For an unweighted trailing or centered window of up to 255 rows, the
-host packs Float32 or Float64 values and validity flags into pairs of
-64-bit words. Metal adds binary64 values in software and returns a sum
-and a count. It combines complete 16-row groups before the left and
-right edges, preserving CPU segment tree order across chunk boundaries.
-At 256 rows a second tree level is possible, so larger windows stay on
-the CPU. The host applies the minimum count, divides for a Float64 mean
-or converts a sum to its result type. This route has no automatic price.
+For unweighted trailing and centered windows on Float16, Float32 or
+Float64 columns, Metal adds binary64 values in software and returns
+sums and counts. The host rounds sums back to the input type and divides
+means in Float64. With no valid measurements both results are null,
+including when the minimum count is zero. Windows clip to the input
+boundaries. An even centered window has one extra position on the left.
 
-A batch covers at most 65,536 output rows and reads up to one window
-minus one extra input row on its edges. Each input and output row costs
-32 bytes including the matching host staging buffer. A memory limit
-reduces the batch width. The final host columns scale with the frame.
+For widths through 255, a kernel evaluates complete 16-row groups and
+the two edges directly. From 256 onward, Metal builds the full 16-way
+tree for each tile. Tree nodes align to the input row positions across
+chunk and tile boundaries. Outputs with the same source, width and
+centering reuse that tree and its sum and count readback.
+
+Each tile covers at most 65,536 outputs and includes up to one window
+minus one row of additional input. Each input row uses 32 bytes including
+host staging. Short windows use another 32 bytes per output. Tree
+windows use 48 bytes per output including its bounds, plus 16 bytes per
+complete internal node. A device limit reduces the tile width. Every
+floating window must fit at least one output and its entire input range
+before the first submission. Temporary host bounds and decoded partials
+are limited to one tile. Final host columns scale with the frame.
+Weighted windows stay on the CPU. This route has no automatic price.
 
 ## Rolling extrema
 
@@ -485,6 +518,21 @@ uses copied slices, shortens the output tile, and checks that at least one
 output plus its surrounding rows fits before submission. The conservative
 bound can include the longest reaches from two different clock windows.
 Host positions and gathered output still scale with the result.
+
+### Calendar clock storage
+
+For a calendar period on a zoned clock, a month shift on a naive
+timestamp or a mixed month and day period on Date, the provider uploads
+the sorted Int64 clock followed by one Int64 lower bound per row.
+The lower bounds also need a temporary host copy through upload. The
+total clock reservation is 24 bytes per input row, including any halo
+around a tile. Fixed elapsed periods and whole months on Date compute
+starts on the device and need only the original clock.
+
+The extrema tree and short order-statistic kernels reduce tile width
+under a finite budget. Wider indexed ranks and quantiles need the
+complete clock. The [tests](../../tests/execution_modes/test_metal_rolling_by.mojo)
+check a 4 KiB budget and rejection when even one tile cannot fit.
 
 ## Rolling order statistics
 
@@ -550,6 +598,14 @@ var matched = trades.lazy().join_asof(
 )
 ```
 
+The search keys must have the same dtype. Signed and unsigned integers
+through 64 bits use exact integer distances, including across the sign
+boundary. Date, Datetime and Duration use their stored ticks. Metal reads
+Float16, Float32 and Float64 keys as bits. It compares floating distances
+in software binary64 so a fractional tolerance and subnormal values keep
+their meaning. Signed zeros tie. NaNs sort last, and a tolerance excludes
+any match whose distance is NaN. At equal distances the higher key wins.
+
 Ordered, non-null right keys without groups use the direct Metal search.
 For groups, unsorted keys or missing right timestamps, the host prepares
 a [stable index](../../dataframe_metal/asof_search_plan.mojo) with the
@@ -560,8 +616,15 @@ For nearest searches, missing right timestamps can interrupt a run of
 duplicates or prevent an exact match. Metal reads the same per-row
 limits that the CPU library uses for those cases.
 
-The device searches for each left row and returns one ticket per row.
-The host maps tickets to original right positions and gathers payloads.
+Metal searches up to 65,536 left rows at a time. With a finite device
+budget the provider copies keys at their physical width to avoid page
+rounding and reduces the batch size to fit. The right keys and group
+bounds stay on the device across batches. A single left row must fit
+alongside them. The limit covers device and host ticket buffers,
+host gather positions, key validity, and any device group IDs in that
+batch. The host gathers payload chunks as each batch finishes, preserving
+left row order without a full column of match positions.
+
 Indexed searches upload one Int32 ID per left row, two Int32 bounds
 per group and, for nearest with missing right keys, one extra Int32
 per retained right key. The budget includes staging for these arrays.
@@ -577,16 +640,44 @@ A sorted equijoin can have a small input and a large result. For example,
 128 rows on each side with the same key produce 16,384 matches. Their two
 UInt32 row-index arrays occupy 131,072 bytes before gathering any columns.
 
-With a finite device budget, the sorted path can divide these arrays into
-batches when the remaining reservation cannot fit both at once. Each pair
-needs eight bytes. A batch can start partway through one key's matches.
-It writes to the corresponding positions in the host arrays, preserving
-the same probe order, duplicate order and unmatched rows as a single launch.
+With a finite device budget, the sorted path divides the pairs into
+batches when both arrays cannot fit together. Materialized joins also use
+batches above 65,536 pairs. Each pair needs eight bytes. A batch can
+start partway through one key's matches. The host validates probe order,
+duplicate order and unmatched rows across boundaries. It gathers one page
+at a time into output column chunks, reusing the ticket arrays. Small
+device batches share a page to avoid creating a chunk for every row.
+The two host ticket arrays together use at most 512 KiB on this path.
 
-The input keys, sort buffers, prefix data and at least one output pair must
-fit on the device. Both host index arrays must fit in the available process
-headroom at allocation time. The final columns and any unmatched rows of a
-full join still need host memory. There is no disk spill. See the
+For materialized joins on supported keys, the probe input can itself
+exceed the device budget. When the build fits, the device encodes and sorts
+it once. Each successive slice of the probe reuses that order. The host
+restores global probe positions before gathering. Right joins probe from
+the right. Full joins defer the unmatched build tail until all slices have
+finished. Uniqueness validation still runs over the original inputs.
+
+This route budgets for both UInt64 comparison planes per field, native
+uploads and bitmaps, both build sort buffers, a probe slice, its scan
+scratch and at least one output pair.
+
+The planner also accounts for native inputs while encoding the build.
+If that peak or the cost of keeping the build alongside one probe row
+exceeds the device budget, the join can slice both inputs. For each probe slice
+Metal visits build slices in reverse order, sorting each one and locating
+matching ranges. A [temporary file](../../dataframe_metal/join_ranges.mojo)
+holds the build positions for each slice with hits and a 20-byte link for
+each matching probe and slice. Each probe keeps just one link in memory.
+Reading those links restores ascending build order. The host gathers up
+to 4,096 pairs at once and emits an unmatched probe only after checking
+every build slice. The file closes before the next probe slice.
+
+This path trades repeated sorting, disk I/O and additional launches for
+bounded intermediate storage. It needs space for one probe slice's file,
+at most four bytes per build row plus 20 bytes per probe in that slice
+per build slice. Both input frames, the final columns and a full join's
+matched build bitmap still need host memory. There is a UInt32 output
+limit. Grouped consumers still require both inputs' codes and the complete
+ticket vectors. See the
 [batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
 and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
 

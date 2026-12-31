@@ -183,7 +183,7 @@ def test_series_value_counts_defaults_and_normalize() raises:
     var unsorted = series.value_counts()
     assert_equal(unsorted.columns(), ["x", "count"])
     assert_equal(unsorted.item(0, "x").int64(), 2)
-    assert_equal(unsorted.item(0, "count").int64(), 2)
+    assert_equal(unsorted.item(0, "count").uint32(), 2)
     # Polars: value_counts(sort=True, normalize=True) -> x=[1, 2, None],
     # proportion=[0.5, 0.333.., 0.166..] as Float64.
     var shares = series.value_counts(sort=True, normalize=True)
