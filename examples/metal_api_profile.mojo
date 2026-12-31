@@ -3,7 +3,7 @@ from std.sys import argv
 from std.memory import bitcast
 from std.collections import Dict
 from dataframe.storage.nested import StructColumn
-from dataframe import concat_list
+from dataframe import concat_list, list
 from dataframe import (
     Expr,
     max_horizontal,
@@ -2436,6 +2436,8 @@ def check_partitions() raises -> Int:
     fails += check(
         "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
     )
+    fails += check("row_list_pair", times.lazy().select(list("x", "t")))
+    fails += check("row_list_nested_cpu", seq.lazy().select(list(x, x)), False)
     fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))

@@ -211,6 +211,10 @@ def contracts():
             "tests.execution_modes.test_metal_text_replace",
         "test_metal_regex_replace_budget":
             "tests.execution_modes.test_metal_text_replace",
+        "test_metal_list_concat_slices_and_nulls":
+            "tests.execution_modes.test_metal_list_concat",
+        "test_metal_list_concat_empty_and_declines":
+            "tests.execution_modes.test_metal_list_concat",
         "test_metal_literal_replacement_columns_preserve_row_alignment":
             "tests.execution_modes.test_metal_text_replace",
         "test_metal_literal_replacement_limits_unicode_aliases_and_nulls":
