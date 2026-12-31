@@ -16,6 +16,7 @@ from .resident_text import BYTE_POSITION, MISSING_BYTE_RANGE
 from .group_hash import _key_hash, NO_GROUP
 from .group_state import atomic_or
 from ...group_layout import (
+    GROUP_PARTITION_SKIP,
     GENERAL_GROUP_LIMIT,
     GENERAL_TABLE_LIMIT,
     GROUP_CAPACITY_FAULT,
@@ -249,12 +250,16 @@ def claim_tuple[
     table: Pointer[UInt32, MutUntrackedOrigin],
     control: Pointer[UInt32, MutUntrackedOrigin],
     occupied_slots_offset: Int = 0,
+    partition: UInt32 = 0,
 ) -> UInt32:
     var capacity = UInt32(metadata[unsafe_offset=3])
     var limit = UInt32(metadata[unsafe_offset=4])
-    var slot = tuple_hash[translated](
+    var hashed = tuple_hash[translated](
         metadata, row, k0, k1, k2, k3, b0, b1, b2, b3
-    ) & (capacity - 1)
+    )
+    if ((hashed >> 24) & (partition >> 8)) != (partition & 255):
+        return GROUP_PARTITION_SKIP
+    var slot = hashed & (capacity - 1)
     var probes = UInt32(0)
     while probes < capacity:
         if Atomic[UInt32].load(control.unsafe_offset(1)):
@@ -406,6 +411,7 @@ def claim_general_tuple[
     control: Pointer[UInt32, MutUntrackedOrigin],
     record_offset: Int,
     window_base: UInt32,
+    partition: UInt32 = 0,
 ) -> UInt32:
     # A segmented scan can encounter a winner from an earlier native
     # window. Its canonical words remain available after that dispatch.
@@ -429,5 +435,17 @@ def claim_general_tuple[
         )
     else:
         return claim_tuple[translated](
-            metadata, row, k0, k1, k2, k3, b0, b1, b2, b3, table, control
+            metadata,
+            row,
+            k0,
+            k1,
+            k2,
+            k3,
+            b0,
+            b1,
+            b2,
+            b3,
+            table,
+            control,
+            partition=partition,
         )
