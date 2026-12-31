@@ -1,5 +1,6 @@
 """Gregorian components of physical days and naive timestamp ticks."""
 from max.gpu import global_idx
+from .wall_clock import _offset
 from std.memory import Pointer, bitcast
 from dataframe.time.calendar import (
     civil_from_days,
@@ -45,7 +46,44 @@ def date_part(
     var row = global_idx.x
     if row >= Int(rows):
         return
+    _write_part(values[unsafe_offset=row], row, part, per_second, output)
+
+
+def zoned_date_part(
+    values: Pointer[Int64, UntrackedOrigin[mut=False]],
+    table: Pointer[Int64, UntrackedOrigin[mut=False]],
+    rows: UInt32,
+    part: Int32,
+    rate: Int64,
+    base: UInt32,
+    transitions: UInt32,
+    output: Pointer[Int64, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
     var ticks = values[unsafe_offset=row]
+    # Only null payloads can be outside the host-checked range. Ignore
+    # those before adding a UTC offset or calculating a calendar field.
+    var margin = rate * 172800
+    if ticks <= Int64.min + margin or ticks >= Int64.max - margin:
+        output[unsafe_offset=row] = 0
+        return
+    var offset = _offset(table, Int(base), Int(transitions), ticks // rate)
+    if offset == Int64.max:
+        output[unsafe_offset=row] = 0
+        return
+    _write_part(ticks + offset * rate, row, part, rate, output)
+
+
+@always_inline
+def _write_part(
+    ticks: Int64,
+    row: Int,
+    part: Int32,
+    per_second: Int64,
+    output: Pointer[Int64, MutUntrackedOrigin],
+):
     if part == DT_REPLACE:
         var civil = civil_from_days(ticks)
         var year = civil[0]

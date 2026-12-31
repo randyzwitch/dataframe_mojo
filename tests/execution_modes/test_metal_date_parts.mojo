@@ -113,7 +113,9 @@ def test_metal_naive_datetime_fields_negative_and_fractional_seconds() raises:
         var zoned = DataFrame(
             [values.with_dtype(DataType.datetime(unit, "UTC"))]
         )
-        assert_true(not plan_date_part(zoned.lazy().select(dt.hour())))
+        var utc = zoned.lazy().select(dt.hour())
+        assert_true(Bool(plan_date_part(utc)))
+        assert_true(execute_date_part(utc)[0].equals(utc.collect(engine="cpu")))
 
 
 # requires: metal
@@ -772,3 +774,113 @@ def test_metal_reinterpret_zoned_instants_and_drop_zone() raises:
         assert_true(drop.collect(accelerator=runtime).equals(result[0]))
         drop._plan._device_memory_limit = -1
         assert_true(execute_date_part(drop)[0].equals(result[0]))
+
+
+# requires: metal
+def test_metal_zoned_date_fields_across_transitions() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var dt = col("t").dt()
+    var fields = [
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.quarter(),
+        dt.weekday(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        dt.millisecond(),
+        dt.microsecond(),
+        dt.nanosecond(),
+        dt.date(),
+        dt.time(),
+        dt.week(),
+        dt.iso_year(),
+        dt.ordinal_day(),
+        dt.days_in_month(),
+        dt.is_leap_year(),
+        dt.century(),
+        dt.millennium(),
+    ]
+    for unit in ["ms", "us", "ns"]:
+        var rate = DataType.datetime(unit).per_second()
+        var ticks = List[Int64]()
+        var valid = List[Bool]()
+        ticks.append(0)
+        valid.append(True)
+        # Include the last tick before the spring jump, both occurrences
+        # of 01:30 in autumn, and a date beyond stored TZif transitions.
+        for second in [
+            -1,
+            0,
+            1710054000,
+            1730611800,
+            1730613600,
+            1730615400,
+            4150182600,
+        ]:
+            for delta in [-1, 0, 1]:
+                ticks.append(Int64(second) * rate + Int64(delta))
+                valid.append(True)
+        ticks.append(Int64.min)
+        valid.append(False)
+        var series = Series("t", Column[Int64](ticks^, valid^)).slice(1, 22)
+        for zone in [
+            "America/New_York",
+            "Australia/Lord_Howe",
+            "+05:45",
+            "UTC",
+        ]:
+            var frame = DataFrame(
+                [series.with_dtype(DataType.datetime(unit, zone))]
+            )
+            for i in range(len(fields)):
+                var query = frame.lazy().select(fields[i].alias("part"))
+                assert_true(Bool(plan_date_part(query)))
+                var result = execute_date_part(query, i % 2 == 0)[0].copy()
+                var oracle = query.collect(engine="cpu")
+                assert_true(
+                    result.equals(oracle), zone + " " + unit + " " + String(i)
+                )
+                assert_equal(
+                    result.column("part").dtype(), oracle.column("part").dtype()
+                )
+                assert_true(result.item(21, "part").is_null())
+            if zone == "America/New_York":
+                var hour = frame.lazy().select(dt.hour().alias("h"))
+                var profile = hour.profile(accelerator=runtime)
+                var last = profile[1].height() - 1
+                assert_equal(
+                    profile[1].item(last, "result_device").string(), "metal"
+                )
+                assert_equal(
+                    profile[1].item(last, "gpu_completed_launches").int64(),
+                    Int64(1),
+                )
+                # UTC midnight on Jan 1, 1970 was still Dec 31 in New York.
+                var year = execute_date_part(frame.lazy().select(dt.year()))[
+                    0
+                ].copy()
+                assert_equal(year.item(4, "t").int64(), Int64(1969))
+                for j in [6, 10, 16]:
+                    assert_equal(profile[0].item(j, "h").int64(), Int64(1))
+                assert_equal(profile[0].item(7, "h").int64(), Int64(3))
+                hour._plan._device_memory_limit = 1
+                with assert_raises(contains="memory budget"):
+                    _ = execute_date_part(hour)
+                assert_true(
+                    hour.collect(accelerator=runtime).equals(profile[0])
+                )
+            var empty = frame.clear().lazy().select(dt.date())
+            assert_true(
+                execute_date_part(empty)[0].equals(empty.collect(engine="cpu"))
+            )
+    for outside in [Int64.min, Int64.max]:
+        var extreme = Series("t", Column[Int64]([outside])).with_dtype(
+            DataType.datetime("ns", "America/New_York")
+        )
+        assert_true(
+            not plan_date_part(DataFrame([extreme^]).lazy().select(dt.hour()))
+        )
