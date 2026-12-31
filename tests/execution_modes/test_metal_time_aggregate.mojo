@@ -86,12 +86,9 @@ def test_metal_time_aggregate_limits_and_declines() raises:
     var q = empty.lazy().rolling("t", "2ms").agg(v.sum())
     assert_true(Bool(plan_time_aggregate(q)))
     assert_equal(execute_time_aggregate(q)[0].height(), 0)
-    assert_false(
-        Bool(
-            plan_time_aggregate(
-                frame.lazy().rolling("t", "2ms", offset="0ms").agg(v.sum())
-            )
-        )
+    var forward = frame.lazy().rolling("t", "2ms", offset="0ms").agg(v.sum())
+    assert_true(
+        execute_time_aggregate(forward)[0].equals(forward.collect(engine="cpu"))
     )
     assert_false(
         Bool(
@@ -138,7 +135,9 @@ def test_metal_rolling_expr_single_projection_alias_and_declines() raises:
     var other = frame.lazy().select(
         x.sum().rolling(col("t"), "2ms", offset="0ms")
     )
-    assert_false(Bool(plan_time_aggregate(other)))
+    assert_true(
+        execute_time_aggregate(other)[0].equals(other.collect(engine="cpu"))
+    )
     var computed = frame.lazy().select((x + 1).sum().rolling(col("t"), "2ms"))
     assert_false(Bool(plan_time_aggregate(computed)))
 
@@ -843,3 +842,141 @@ def test_metal_dynamic_window_pages() raises:
     small._plan._device_memory_limit = 48
     with assert_raises(contains="budget"):
         _ = execute_time_aggregate(small)
+
+
+# requires: metal
+def test_metal_rolling_window_ranges() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var base = _clock_frame()
+    var frame = DataFrame(
+        [
+            base.column("t"),
+            base.column("v"),
+            Series("g", Column[Int32]([2, 1, 1, 2, 2, 1])),
+            Series(
+                "event",
+                Column[Int64](
+                    [70, -5000000000, 10000000000, -8, 0, 3],
+                    [True, True, True, False, False, True],
+                ),
+            ).with_dtype(DataType.duration("ns")),
+        ]
+    )
+    var v = col("v")
+    var fields: List[Expr] = [
+        v.sum().alias("total"),
+        v.sum(min_count=2).alias("two"),
+        v.mean().alias("avg"),
+        v.min().alias("low"),
+        v.max().alias("high"),
+        col("event").max().alias("latest"),
+    ]
+    var shuffled = frame.take([4, 2, 5, 1, 3, 0])
+    for closed in ["left", "right", "none", "both"]:
+        for offset in ["0ms", "-1ms", "2ms", "-20ms"]:
+            var q = (
+                frame.lazy()
+                .rolling("t", "2ms", offset=offset, closed=closed)
+                .agg(fields)
+            )
+            assert_true(Bool(plan_time_aggregate(q)))
+            var expected = q.collect(engine="cpu")
+            for mapped in [False, True]:
+                assert_true(
+                    execute_time_aggregate(q, mapped)[0].equals(expected),
+                    closed + offset,
+                )
+            var reverse = (
+                shuffled.lazy()
+                .rolling("t", "2ms", offset=offset, closed=closed)
+                .agg(fields)
+            )
+            var got = execute_time_aggregate(reverse)[0].copy()
+            assert_true(got.column("t").equals(shuffled.column("t")))
+            assert_true(
+                got.equals(reverse.collect(engine="cpu")), closed + offset
+            )
+            var expr = (
+                v.mean()
+                .rolling("t", "2ms", offset=offset, closed=closed)
+                .alias("m")
+            )
+            var projection = frame.lazy().select(expr)
+            var actual, stats = projection.profile(accelerator=runtime)
+            assert_true(actual.equals(projection.collect(engine="cpu")))
+            assert_equal(
+                stats.item(stats.height() - 1, "result_device").string(),
+                "metal",
+            )
+            assert_false(
+                Bool(plan_time_aggregate(shuffled.lazy().select(expr)))
+            )
+    var grouped = (
+        shuffled.lazy()
+        .rolling("t", "2ms", offset="-1ms", group_by="g")
+        .agg(fields)
+    )
+    assert_true(
+        execute_time_aggregate(grouped)[0].equals(grouped.collect(engine="cpu"))
+    )
+    var empty = (
+        frame.clear().lazy().rolling("t", "2ms", offset="0ms").agg(fields)
+    )
+    assert_true(
+        execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
+    )
+    var limited = shuffled.lazy().rolling("t", "4ms", offset="-1ms").agg(fields)
+    var result, report = limited.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=80)
+    )
+    assert_true(result.equals(limited.collect(engine="cpu")))
+    var last = report.height() - 1
+    assert_equal(report.item(last, "result_device").string(), "metal")
+    assert_true(
+        report.item(last, "gpu_completed_launches").int64() > Int64(len(fields))
+    )
+    assert_true(report.item(last, "peak_reserved_bytes").int64() <= 80)
+    for autumn in [True, False]:
+        var day = Int64(1730606400 if autumn else 1710046800)
+        var ticks = List[Int64]()
+        for seconds in [-86400, 0, 5400, 9000, 86400, 172800]:
+            ticks.append((day + Int64(seconds)) * 1000)
+        var local = DataFrame(
+            [
+                Series("t", Column[Int64](ticks^)).with_dtype(
+                    DataType.datetime("ms", "America/New_York")
+                ),
+                base.column("v"),
+                frame.column("event"),
+            ]
+        )
+        for offset in ["0d", "-1d", "-1mo"]:
+            var q = (
+                local.lazy()
+                .rolling("t", "2d", offset=offset, closed="both")
+                .agg(fields)
+            )
+            assert_true(
+                execute_time_aggregate(q)[0].equals(q.collect(engine="cpu"))
+            )
+    var month = DataFrame(
+        [
+            Series(
+                "t", Column[Int64]([19751, 19752, 19753, 19781, 19782, 19812])
+            ).with_dtype(DataType.DATE),
+            base.column("v"),
+            frame.column("event"),
+        ]
+    )
+    for offset in ["-1mo", "-2mo", "1d"]:
+        var q = (
+            month.lazy()
+            .rolling("t", "1mo", offset=offset, closed="both")
+            .agg(fields)
+        )
+        assert_true(
+            execute_time_aggregate(q)[0].equals(q.collect(engine="cpu"))
+        )

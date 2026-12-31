@@ -2362,6 +2362,23 @@ def check_partitions() raises -> Int:
         "rolling_totals", observations.lazy().rolling("t", "2d").agg(x.sum())
     )
     fails += check(
+        "rolling_forward",
+        observations.lazy()
+        .rolling("t", "2d", offset="0d", closed="left")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "rolling_shifted_expr",
+        observations.lazy().select(x.mean().rolling("t", "2d", offset="-1d")),
+    )
+    fails += check(
+        "rolling_unsorted",
+        observations.take([2, 0, 1, 4, 3])
+        .lazy()
+        .rolling("t", "2d", offset="1d", closed="both")
+        .agg(x.max()),
+    )
+    fails += check(
         "rolling_frame",
         observations.lazy()
         .rolling("t", "2d", closed="both", group_by=None)
