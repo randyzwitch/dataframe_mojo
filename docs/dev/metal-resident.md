@@ -443,8 +443,9 @@ Simple numeric filters run inside the group scan. For other supported
 resident filters, including string and binary matches and null tests, Metal
 computes a selection once and reuses it if the group table grows. For
 example, `snapshot.filter(col("city").str().starts_with("San")).group_by("store").agg(col("sales").sum())`
-groups only matching rows. Allow four bytes per row for each live predicate
-mask in addition to the table and predicate metadata. If a later table
+groups only matching rows. On SIMD32 devices each live mask uses one
+bit per row, rounded up to a whole 32-bit word. Other devices use four
+bytes per row per mask. Budget separately for the table and predicate metadata. If a later table
 reservation fails, the query releases the masks and the snapshot stays usable.
 
 Use sums, means, extrema, counts, null counts,

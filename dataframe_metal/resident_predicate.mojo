@@ -528,8 +528,8 @@ def enqueue_resident_mask[
     return ResidentMask(stages^, flags^)
 
 
-struct SummarySelection(Movable):
-    """Retain one full-width selection across scans, retries and queue drains."""
+struct SummarySelection[packed: Bool = False](Movable):
+    """Retain one selection across scans, retries and queue drains."""
 
     var dummy: _NativeReservation
     var bits: DeviceBuffer[DType.uint8]
@@ -550,7 +550,7 @@ struct SummarySelection(Movable):
         var inputs = List[NumericView]()
         for name in plan.inputs:
             inputs.append(resident_view(columns[name], bits))
-        var mask = enqueue_resident_mask(
+        var mask = enqueue_resident_mask[Self.packed](
             ctx,
             scope,
             plan,
