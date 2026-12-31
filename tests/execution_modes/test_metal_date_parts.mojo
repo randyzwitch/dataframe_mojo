@@ -382,7 +382,7 @@ def test_metal_month_edges_preserve_date_and_datetime_time() raises:
         ]
     )
     assert_true(
-        not plan_date_part(zoned.lazy().select(col("t").dt().month_start()))
+        Bool(plan_date_part(zoned.lazy().select(col("t").dt().month_start())))
     )
 
     var extremes = DataFrame(
@@ -803,6 +803,8 @@ def test_metal_zoned_date_fields_across_transitions() raises:
         dt.is_leap_year(),
         dt.century(),
         dt.millennium(),
+        dt.month_start(),
+        dt.month_end(),
     ]
     for unit in ["ms", "us", "ns"]:
         var rate = DataType.datetime(unit).per_second()
@@ -884,3 +886,71 @@ def test_metal_zoned_date_fields_across_transitions() raises:
         assert_true(
             not plan_date_part(DataFrame([extreme^]).lazy().select(dt.hour()))
         )
+
+
+# requires: metal
+def test_metal_zoned_month_boundaries_resolve_gaps_and_folds() raises:
+    from tests.support.metal_outcomes import require_metal, same_outcome
+
+    var runtime = require_metal()
+    var dt = col("t").dt()
+    # UTC seconds, with a nonzero fraction added below. Both occurrences
+    # of Nov 1 01:30 are preserved. Nov 8 realigns to standard time.
+    # Berlin's missing 02:30 uses the later saving (original in winter).
+    # Lord Howe's missing 02:15 advances by its original half-hour saving.
+    var inputs: List[Int64] = [
+        1604208600,
+        1604212200,
+        1604817000,
+        1710466200,
+        1696432500,
+    ]
+    var expected: List[Int64] = [
+        1604208600,
+        1604212200,
+        1604212200,
+        1711845000,
+        1696088700,
+    ]
+    for unit in ["ms", "us", "ns"]:
+        for i in range(len(inputs)):
+            var name = String("America/New_York")
+            if i == 3:
+                name = "Europe/Berlin"
+            elif i == 4:
+                name = "Australia/Lord_Howe"
+            var dtype = DataType.datetime(unit, name)
+            var rate = dtype.per_second()
+            var series = Series(
+                "t", Column[Int64]([inputs[i] * rate + 123])
+            ).with_dtype(dtype)
+            var frame = DataFrame([series^])
+            var query = frame.lazy().select(
+                (dt.month_end() if i == 3 else dt.month_start()).alias("d")
+            )
+            var result = execute_date_part(query)[0].copy()
+            assert_true(result.equals(query.collect(engine="cpu")))
+            assert_equal(result.column("d").dtype(), dtype)
+            assert_equal(
+                result.column("d").with_dtype(DataType.INT64).int64().value(0),
+                expected[i] * rate + 123,
+            )
+            var profile = query.profile(accelerator=runtime)
+            assert_equal(
+                profile[1]
+                .item(profile[1].height() - 1, "result_device")
+                .string(),
+                "metal",
+            )
+            query._plan._device_memory_limit = 1
+            with assert_raises(contains="memory budget"):
+                _ = execute_date_part(query)
+    # Kiritimati skipped Dec 31, 1994. An hour's probe still lands
+    # inside the gap, so the CPU adjudicates the localization error.
+    var skipped = Series("t", Column[Int64]([787960800000])).with_dtype(
+        DataType.datetime("ms", "Pacific/Kiritimati")
+    )
+    var gap = DataFrame([skipped^]).lazy().select(dt.month_end())
+    with assert_raises(contains="could not localize"):
+        _ = execute_date_part(gap)
+    same_outcome(gap)

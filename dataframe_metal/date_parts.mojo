@@ -254,11 +254,13 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
     elif not dtype.is_datetime():
         return None
     elif dtype.time_zone():
-        # These operations produce another instant and require localizing
-        # the shifted wall time, including gap and fold adjudication.
-        if root.op in [DT_MONTH_START, DT_MONTH_END]:
-            return None
-        var rules = zone_ranges(source, "", "", source_only=True)
+        var rules = zone_ranges(
+            source,
+            "",
+            "",
+            source_only=True,
+            month_shift=root.op in [DT_MONTH_START, DT_MONTH_END],
+        )
         if not rules:
             return None
         return DatePartPlan(
@@ -357,6 +359,9 @@ def execute_date_part(
                 scope.enqueue_upload(
                     ctx, table.value(), zone.table.unsafe_ptr()
                 )
+                var fields = (
+                    4 if plan.part in [DT_MONTH_START, DT_MONTH_END] else 2
+                )
                 ctx.enqueue_function[zoned_date_part](
                     input.values().create_sub_buffer[DType.int64](
                         input.value_offset, rows
@@ -366,7 +371,7 @@ def execute_date_part(
                     Int32(plan.part),
                     rate,
                     UInt32(zone.candidates),
-                    UInt32((entries - zone.candidates) // 2),
+                    UInt32((entries - zone.candidates) // fields),
                     output,
                     grid_dim=(rows + 255) // 256,
                     block_dim=256,
@@ -436,6 +441,12 @@ def execute_date_part(
         elif plan.part in [DT_MONTH_START, DT_MONTH_END]:
             for i in range(rows):
                 if not c._valid(i):
+                    continue
+                if plan.zone:
+                    if values[i] == Int64.max:
+                        raise data_fault(
+                            "could not localize a shifted datetime"
+                        )
                     continue
                 var before = c._get(i)
                 if (plan.part == DT_MONTH_START and values[i] > before) or (
