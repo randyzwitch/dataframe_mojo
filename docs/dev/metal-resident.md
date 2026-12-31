@@ -423,6 +423,13 @@ An out-of-range code in a selected group raises an error.
 Key equality uses the physical storage of the column. This does not
 enable arithmetic on categorical codes or temporal ticks. The numeric
 group planner accepts up to four distinct Int32, Int64 or Float32 measures.
+
+Measures can include supported conditional expressions and casts. For
+example, `when(col("units") > 0).then(col("sales") + 1).otherwise(0).sum()`
+evaluates the addition only for positive quantities. A checked overflow in
+a selected branch raises. A non-strict cast produces a null for an invalid
+value, so `count()` skips it and `null_count()` includes it.
+
 Simple numeric filters run inside the group scan. For other supported
 resident filters, including string and binary matches and null tests, Metal
 computes a selection once and reuses it if the group table grows. For
