@@ -2497,6 +2497,18 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check(
+        "bucket_rolling_months",
+        observations.lazy()
+        .group_by_dynamic("t", "1mo", period="2mo")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "bucket_rolling_days",
+        zoned_observations.lazy()
+        .group_by_dynamic("t", "1d", period="2d", label="right")
+        .agg(x.mean()),
+    )
+    fails += check(
         "bucket_overlap",
         observations.lazy()
         .group_by_dynamic("t", "1d", period="3d")
