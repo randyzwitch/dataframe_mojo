@@ -206,7 +206,7 @@ limits apply to the underlying tests. Simple conjunctions intersect
 each text result with one selection buffer. A nested Boolean expression
 reuses buffers when a subexpression has been consumed. For instance,
 `(a | b) | c` needs two buffers, and `a | (b | c)` needs three.
-On SIMD32, packed page gathers and windowed summaries use one bit per
+On SIMD32, packed page gathers and masked summaries use one bit per
 row in each live buffer. Unpacked masks use four bytes per row. Preflight
 counts all descriptors and the maximum number of live buffers before
 the first launch. An unsupported resident request raises an error
@@ -340,8 +340,8 @@ the host.
 
 Direct counts share these windows. A null count of a supported computed
 expression subtracts its valid count from the selected row count.
-On SIMD32, mixed summaries share one selection for up to 4,194,304
-rows per window even without an explicit memory limit. Text can filter the numeric fields
+Without a memory limit, mixed summaries
+share one selection for the entire call. Text can filter the numeric fields
 but cannot be a numeric measure itself.
 
 Both forms also accept a supported numeric `predicate` on a summary-compatible column. A single

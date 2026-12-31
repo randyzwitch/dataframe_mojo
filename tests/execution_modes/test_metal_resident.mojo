@@ -2495,11 +2495,11 @@ def test_metal_resident_mixed_summary_windows() raises:
 
 # requires: metal
 def test_metal_resident_windowed_float_proof() raises:
-    var values = List[Float32](length=65567, fill=0)
+    var values = List[Float32](length=8193, fill=0)
     # Each window's sum is exact in Float64. The combined exponent
     # range cannot prove CPU accumulation order safe.
     values[0] = 1e25
-    values[65566] = 1
+    values[8192] = 1
     var frame = DataFrame(
         [
             Series("f", Column[Float32](values^)),
@@ -2508,6 +2508,36 @@ def test_metal_resident_windowed_float_proof() raises:
     var live = ResidentFrame(frame).memory_info().live_reserved
     var base = ResidentFrame(frame, memory_limit_bytes=live + 8192)
     var view = base.filter(col("f").is_not_null())
+    with assert_raises(contains="accumulation order"):
+        _ = view.select(col("f").mean())
+    assert_equal(base.memory_info().live_reserved, live)
+    assert_equal(
+        view.select(col("f").count()).item(0, "f").int64(), Int64(8193)
+    )
+
+
+# requires: metal
+def test_metal_resident_bitmap_float_proof() raises:
+    from dataframe import StringColumn
+
+    var values = List[Float32](length=65567, fill=0)
+    # Each window's sum is exact in Float64. The combined exponent
+    # range cannot prove CPU accumulation order safe.
+    values[0] = 1e25
+    values[65566] = 1
+    var frame = DataFrame(
+        [
+            # A directory predicate requires a selection even when the
+            # Float32 column itself has no validity bitmap.
+            Series(
+                "s", StringColumn(List[String](length=65567, fill=String("")))
+            ),
+            Series("f", Column[Float32](values^)),
+        ]
+    )
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    var base = ResidentFrame(frame, memory_limit_bytes=live + 8192)
+    var view = base.filter(col("s").is_not_null())
     with assert_raises(contains="accumulation order"):
         _ = view.select(col("f").mean())
     assert_equal(base.memory_info().live_reserved, live)
@@ -2523,15 +2553,15 @@ def test_metal_resident_numeric_bitmap_boundaries() raises:
 
     var labels = List[String]()
     var valid = List[Bool]()
-    var numbers = List[Int32]()
+    var numbers = List[Int64]()
     for i in range(32780):
         labels.append("x" if i % 3 == 0 else "y")
         valid.append(i % 7 != 1)
-        numbers.append(Int32(i % 17 - 9))
+        numbers.append(Int64(i % 17 - 9))
     var frame = DataFrame(
         [
             Series("s", StringColumn(labels^, valid)),
-            Series("__resident_mask", Column[Int32](numbers^, valid)),
+            Series("__resident_mask", Column[Int64](numbers^, valid)),
         ]
     ).slice(3, 32771)
     var x = col("__resident_mask")
