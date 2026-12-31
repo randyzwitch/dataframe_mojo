@@ -2479,6 +2479,31 @@ def check_partitions() raises -> Int:
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
     )
+    var zoned_observations = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        1710046800000,
+                        1710054000000,
+                        1710129599999,
+                        1710129600000,
+                        1710129600001,
+                    ]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            observations.column("x"),
+        ]
+    )
+    fails += check(
+        "bucket_zoned_day",
+        zoned_observations.lazy().group_by_dynamic("t", "1d").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_calendar_month",
+        observations.lazy().group_by_dynamic("t", "1mo").agg(x.mean()),
+    )
     fails += check(
         "bucket_sum",
         observations.lazy().group_by_dynamic("t", "2d").agg(x.sum()),
