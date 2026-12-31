@@ -591,6 +591,39 @@ def check_analytics() raises -> Int:
             Series("v", Column[Int32]([4, 7, 9, 10])),
         ]
     )
+    var floating_left = DataFrame(
+        [Series("k", Column[Float64]([0, 1.25, -2, 0.25]))]
+    )
+    var floating_right = DataFrame(
+        [
+            Series("k", Column[Float64]([1.5, -2, 0.5])),
+            Series("id", Column[Int32]([9, 8, 7])),
+        ]
+    )
+    fails += check(
+        "asof_floating_nearest",
+        floating_left.lazy().join_asof(
+            floating_right.lazy(),
+            on="k",
+            strategy="nearest",
+            tolerance=Float64(0.25),
+        ),
+    )
+    var large_ticks = DataFrame(
+        [Series("k", Column[UInt64]([0, UInt64.max - 1]))]
+    )
+    var ticks_right = DataFrame(
+        [
+            Series("k", Column[UInt64]([0, UInt64.max])),
+            Series("id", Column[Int32]([7, 9])),
+        ]
+    )
+    fails += check(
+        "asof_unsigned_forward",
+        large_ticks.lazy().join_asof(
+            ticks_right.lazy(), on="k", strategy="forward", tolerance=1
+        ),
+    )
     fails += check("asof", times.lazy().join_asof(timed.lazy(), on="t"))
     fails += check(
         "asof_forward",
@@ -1655,6 +1688,30 @@ def check_partitions() raises -> Int:
             Series("y", Column[UInt64]([UInt64.max, 4, 3, 4, 2])),
             Series("z", Column[Float32]([1.125, 1.375, -2, 6, 1.375])),
         ]
+    )
+    var ny = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        1710000000000,
+                        1710001800000,
+                        1710003600000,
+                        1710007200000,
+                        1710086400000,
+                    ]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            observations.column("x"),
+        ]
+    )
+    fails += check("local_day", ny.lazy().select(x.rolling_sum_by("t", "1d")))
+    fails += check(
+        "elapsed_day", ny.lazy().select(x.rolling_sum_by("t", "24h"))
+    )
+    fails += check(
+        "local_month", ny.lazy().select(x.rolling_median_by("t", "1mo"))
     )
     fails += check(
         "double_window_min", quotes_window.lazy().select(x.rolling_min(3, 1))
@@ -3209,6 +3266,23 @@ def check_public_forms() raises -> Int:
     fails += check(
         "rolling_float_sum_alias",
         readings.lazy().select(col("f").rolling_sum(3, 1).alias("total")),
+    )
+    var wide_samples = List[Float16]()
+    for row in range(521):
+        wide_samples.append(Float16(row % 37 - 18) * Float16(0.25))
+    var wide_wave = DataFrame([Series("h", Column[Float16](wide_samples^))])
+    fails += check(
+        "rolling_wide_half",
+        wide_wave.lazy().select_exprs(
+            [
+                col("h").rolling_sum(256, 1, center=True).alias("s"),
+                col("h").rolling_mean(256, 19, center=True).alias("m"),
+            ]
+        ),
+    )
+    fails += check(
+        "rolling_wide_double",
+        readings.lazy().select(col("d").rolling_mean(4096, 1)),
     )
     fails += check(
         "rolling_float_mean",
