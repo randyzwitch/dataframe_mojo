@@ -1396,6 +1396,10 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check("date_truncate", weeks.lazy().select(x.dt().truncate("1w")))
+    fails += check("date_round_month", weeks.lazy().select(x.dt().round("1mo")))
+    fails += check(
+        "time_round_quarter", buckets.lazy().select(x.dt().round("1q"))
+    )
     fails += check("date_round", weeks.lazy().select(x.dt().round("1w")))
     fails += check(
         "time_truncate", buckets.lazy().select(x.dt().truncate("15m"))
