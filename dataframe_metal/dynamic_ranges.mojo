@@ -1,4 +1,4 @@
-"""Bounded integer reductions for dynamic windows with independent endpoints."""
+"""Bounded integer reductions for dynamic and rolling time ranges."""
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import COL, SUM, MIN, MAX, MEAN
@@ -7,6 +7,11 @@ from dataframe.time.temporal import parse_interval, zone_of
 from dataframe.time.timezone import TimeZone
 from dataframe.time.windows import (
     closed_sides,
+    check_time_index,
+    sort_time_groups,
+    positive_period,
+    search_time,
+    negate_period,
     shift_time,
     truncate_time,
     _position,
@@ -25,6 +30,7 @@ struct DynamicRanges(Copyable, Movable):
     var labels: Series
     var pairs: List[UInt32]
     var key: String
+    var order: List[Int]
 
 
 def _fixed(text: String, dtype: DataType) raises -> Bool:
@@ -54,6 +60,116 @@ def _calendar_start(
     var text = String("-") if k < 0 else String()
     text += String(amount * scale) + unit
     return shift_time(origin, dtype, text, zone)
+
+
+def _range_fields(
+    region: LazyFrame, frame: DataFrame, time: Series, mut key: String
+) raises -> Bool:
+    ref root = region._plan._nodes[1]
+    var names: List[String] = [time.name()]
+    for expr in root.exprs:
+        if (
+            len(expr._nodes) != 2
+            or expr._nodes[0].op != COL
+            or expr._name in names
+        ):
+            return False
+        ref top = expr._nodes[1]
+        ref field = expr._nodes[0].text
+        if (
+            top.left != 0
+            or top.right >= 0
+            or top.op not in [SUM, MIN, MAX, MEAN]
+            or (top.op == SUM and top.min_count < 0)
+            or field not in frame.columns()
+        ):
+            return False
+        var values = frame.column(field)
+        if (
+            (
+                values.dtype() != DataType.INT32
+                and not (
+                    top.op in [MIN, MAX]
+                    and (
+                        values.dtype() == DataType.INT64
+                        or values.dtype().is_temporal()
+                    )
+                )
+            )
+            or values.is_chunked()
+            or (len(values) and not _physical_predicate_buffers(values))
+        ):
+            return False
+        names.append(expr._name.copy())
+        key += ":" + String(top.op) + "/" + String(top.min_count)
+        if values.dtype() != DataType.INT32:
+            key += "/" + values.dtype().name()
+    return True
+
+
+def plan_rolling_ranges(
+    region: LazyFrame, frame: DataFrame, time: Series
+) raises -> Optional[DynamicRanges]:
+    """Keep labels in input order while reducing over stable time order."""
+    ref root = region._plan._nodes[1]
+    var dtype = time.dtype()
+    if (
+        root.window_label() != "datapoint"
+        or not (dtype.is_date() or dtype.is_datetime())
+        or time.is_chunked()
+        or len(time) > 65536
+        or (len(time) and not _physical_predicate_buffers(time))
+    ):
+        return None
+    ref period = root.window_period()
+    ref offset = root.window_offset()
+    var key = (
+        String("rolling_ranges:v1:")
+        + dtype.name()
+        + ":"
+        + period
+        + ":"
+        + offset
+        + ":"
+        + root.window_closed()
+    )
+    if not _range_fields(region, frame, time, key):
+        return None
+    positive_period(period)
+    _ = parse_interval(offset)
+    var sides = closed_sides(root.window_closed())
+    var zone = zone_of(dtype)
+    var trailing = offset == negate_period(period)
+    var ids = List[Int](capacity=len(time))
+    for i in range(len(time)):
+        ids.append(i)
+    var groups: List[List[Int]] = [ids^]
+    var ordered = check_time_index(time, groups)
+    if not ordered:
+        sort_time_groups(time, groups)
+        key += ":reordered"
+    var pairs = List[UInt32](capacity=len(time) * 2)
+    ref clock = time._data[Column[Int64]]
+    var visits = 0
+    for row in range(len(time)):
+        var tick = clock._get(row)
+        var start = shift_time(tick, dtype, offset, zone)
+        # As in the CPU time-window sink, subtraction and addition of
+        # calendar months need not be inverses at the end of a month.
+        var end = tick if trailing else shift_time(start, dtype, period, zone)
+        var lo = search_time(clock, groups[0], start, not sides[0])
+        var hi = search_time(clock, groups[0], end, sides[1])
+        if hi < lo:
+            return None
+        visits += hi - lo
+        if visits > 32000000:
+            return None
+        pairs.append(UInt32(lo))
+        pairs.append(UInt32(hi))
+    var order = List[Int]()
+    if not ordered:
+        order = groups.pop()
+    return DynamicRanges(time.copy(), pairs^, key^, order^)
 
 
 def plan_dynamic_ranges(
@@ -90,7 +206,6 @@ def plan_dynamic_ranges(
     ):
         return None
     var sides = closed_sides(root.window_closed())
-    var names: List[String] = [time.name()]
     var key = (
         String("dynamic_ranges:v1:")
         + dtype.name()
@@ -105,43 +220,8 @@ def plan_dynamic_ranges(
         + ":"
         + label
     )
-    for expr in root.exprs:
-        if (
-            len(expr._nodes) != 2
-            or expr._nodes[0].op != COL
-            or expr._name in names
-        ):
-            return None
-        ref top = expr._nodes[1]
-        ref field = expr._nodes[0].text
-        if (
-            top.left != 0
-            or top.right >= 0
-            or top.op not in [SUM, MIN, MAX, MEAN]
-            or (top.op == SUM and top.min_count < 0)
-            or field not in frame.columns()
-        ):
-            return None
-        var values = frame.column(field)
-        if (
-            (
-                values.dtype() != DataType.INT32
-                and not (
-                    top.op in [MIN, MAX]
-                    and (
-                        values.dtype() == DataType.INT64
-                        or values.dtype().is_temporal()
-                    )
-                )
-            )
-            or values.is_chunked()
-            or (len(values) and not _physical_predicate_buffers(values))
-        ):
-            return None
-        names.append(expr._name.copy())
-        key += ":" + String(top.op) + "/" + String(top.min_count)
-        if values.dtype() != DataType.INT32:
-            key += "/" + values.dtype().name()
+    if not _range_fields(region, frame, time, key):
+        return None
     var labels = List[Int64]()
     var pairs = List[UInt32]()
     if len(time):
@@ -232,10 +312,6 @@ def plan_dynamic_ranges(
                 clock._ptr(), low, len(time), end + Int64(sides[1])
             )
             if low < high:
-                # The page uploader slices through its last endpoint.
-                # Decline if local time adjustments move that end back.
-                if pairs and high < Int(pairs[len(pairs) - 1]):
-                    return None
                 pairs_read += high - low
                 if pairs_read > 32000000 or len(labels) >= 65536:
                     return None
@@ -251,6 +327,7 @@ def plan_dynamic_ranges(
         Series(time.name(), Column[Int64](labels^)).with_dtype(dtype),
         pairs^,
         key^,
+        List[Int](),
     )
 
 
@@ -276,7 +353,10 @@ def _page[
         var hold = _NativeReservation(
             scope, bytes * 2 + 1, owned=bytes + 1, staging=bytes
         )
-        var piece = source.slice(lo, hi - lo)
+        # A page of empty rolling ranges still emits one reduction
+        # per input row. Bind a nonempty slice for the unused buffer.
+        var base = min(lo, len(source) - 1)
+        var piece = source.slice(base, max(1, hi - base))
         var input = _place[dtype](scope, piece, zero_copy)
         var bits = input.validity()
         var bitmap = bits.take() if bits else ctx.enqueue_create_buffer[
@@ -293,7 +373,7 @@ def _page[
                 input.values(),
                 bitmap,
                 bounds,
-                UInt32(lo),
+                UInt32(base),
                 UInt32(groups),
                 UInt64(input.value_offset),
                 UInt64(input.validity_bit_offset),
@@ -339,6 +419,8 @@ def execute_dynamic_ranges(
     ref pairs = plan.pairs
     for expr in region._plan._nodes[1].exprs:
         var source = frame.column(expr._nodes[0].text)
+        if plan.order:
+            source = source.take(plan.order)
         var logical = source.dtype()
         var wide = logical != DataType.INT32
         if logical.is_temporal():
