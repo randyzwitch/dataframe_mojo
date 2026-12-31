@@ -17,6 +17,7 @@ from .rolling_by import execute_rolling_by
 from .dynamic_ranges import (
     DynamicRanges,
     plan_dynamic_ranges,
+    plan_rolling_ranges,
     execute_dynamic_ranges,
 )
 from .rolling_by_plan import plan_rolling_by
@@ -49,10 +50,10 @@ def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
         or tree[3].op != ROLLING_AGG
     ):
         return None
-    # Accept only the complete public lowering of a direct trailing window.
+    # Accept only the complete public lowering of a direct window.
     # This excludes window expressions with a computed index or extra fields.
     var settings = split_names(tree[3].text2)
-    if len(settings) != 3 or settings[1] != negate_period(settings[0]):
+    if len(settings) != 3:
         return None
     var body = decode_nodes(tree[3].text)
     if (
@@ -63,14 +64,14 @@ def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
         return None
     var reduction = Expr(body^, expr._name.copy())
     var expected = reduction.rolling(
-        tree[0].text, settings[0], closed=settings[2]
+        tree[0].text, settings[0], offset=settings[1], closed=settings[2]
     )
     if not _same_expr(expr, expected):
         return None
     var prefix = region.copy()
     _ = prefix._plan._nodes.pop()
     var frame = prefix.rolling(
-        tree[0].text, settings[0], closed=settings[2]
+        tree[0].text, settings[0], offset=settings[1], closed=settings[2]
     ).agg(reduction)
     var planned = _plan_frame_aggregate(frame)
     if not planned:
@@ -78,6 +79,12 @@ def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
     var result = planned.take()
     var key = String("projection:") + result.key
     result.key = key^
+    if result.ranges:
+        # Expr.rolling requires sorted input. Its frame counterpart
+        # accepts an unsorted clock and restores source order.
+        if result.ranges.value().order:
+            return None
+        result.queries.append(frame^)
     result.include_index = False
     return result^
 
@@ -136,8 +143,7 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
         if values.is_chunked() or (
             values.dtype() != DataType.INT32
             and not (
-                root.kind == GROUP_BY_DYNAMIC
-                and expr._nodes[1].op in [MIN, MAX]
+                expr._nodes[1].op in [MIN, MAX]
                 and (
                     values.dtype().is_temporal()
                     or values.dtype() == DataType.INT64
@@ -315,6 +321,38 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         or root.window_batch_size() < 1
     ):
         return None
+    if root.kind == ROLLING:
+        var direct = _plan_direct_time(region)
+        if direct and region._plan.device_memory_limit() < 0:
+            return direct^
+        var input = row_scan_frame(region, 0)
+        ref name = root.window_columns()[0]
+        if name in input.columns():
+            try:
+                var ranges = plan_rolling_ranges(
+                    region, input, input.column(name)
+                )
+                if ranges:
+                    var signature = ranges.value().key.copy()
+                    return TimeAggregate(
+                        name.copy(),
+                        List[LazyFrame](),
+                        signature^,
+                        True,
+                        None,
+                        List[Int](),
+                        List[LazyFrame](),
+                        ranges^,
+                    )
+            except:
+                return direct^
+        return direct^
+    return _plan_direct_time(region)
+
+
+def _plan_direct_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
+    ref nodes = region._plan._nodes
+    ref root = nodes[1]
     ref index = root.window_columns()[0]
     var period = root.window_period().copy()
     var closed = root.window_closed().copy()
@@ -502,7 +540,7 @@ def execute_time_aggregate(
     var offered = plan_time_aggregate(region)
     if not offered:
         raise Error(
-            "Metal requires sorted trailing or tumbling timestamp windows and direct Int32 aggregates"
+            "Metal requires supported rolling or dynamic time windows and direct aggregates"
         )
     var plan = offered.take()
     var times = HandoffTimings()
@@ -558,6 +596,11 @@ def _execute_frame_time(
     region: LazyFrame, var plan: TimeAggregate, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
     if plan.ranges:
+        if not plan.include_index:
+            var projected, elapsed = execute_dynamic_ranges(
+                plan.queries[0], plan.ranges.value(), zero_copy
+            )
+            return (DataFrame([projected._columns[1].copy()]), elapsed^)
         return execute_dynamic_ranges(region, plan.ranges.value(), zero_copy)
     var times = HandoffTimings()
     var frame = row_scan_frame(region, 0)
