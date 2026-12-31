@@ -315,6 +315,8 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_resident_grouped_partition_order":
             "tests.execution_modes.test_metal_resident_group",
+        "test_metal_resident_grouped_partition_skew":
+            "tests.execution_modes.test_metal_resident_group",
         "test_metal_resident_grouped_partition_moments":
             "tests.execution_modes.test_metal_resident_group",
         "test_metal_resident_grouped_packed_predicate_budget":

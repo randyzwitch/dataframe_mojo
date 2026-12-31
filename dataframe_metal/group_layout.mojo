@@ -5,13 +5,33 @@ comptime GENERAL_GROUP_LIMIT = 65536
 comptime GENERAL_TABLE_LIMIT = GENERAL_GROUP_LIMIT * 2
 # Word 9 uses its low 32 bits for field and moment flags.
 comptime DROP_NULL_GROUP_KEYS = UInt64(1) << 32
-# Bits 40..55 encode an eight-bit mask and value for the high hash byte.
-# The low hash bits still distribute keys within a partition's table.
-comptime GROUP_PARTITION_SHIFT = 40
+# Bits 35..39 store the prefix length, bits 40..63 its right-aligned
+# value. Even the smallest table can hold all 256 distinct hash values
+# left after a full split. Different keys can still share a complete hash.
+comptime GROUP_PARTITION_SHIFT = 35
+comptime GROUP_PREFIX_BITS = 5
+comptime GROUP_PREFIX_LIMIT = 24
 comptime GROUP_PARTITION_SKIP = UInt32.max - 1
 comptime GROUP_CONTROL_WORDS = 4
 comptime GROUP_VALUE_WORDS = 32
 comptime GROUP_MOMENT_WORDS = 80
+
+
+@always_inline
+def in_group_partition(hashed: UInt32, partition: UInt32) -> Bool:
+    if not partition:
+        return True
+    var length = partition & ((1 << GROUP_PREFIX_BITS) - 1)
+    return (hashed >> (32 - length)) == (partition >> GROUP_PREFIX_BITS)
+
+
+def split_group_partition(partition: UInt32) raises -> Tuple[UInt32, UInt32]:
+    var length = partition & ((1 << GROUP_PREFIX_BITS) - 1)
+    if length >= GROUP_PREFIX_LIMIT:
+        raise Error("Resident group partition exceeds table capacity")
+    var prefix = partition >> GROUP_PREFIX_BITS
+    var left = (prefix << (GROUP_PREFIX_BITS + 1)) | (length + 1)
+    return left, left | (1 << GROUP_PREFIX_BITS)
 
 
 struct GroupLayout(Copyable, Movable):

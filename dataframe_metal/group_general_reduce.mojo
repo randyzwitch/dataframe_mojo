@@ -122,7 +122,7 @@ def scan_general_groups[
     *,
     resident: Dict[String, NumericView] = Dict[String, NumericView](),
     drop_null_keys: Bool = False,
-    partition: UInt16 = 0,
+    partition: UInt32 = 0,
 ) raises -> GroupedPartials:
     comptime if not METAL_TARGET:
         raise Error(
@@ -509,7 +509,7 @@ def dispatch_general[
     *,
     resident: Dict[String, NumericView] = Dict[String, NumericView](),
     drop_null_keys: Bool = False,
-    partition: UInt16 = 0,
+    partition: UInt32 = 0,
 ) raises -> GroupedPartials:
     var dtypes = List[DataType]()
     for field in plan.selected.bundle.fields:

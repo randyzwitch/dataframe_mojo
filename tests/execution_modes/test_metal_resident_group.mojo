@@ -1159,3 +1159,75 @@ def test_metal_resident_grouped_partition_moments() raises:
     assert_true(grouped.agg(fields).equals(expected))
     assert_true(limited.memory_info().peak_reserved <= limit)
     assert_equal(limited.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_grouped_partition_skew() raises:
+    from dataframe_metal.group_layout import (
+        in_group_partition,
+        split_group_partition,
+        GROUP_PARTITION_SHIFT,
+        DROP_NULL_GROUP_KEYS,
+    )
+    from dataframe_metal.accelerator.gpu.group_hash import _key_hash
+
+    # Check both edges of the deepest prefix, including leading zeroes.
+    for target in [UInt32(0), UInt32(0xABCDEF00), UInt32(0xFFFFFF00)]:
+        var path = UInt32(0)
+        assert_true(in_group_partition(target, path))
+        for depth in range(24):
+            var left, right = split_group_partition(path)
+            var here = in_group_partition(target, left)
+            assert_true(here != in_group_partition(target, right))
+            path = left if here else right
+        var flags = DROP_NULL_GROUP_KEYS | UInt64(UInt32.max)
+        var word = flags | (UInt64(path) << GROUP_PARTITION_SHIFT)
+        assert_equal(UInt32(word >> GROUP_PARTITION_SHIFT), path)
+        assert_true(in_group_partition(target | 255, path))
+        assert_true(not in_group_partition(target ^ 256, path))
+        with assert_raises(contains="partition exceeds"):
+            _ = split_group_partition(path)
+
+    # All keys share ten leading hash bits. Force the 256-group limit
+    # with a small budget and visit the same keys in reverse order.
+    var distinct = List[Int32]()
+    var i = 0
+    while len(distinct) < 320 and i < 1000000:
+        var part = _key_hash(Int64(i)) ^ UInt32(0xA24B_AED5)
+        var hash_value = (UInt32(0x9E37_79B9) ^ part) * UInt32(0x9E37_79B9)
+        hash_value ^= hash_value >> 16
+        if (hash_value >> 22) == 0x2D5:
+            distinct.append(Int32(i))
+        i += 1
+    assert_equal(len(distinct), 320)
+    var keys = List[Int32]()
+    var values = List[Int32]()
+    var valid = List[Bool]()
+    for row in range(640):
+        keys.append(distinct[row if row < 320 else 639 - row])
+        values.append(Int32(row % 7))
+        valid.append(row != 0)
+    var frame = DataFrame(
+        [
+            Series("k", Column[Int32](keys^, valid)),
+            Series("v", Column[Int32](values^)),
+        ]
+    )
+    var v = col("v")
+    var fields: List[Expr] = [v.var(0).alias("var"), v.sum().alias("s")]
+    var expected = (
+        frame.lazy()
+        .group_by("k", maintain_order=True, drop_null_keys=True)
+        .agg(fields)
+        .collect(engine="cpu")
+    )
+    assert_equal(expected.height(), 320)
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    var limit = live + 480000
+    var snapshot = ResidentFrame(frame, memory_limit_bytes=limit)
+    var result = snapshot.group_by(
+        "k", maintain_order=True, drop_null_keys=True
+    ).agg(fields)
+    assert_true(result.equals(expected))
+    assert_true(snapshot.memory_info().peak_reserved <= limit)
+    assert_equal(snapshot.memory_info().live_reserved, live)
