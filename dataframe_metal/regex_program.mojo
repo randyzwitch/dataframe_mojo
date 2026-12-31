@@ -15,6 +15,9 @@ from regex_mojo.program import (
 from regex_mojo.pikevm import look_holds
 from .accelerator.gpu.regex_program import (
     PROGRAM_LIMIT,
+    CHOICE_LIMIT,
+    VARIABLE_ARMS,
+    PREFIX_ARMS,
     ACCEPT,
     CONSUME,
     BRANCH,
@@ -199,7 +202,7 @@ def regex_program_bytes(
 
 
 def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
-    """Lower exact literals or a repeated choice of equal-width literals."""
+    """Lower exact literals or a repeated choice of bounded literals."""
     from regex_mojo.syntax import (
         NODE_LITERAL,
         NODE_CONCAT,
@@ -237,28 +240,53 @@ def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
             var part = List[UInt8]()
             if node == choice:
                 var branches = tree.count[node]
-                var width = len(parts[tree.kid(node, 0)])
-                if (
-                    not width
-                    or branches < 2
-                    or branches > 16
-                    or copies > 256 // width
-                    or branches > 252 // width
-                ):
+                if branches < 2 or branches > 16:
                     return List[UInt8]()
-                # No valid compiled program has zero instructions. This
-                # header uses the other bytes for count, width and repeat.
+                var shortest = CHOICE_LIMIT
+                var longest = 0
+                var total = 0
+                for i in range(branches):
+                    var width = len(parts[tree.kid(node, i)])
+                    if not width or copies > CHOICE_LIMIT // width:
+                        return List[UInt8]()
+                    shortest = min(shortest, width)
+                    longest = max(longest, width)
+                    total += width
+                var variable = shortest != longest
+                var header = 6 + branches if variable else 4
+                if header + total > CHOICE_LIMIT:
+                    return List[UInt8]()
+                # Preserve the four-byte fixed-width format. Variable
+                # arms add a minimum width and relative byte boundaries.
                 var table: List[UInt8] = [
                     0,
                     UInt8(branches),
-                    UInt8(width - 1),
+                    UInt8(longest - 1),
                     UInt8(copies - 1),
                 ]
+                if variable:
+                    var mode = VARIABLE_ARMS | branches
+                    table.append(UInt8(shortest - 1))
+                    table.append(0)
+                    var offset = 0
+                    for i in range(branches):
+                        ref arm = parts[tree.kid(node, i)]
+                        offset += len(arm)
+                        table.append(UInt8(offset))
+                        for j in range(i):
+                            ref previous = parts[tree.kid(node, j)]
+                            if len(previous) == len(arm):
+                                continue
+                            var prefix = True
+                            for jbyte in range(min(len(previous), len(arm))):
+                                if previous[jbyte] != arm[jbyte]:
+                                    prefix = False
+                                    break
+                            if prefix:
+                                mode |= PREFIX_ARMS
+                    table[1] = UInt8(mode)
                 for i in range(branches):
-                    ref arm = parts[tree.kid(node, i)]
-                    if len(arm) != width:
-                        return List[UInt8]()
-                    table.extend(arm.copy())
+                    table.extend(parts[tree.kid(node, i)].copy())
                 alternatives = True
                 return table^
             if kind == NODE_LITERAL:
