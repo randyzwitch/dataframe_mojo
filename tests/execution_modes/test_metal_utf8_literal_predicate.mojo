@@ -1149,13 +1149,13 @@ def test_metal_regex_program_budget_and_declines() raises:
         "a{20,3}",
         "(?:a?)*",
         "(?:a?)+",
-        "a{257}",
-        "(a|cd){129}",
-        "(ab){129}",
+        "a{4097}",
+        "(a|aa){257}",
+        "(ab){2049}",
         "(?i:ab){40}",
         "(ab){39,40}",
         "a{100000}",
-        "(a{50}){50}",
+        "(a{65}){65}",
         String("a") * 257,
     ]:
         assert_true(
@@ -1667,8 +1667,8 @@ def test_metal_regex_repeated_choices() raises:
         .equals(expected)
     )
     for pattern in [
-        "(a|bc){129}",
-        "(ab|cd){129}",
+        "(a|bc){2049}",
+        "(ab|cd){2049}",
         "(ab|cd){39,40}",
         "(ab|cd){40}a",
         "(ab|cd|){40}",
@@ -1786,11 +1786,11 @@ def test_metal_regex_variable_choices() raises:
         .equals(expected)
     )
     for pattern in [
-        "(a|cd){129}",
+        "(a|aa){257}",
         "(a|cd|){40}",
         "(a|cd){35,40}",
         "(a|cd){40}$",
-        "(a|🙂){65}",
+        "(a|🙂){1025}",
     ]:
         assert_true(
             not plan_utf8_filter(frame.lazy().select(s.find(pattern))), pattern
@@ -1798,3 +1798,99 @@ def test_metal_regex_variable_choices() raises:
     assert_true(
         not plan_utf8_filter(frame.lazy().select(s.extract("(a|cd){40}", 1)))
     )
+
+
+# requires: metal
+def test_metal_regex_long_repetitions() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.resident import ResidentFrame
+    from dataframe_metal.utf8_literal_predicate import literal_key
+
+    var runtime = require_metal()
+    var labels = Series(
+        "s",
+        StringColumn(
+            [
+                "skip",
+                "猫" + String("a") * 514,
+                String("a") * 256,
+                String("ab") * 258,
+                String("cd") * 129,
+                String("🙂") * 65,
+                String("acd") * 257,
+                String("a") * 255 + "!",
+                "",
+                String("a") * 257,
+            ],
+            [True, True, True, True, True, True, True, True, True, False],
+        ),
+    )
+    var frame = DataFrame(
+        [
+            Series._from_chunks([labels.slice(1, 3), labels.slice(4, 6)]),
+            Series("v", Column[Int32]([1, 2, 3, 4, 5, 6, 7, 8, 9])),
+        ]
+    )
+    var s = col("s").str()
+    for pattern in [
+        "a{257}",
+        "(ab){129}",
+        "(a|b){257}",
+        "(ab|cd){129}",
+        "(a|cd){129}",
+        "(a|🙂){65}",
+        "(a|cd){257}",
+        "(aa|a){256}",
+        "(a|ab){129}",
+    ]:
+        for expr in [
+            s.find(pattern),
+            s.contains(pattern),
+            s.count_matches(pattern),
+        ]:
+            var q = frame.lazy().select(expr.alias("hit"))
+            var offered = plan_utf8_filter(q)
+            assert_true(Bool(offered), pattern)
+            var key = literal_key(offered.value())
+            if "{257}" in pattern:
+                assert_true(":repeat=257:" in key, key)
+                assert_true(
+                    (":arms=1:" if pattern == "a{257}" else ":arms=2:") in key,
+                    key,
+                )
+            var expected = q.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+            var got, report = q.profile(accelerator=runtime)
+            assert_true(got.equals(expected), pattern)
+            var last = report.height() - 1
+            assert_equal(report.item(last, "result_device").string(), "metal")
+            assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var keep = s.contains("(a|cd){129}")
+    var summary = frame.lazy().filter(keep).select(col("v").sum())
+    var expected = summary.collect(engine="cpu")
+    var actual, report = summary.profile(accelerator=runtime)
+    assert_true(actual.equals(expected))
+    assert_equal(
+        report.item(report.height() - 1, "result_device").string(), "metal"
+    )
+    assert_true(
+        ResidentFrame(frame)
+        .filter(keep)
+        .select(col("v").sum())
+        .equals(expected)
+    )
+    for pattern in ["a{4096}", "(a{50}){50}", "(ab|cd){2048}", "(a|cd){2048}"]:
+        assert_true(
+            Bool(plan_utf8_filter(frame.lazy().select(s.find(pattern)))),
+            pattern,
+        )
+    for pattern in [
+        "(a|aaa){129}",
+        "(a|aa){257}",
+        "(a|b){4097}",
+        "(a{253}){16}",
+    ]:
+        assert_true(
+            not plan_utf8_filter(frame.lazy().select(s.find(pattern))), pattern
+        )
