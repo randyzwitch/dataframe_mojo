@@ -237,11 +237,7 @@ def plan_dynamic_ranges(
                 if pairs and high < Int(pairs[len(pairs) - 1]):
                     return None
                 pairs_read += high - low
-                if (
-                    high - low > 4096
-                    or pairs_read > 32000000
-                    or len(labels) >= 65536
-                ):
+                if pairs_read > 32000000 or len(labels) >= 65536:
                     return None
                 labels.append(
                     start if label
@@ -264,8 +260,8 @@ def _page[
     scope: Scope,
     source: Series,
     pairs: List[UInt32],
-    first: Int,
-    limit: Int,
+    lo: Int,
+    hi: Int,
     op: Int,
     zero_copy: Bool,
     mut times: HandoffTimings,
@@ -275,9 +271,7 @@ def _page[
     else:
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
-        var groups = limit - first
-        var lo = Int(pairs[2 * first])
-        var hi = Int(pairs[2 * limit - 1])
+        var groups = len(pairs) // 2
         var bytes = groups * 24
         var hold = _NativeReservation(
             scope, bytes * 2 + 1, owned=bytes + 1, staging=bytes
@@ -294,9 +288,7 @@ def _page[
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            scope.enqueue_upload(
-                ctx, bounds, pairs.unsafe_ptr().unsafe_offset(2 * first)
-            )
+            scope.enqueue_upload(ctx, bounds, pairs.unsafe_ptr())
             ctx.enqueue_function[reduce_dynamic_ranges[dtype]](
                 input.values(),
                 bitmap,
@@ -356,29 +348,54 @@ def execute_dynamic_ranges(
         var integers = List[Int64]()
         var means = List[Float64]()
         var extrema = List[Int32]()
-        var first = 0
-        while first < rows:
-            # Sorted endpoints let each page upload just its input span.
-            # Charge four or eight value bytes plus one for validity
-            # and both host and device storage for bounds and results.
-            var limit = first + 1
-            while limit < rows:
-                var span = Int(pairs[2 * limit + 1] - pairs[2 * first])
-                if (
-                    budget >= 0
-                    and (9 if wide else 5) * span + 48 * (limit - first + 1) + 1
-                    > budget - live
-                ):
-                    break
-                limit += 1
+        # Stream bounds in window order. A large window can have several
+        # partials on a page or continue on the next page. Overlap can
+        # move the next start backwards after a split, so track both
+        # ends of the actual slice covered by this batch.
+        var width = 9 if wide else 5
+        var window = 0
+        var cursor = Int(pairs[0]) if rows else 0
+        var finished = 0
+        var value = Int64(0)
+        var count = Int64(0)
+        var bounds = List[UInt32]()
+        while window < rows:
+            bounds.clear()
+            var lo = cursor
+            var hi = cursor
+            while window < rows:
+                var end = Int(pairs[2 * window + 1])
+                var stop = min(cursor + 4096, end)
+                var start = min(lo, cursor)
+                if budget >= 0:
+                    # Allow for data and validity plus 48 bytes per
+                    # partial for bounds and results on both sides.
+                    var available = (
+                        budget - live - 1 - 48 * (len(bounds) // 2 + 1)
+                    )
+                    if (max(hi, stop) - start) * width > available:
+                        if bounds:
+                            break
+                        # The exact reservation in _page decides whether
+                        # even a single input and its validity fit.
+                        stop = min(stop, cursor + max(1, available // width))
+                lo = start
+                hi = max(hi, stop)
+                bounds.append(UInt32(cursor))
+                bounds.append(UInt32(stop))
+                cursor = stop
+                if cursor == end:
+                    window += 1
+                    if window < rows:
+                        cursor = Int(pairs[2 * window])
             var page: List[Int64]
             if wide:
                 page = _page[DType.int64](
                     scope,
                     source,
-                    pairs,
-                    first,
-                    limit,
+                    bounds,
+                    lo,
+                    hi,
                     top.op,
                     zero_copy and budget < 0,
                     times,
@@ -387,17 +404,28 @@ def execute_dynamic_ranges(
                 page = _page[DType.int32](
                     scope,
                     source,
-                    pairs,
-                    first,
-                    limit,
+                    bounds,
+                    lo,
+                    hi,
                     top.op,
                     zero_copy and budget < 0,
                     times,
                 )
             var started = Int(perf_counter_ns())
-            for i in range(limit - first):
-                var count = page[2 * i + 1]
-                var value = page[2 * i]
+            for i in range(len(bounds) // 2):
+                var seen = page[2 * i + 1]
+                if seen:
+                    var part = page[2 * i]
+                    if top.op == MIN:
+                        value = min(value, part) if count else part
+                    elif top.op == MAX:
+                        value = max(value, part) if count else part
+                    else:
+                        # At most 65,536 Int32 observations per window.
+                        value += part
+                    count += seen
+                if bounds[2 * i + 1] != pairs[2 * finished + 1]:
+                    continue
                 if top.op == SUM:
                     valid.append(count >= Int64(top.min_count))
                     integers.append(value)
@@ -412,8 +440,10 @@ def execute_dynamic_ranges(
                 else:
                     valid.append(count > 0)
                     extrema.append(Int32(value))
+                finished += 1
+                count = 0
+                value = 0
             times.finish_ns += Int(perf_counter_ns()) - started
-            first = limit
         if top.op == SUM or wide:
             var result = Series(expr._name, Column[Int64](integers^, valid))
             if logical.is_temporal():
