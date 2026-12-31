@@ -1,6 +1,17 @@
 """Lower ungrouped trailing and tumbling frame windows to bounded Metal projections."""
 from dataframe import Column, DataType, DataFrame, LazyFrame, Series, Expr, col
-from dataframe.expr import COL, SUM, MIN, MAX, MEAN
+from dataframe.expr import (
+    COL,
+    SUM,
+    MIN,
+    MAX,
+    MEAN,
+    ANY,
+    ALL,
+    COUNT,
+    NULL_COUNT,
+    LEN,
+)
 from dataframe.planning.model import (
     SCAN_FRAME,
     ROLLING,
@@ -59,7 +70,8 @@ def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
     if (
         len(body) != 2
         or body[0].op != COL
-        or body[1].op not in [SUM, MIN, MAX, MEAN]
+        or body[1].op
+        not in [SUM, MIN, MAX, MEAN, ANY, ALL, COUNT, NULL_COUNT, LEN]
     ):
         return None
     var reduction = Expr(body^, expr._name.copy())
@@ -141,7 +153,7 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
             return None
         var values = frame.column(source)
         if values.is_chunked() or (
-            values.dtype() != DataType.INT32
+            values.dtype() not in [DataType.INT32, DataType.BOOL]
             and not (
                 expr._nodes[1].op in [MIN, MAX]
                 and (
@@ -377,23 +389,22 @@ def _plan_direct_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
             or (len(time) and time.null_count() != 0)
         ):
             return None
-        # Wide extrema use the actual time bounds even for a tumbling
-        # grid. The peer-based projection expects Int32 measures.
-        var wide_extrema = False
+        # Packed Bool and wide extrema use the actual time bounds even
+        # for a tumbling grid. The peer projection expects Int32 measures.
+        var range_measure = False
         for expr in root.exprs:
-            if (
-                len(expr._nodes) == 2
-                and expr._nodes[0].op == COL
-                and expr._nodes[1].op in [MIN, MAX]
-            ):
+            if len(expr._nodes) == 2 and expr._nodes[0].op == COL:
                 ref field = expr._nodes[0].text
                 if field in frame.columns():
                     var kind = frame.column(field).dtype()
-                    if kind.is_temporal() or kind == DataType.INT64:
-                        wide_extrema = True
+                    if kind == DataType.BOOL or (
+                        expr._nodes[1].op in [MIN, MAX]
+                        and (kind.is_temporal() or kind == DataType.INT64)
+                    ):
+                        range_measure = True
                         break
         var needs_ranges = (
-            wide_extrema
+            range_measure
             or root.window_every() != period
             or root.window_offset() != "0d"
             or root.window_label() != "left"

@@ -2511,6 +2511,43 @@ def check_partitions() raises -> Int:
         "bucket_dense",
         dense_bucket.lazy().group_by_dynamic("t", "2d").agg(x.sum()),
     )
+    var bool_windows = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "ok",
+                Column[Bool](
+                    [True, False, True, True, False],
+                    [True, True, False, True, False],
+                ),
+            ),
+        ]
+    )
+    var ok_flag = col("ok")
+    fails += check(
+        "rolling_bool",
+        bool_windows.lazy()
+        .rolling("t", "2d", offset="-1d")
+        .agg(
+            [
+                ok_flag.any(False).alias("any_ok"),
+                ok_flag.all(False).alias("all_ok"),
+                ok_flag.sum().alias("n"),
+            ]
+        ),
+    )
+    fails += check(
+        "dynamic_bool",
+        bool_windows.lazy()
+        .group_by_dynamic("t", "2d")
+        .agg(
+            [
+                ok_flag.mean().alias("rate"),
+                ok_flag.min().alias("lo"),
+                ok_flag.max().alias("hi"),
+            ]
+        ),
+    )
     var zoned_observations = DataFrame(
         [
             Series(
