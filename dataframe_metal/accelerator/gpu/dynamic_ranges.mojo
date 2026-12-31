@@ -1,10 +1,12 @@
-"""Int32 reductions over overlapping or disjoint sorted time ranges."""
+"""Integer reductions over overlapping or disjoint sorted time ranges."""
 from max.gpu import global_idx
 from std.memory import Pointer
 
 
-def reduce_dynamic_ranges(
-    values: Pointer[Int32, UntrackedOrigin[mut=False]],
+def reduce_dynamic_ranges[
+    dtype: DType
+](
+    values: Pointer[Scalar[dtype], UntrackedOrigin[mut=False]],
     validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
     bounds: Pointer[UInt32, UntrackedOrigin[mut=False]],
     first: UInt32,

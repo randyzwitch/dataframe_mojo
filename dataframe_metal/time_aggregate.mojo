@@ -133,7 +133,17 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
         if source in [name, index] or source not in frame.columns():
             return None
         var values = frame.column(source)
-        if values.dtype() != DataType.INT32 or values.is_chunked():
+        if values.is_chunked() or (
+            values.dtype() != DataType.INT32
+            and not (
+                root.kind == GROUP_BY_DYNAMIC
+                and expr._nodes[1].op in [MIN, MAX]
+                and (
+                    values.dtype().is_temporal()
+                    or values.dtype() == DataType.INT64
+                )
+            )
+        ):
             return None
         if source not in sources:
             sources.append(source.copy())
@@ -329,8 +339,24 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
             or (len(time) and time.null_count() != 0)
         ):
             return None
+        # Wide extrema use the actual time bounds even for a tumbling
+        # grid. The peer-based projection expects Int32 measures.
+        var wide_extrema = False
+        for expr in root.exprs:
+            if (
+                len(expr._nodes) == 2
+                and expr._nodes[0].op == COL
+                and expr._nodes[1].op in [MIN, MAX]
+            ):
+                ref field = expr._nodes[0].text
+                if field in frame.columns():
+                    var kind = frame.column(field).dtype()
+                    if kind.is_temporal() or kind == DataType.INT64:
+                        wide_extrema = True
+                        break
         if (
-            root.window_every() != period
+            wide_extrema
+            or root.window_every() != period
             or root.window_offset() != "0d"
             or root.window_label() != "left"
             or closed != "left"

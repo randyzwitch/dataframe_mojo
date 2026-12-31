@@ -2464,6 +2464,18 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check(
+        "bucket_zoned_extrema",
+        zoned_observations.lazy()
+        .group_by_dynamic("t", "1d", period="2d")
+        .agg(
+            [
+                col("t").min().alias("earliest"),
+                col("t").max().alias("latest"),
+                x.sum().alias("total"),
+            ]
+        ),
+    )
+    fails += check(
         "bucket_rolling_months",
         observations.lazy()
         .group_by_dynamic("t", "1mo", period="2mo")
