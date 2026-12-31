@@ -2562,3 +2562,113 @@ def test_metal_resident_numeric_bitmap_boundaries() raises:
             assert_true(bounded.filter(keep).select(fields).equals(expected))
             assert_equal(bounded.memory_info().live_reserved, live)
             assert_true(bounded.memory_info().peak_reserved <= live + 4096)
+
+
+# requires: metal
+def test_metal_resident_summary_checked_conditions() raises:
+    from dataframe import when, Expr
+
+    var frame = DataFrame(
+        [
+            Series("v", Column[Int64]([Int64.max, 2, 3, 4, 5])),
+            Series(
+                "p",
+                Column[Int32]([0, 1, 1, 1, 1], [True, True, True, False, True]),
+            ),
+            Series("w", Column[Int64]([3, 1, 2, 3, 1])),
+        ]
+    )
+    var p = col("p")
+    var v = col("v")
+    var w = col("w")
+    var simple = when(p > 0).then(v + 1).otherwise(0)
+    var general = when(p > 0).then((v + w) * v).otherwise(0)
+    var fault = when(p == 0).then(v + 1).otherwise(0)
+    var typed = v.cast(DataType.INT32, strict=False)
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        for value in [simple.copy(), general.copy(), typed.copy()]:
+            var fields: List[Expr] = [
+                value.sum().alias("sum"),
+                value.min().alias("lo"),
+                value.max().alias("hi"),
+                value.count().alias("n"),
+                value.null_count().alias("missing"),
+                value.var(0).alias("variance"),
+                value.std(1).alias("sd"),
+            ]
+            var expected = (
+                frame.lazy().select_exprs(fields).collect(engine="cpu")
+            )
+            var before = snapshot.transfers()
+            var got = snapshot.select(fields)
+            var after = snapshot.transfers()
+            assert_equal(after[2] - before[2], 1)
+            for name in ["sum", "lo", "hi", "n", "missing"]:
+                assert_true(
+                    got.column(name).equals(expected.column(name)), name
+                )
+            for name in ["variance", "sd"]:
+                assert_true(
+                    abs(
+                        got.item(0, name).float64()
+                        - expected.item(0, name).float64()
+                    )
+                    < 1e-10
+                )
+            assert_equal(snapshot.memory_info().live_reserved, live)
+        with assert_raises(contains="overflow"):
+            _ = snapshot.select(fault.count())
+        with assert_raises(contains="overflow"):
+            _ = snapshot.select(v.cast(DataType.INT32).count())
+        assert_equal(snapshot.memory_info().live_reserved, live)
+        assert_equal(
+            snapshot.select(simple.sum().alias("s")).item(0, "s").int64(),
+            Int64(13),
+        )
+
+
+# requires: metal
+def test_metal_resident_summary_typed_windows() raises:
+    from dataframe import when, StringColumn, Expr
+
+    var labels = List[String]()
+    var n = List[Int32]()
+    var wide = List[Int64]()
+    for i in range(65573):
+        labels.append("A" if i % 3 else "B")
+        n.append(Int32(i % 11 - 5))
+        wide.append(Int64(i % 7) if i % 3 else Int64.max)
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(labels^)),
+            Series("n", Column[Int32](n^)),
+            Series("x", Column[Int64](wide^)),
+        ]
+    ).slice(3, 65567)
+    var keep = col("s").str().starts_with("A")
+    var x = col("x")
+    var signed = col("n").cast(DataType.INT64) * x
+    var adjusted = when(col("n") > 0).then(x + 1).otherwise(0)
+    var fields: List[Expr] = [
+        signed.sum().alias("total"),
+        signed.min().alias("min"),
+        adjusted.max().alias("high"),
+        adjusted.sum().alias("amount"),
+        x.cast(DataType.INT32).count().alias("valid"),
+    ]
+    var expected = (
+        frame.lazy().filter(keep).select_exprs(fields).collect(engine="cpu")
+    )
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    var limited = ResidentFrame(frame, memory_limit_bytes=live + 8192)
+    var before = limited.transfers()[2]
+    assert_true(limited.filter(keep).select(fields).equals(expected))
+    assert_true(limited.transfers()[2] - before > 2)
+    assert_equal(limited.memory_info().live_reserved, live)
+    assert_true(limited.memory_info().peak_reserved <= live + 8192)
+    with assert_raises(contains="overflow"):
+        _ = limited.filter(~keep).select(x.cast(DataType.INT32).count())
+    assert_equal(limited.memory_info().live_reserved, live)
+    assert_true(limited.filter(keep).select(fields).equals(expected))

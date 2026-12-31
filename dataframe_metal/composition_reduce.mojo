@@ -416,8 +416,7 @@ def _scan_host(
             and selection
             and rows
             and mode.mixed
-            and mode.wide
-            and mode.precise
+            and (not mode.float_fields or (mode.wide and mode.precise))
             and mode.trees
         ):
             raise Error("Invalid resident reduction window")
@@ -929,19 +928,20 @@ def _scan_host(
 def resident_scan_bytes(
     bundle: Composition, program: PredicateProgram, moments: Bool, rows: Int
 ) raises -> Int:
-    """Device reservation for one precise resident field grid and its placeholder."""
+    """Device reservation for a resident field grid and its placeholder."""
     var metadata = META_WORDS + predicate_program_words(program)
+    var has_float = False
     for field in bundle.fields:
         metadata += value_program_words(field.tree, field.conditions)
-    # Each partial has five high words, nine exact bins, six special
-    # flags, a field fault, and low/sum/compensation/count buffers.
+        has_float |= field.dtype == DataType.FLOAT32
+    # Five high words, a field fault and low/sum/compensation/count
+    # buffers. Float grids add nine exact bins and six special flags per
+    # partial. Integer grids bind just two one-word placeholders instead.
     var high = 5 + (MOMENT_PARTIAL_WORDS if moments else 0)
-    var partial = high * 8 + 9 * 8 + 6 * 4 + 4 + 20
-    return (
-        1
-        + 8 * metadata
-        + partial * len(bundle.fields) * _chunk_partials(rows, rows)
-    )
+    var partial = high * 8 + 4 + 20
+    var size = len(bundle.fields) * _chunk_partials(rows, rows)
+    var bins = (9 * 8 + 6 * 4) * size if has_float else 8 + 4
+    return 1 + 8 * metadata + partial * size + bins
 
 
 def _run[
@@ -1151,7 +1151,15 @@ def _mixed_dispatch[
     program: Optional[PredicateProgram] = None,
     moment_mask: UInt32 = 0,
     mean_proof_mask: UInt32 = UInt32.max,
+    *,
+    resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
+    selection: Optional[DeviceBuffer[DType.uint32]] = None,
+    var carry: Optional[ComposedScan] = None,
+    last_window: Bool = True,
 ) raises -> ComposedScan:
+    comptime if not trees:
+        if resident or selection or carry or not last_window:
+            raise Error("Resident summaries require the interpreted field grid")
     comptime if mixed and not compound and not trees and not moments:
         if (
             len(bundle.fields) == 1
@@ -1225,6 +1233,10 @@ def _mixed_dispatch[
                 mean_proof_mask,
                 floats,
                 int32s,
+                resident=resident,
+                selection=selection,
+                carry=carry^,
+                last_window=last_window,
             )
         if needs_general_values(bundle):
             return _scan[
@@ -1249,6 +1261,10 @@ def _mixed_dispatch[
                 mean_proof_mask,
                 floats,
                 int32s,
+                resident=resident,
+                selection=selection,
+                carry=carry^,
+                last_window=last_window,
             )
         return _scan[
             precise,
@@ -1271,6 +1287,10 @@ def _mixed_dispatch[
             mean_proof_mask,
             floats,
             int32s,
+            resident=resident,
+            selection=selection,
+            carry=carry^,
+            last_window=last_window,
         )
 
 
