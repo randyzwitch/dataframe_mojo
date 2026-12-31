@@ -473,10 +473,13 @@ rows in first-occurrence order. Neither the input columns nor a list of
 all input positions needs to be uploaded again.
 
 Budget for the smallest table, its readback and any selection buffers.
-The result and its ordering must fit in host memory. A partition that
-still overflows after eight hash bits, unsupported plans and uncertain
-floating-point accumulation raise errors. The snapshot cannot replay
-input rows on CPU.
+The result and its ordering must fit in host memory.
+
+A partition can split on up to 24 leading bits of its 32-bit hash. This leaves
+at most 256 distinct hash values per final partition. Distinct keys with
+the same hash can still overflow a table. In that case, as for unsupported
+plans and uncertain floating-point accumulation, the operation raises.
+The snapshot cannot replay input rows on CPU.
 
 ## Correlation and covariance
 

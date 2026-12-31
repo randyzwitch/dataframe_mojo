@@ -8,7 +8,11 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
 from .group_finish import append_group_values
 from .group_general_reduce import dispatch_general
-from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_RETRY
+from .group_layout import (
+    GENERAL_TABLE_LIMIT,
+    GROUP_CAPACITY_RETRY,
+    split_group_partition,
+)
 from .group_output import group_order
 from .group_partials import GroupedPartials
 from .group_plan import GroupedComposition, plan_grouped
@@ -247,7 +251,7 @@ struct ResidentGroupBy(Movable):
         var views = self._views(plan, selection)
         var positions = List[UInt32]()
         var pieces = List[DataFrame]()
-        var pending: List[UInt16] = [0]
+        var pending: List[UInt32] = [0]
         while pending:
             var partition = pending.pop()
             var parts: GroupedPartials
@@ -280,15 +284,9 @@ struct ResidentGroupBy(Movable):
                     ceiling = capacity
                 else:
                     raise error^
-                var used = partition >> 8
-                if used == 255:
-                    raise Error(
-                        "Resident group partition exceeds table capacity"
-                    )
-                var bit = used + 1
-                var child = ((used | bit) << 8) | (partition & 255)
-                pending.append(child | bit)
-                pending.append(child)
+                var left, right = split_group_partition(partition)
+                pending.append(right)
+                pending.append(left)
                 continue
             if not partition:
                 _ = dummy^

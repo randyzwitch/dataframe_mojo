@@ -15,6 +15,7 @@ from .group_hash import _key_hash, NO_GROUP
 from .group_state import atomic_or
 from ...group_layout import (
     GROUP_PARTITION_SKIP,
+    in_group_partition,
     GENERAL_GROUP_LIMIT,
     GENERAL_TABLE_LIMIT,
     GROUP_CAPACITY_FAULT,
@@ -243,7 +244,7 @@ def claim_tuple[
     var hashed = tuple_hash[translated](
         metadata, row, k0, k1, k2, k3, b0, b1, b2, b3
     )
-    if ((hashed >> 24) & (partition >> 8)) != (partition & 255):
+    if not in_group_partition(hashed, partition):
         return GROUP_PARTITION_SKIP
     var slot = hashed & (capacity - 1)
     var probes = UInt32(0)
