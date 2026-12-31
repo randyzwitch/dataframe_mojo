@@ -14,6 +14,11 @@ from dataframe.time.windows import negate_period, shift_time, truncate_time
 from dataframe.time.temporal import parse_interval, zone_of
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .rolling_by import execute_rolling_by
+from .dynamic_ranges import (
+    DynamicRanges,
+    plan_dynamic_ranges,
+    execute_dynamic_ranges,
+)
 from .rolling_by_plan import plan_rolling_by
 from .row_selection_layout import row_scan_frame
 
@@ -27,6 +32,7 @@ struct TimeAggregate(Copyable, Movable):
     var buckets: Optional[Series]
     var representatives: List[Int]
     var groups: List[LazyFrame]
+    var ranges: Optional[DynamicRanges]
 
 
 def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
@@ -182,6 +188,7 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
         Optional[Series](),
         List[Int](),
         groups^,
+        None,
     )
 
 
@@ -311,13 +318,7 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
     var representatives = List[Int]()
     var frame = row_scan_frame(region, 0)
     if root.kind == GROUP_BY_DYNAMIC:
-        if (
-            root.window_every() != period
-            or root.window_offset() != "0d"
-            or root.window_label() != "left"
-            or closed != "left"
-            or index not in frame.columns()
-        ):
+        if index not in frame.columns():
             return None
         var time = frame.column(index)
         var dtype = time.dtype()
@@ -327,6 +328,29 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
             or len(time) > 65536
             or (len(time) and time.null_count() != 0)
         ):
+            return None
+        if (
+            root.window_every() != period
+            or root.window_offset() != "0d"
+            or root.window_label() != "left"
+            or closed != "left"
+        ):
+            try:
+                var ranges = plan_dynamic_ranges(region, frame, time)
+                if ranges:
+                    var range_key = ranges.value().key.copy()
+                    return TimeAggregate(
+                        index.copy(),
+                        accepted^,
+                        range_key^,
+                        True,
+                        None,
+                        representatives^,
+                        List[LazyFrame](),
+                        ranges^,
+                    )
+            except:
+                return None
             return None
         var grid = Truncation(dtype, period)
         if grid.months != 0 or Bool(dtype.time_zone()):
@@ -435,6 +459,7 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         buckets^,
         representatives^,
         List[LazyFrame](),
+        None,
     )
 
 
@@ -499,6 +524,8 @@ def execute_time_aggregate(
 def _execute_frame_time(
     region: LazyFrame, var plan: TimeAggregate, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
+    if plan.ranges:
+        return execute_dynamic_ranges(region, plan.ranges.value(), zero_copy)
     var times = HandoffTimings()
     var frame = row_scan_frame(region, 0)
     var columns = List[Series]()
