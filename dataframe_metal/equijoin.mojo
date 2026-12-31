@@ -48,12 +48,14 @@ from .equijoin_plan import EquiJoinPlan, equijoin_key, plan_equijoin
 from .row_selection import gather_row_tickets
 from .row_selection_layout import row_scan_frame
 from .join_ranges import JoinRanges
+from .join_group_pages import GroupTickets, GroupPages
 from .ticket_file import TICKET_PAGE
 from .ticket_sort import sort_tickets, ticket_capacity
 from .equijoin_cost import equijoin_layout_keys
 from .selection_group_plan import SelectionGroupPlan, plan_selection_group
 from .selection_group_reduce import (
     execute_selection_group,
+    execute_join_group,
     grouped_selection_column_supported,
 )
 
@@ -412,6 +414,7 @@ struct _PayloadWindows(Movable):
     var left: DataFrame
     var right: DataFrame
     var plan: EquiJoinPlan
+    var grouped: GroupPages
     var parts: List[List[Series]]
     var matched: List[Bool]
     var rows: Int
@@ -423,6 +426,7 @@ struct _PayloadWindows(Movable):
         self.left = left.copy()
         self.right = right.copy()
         self.plan = plan.copy()
+        self.grouped = None
         self.parts = List[List[Series]]()
         self.matched = List[Bool]()
         self.rows = 0
@@ -443,6 +447,11 @@ struct _PayloadWindows(Movable):
         mut self, probe: Span[UInt32, _], build: Span[UInt32, _]
     ) raises:
         var started = Int(perf_counter_ns())
+        if self.grouped:
+            self.grouped.value()[].append(probe, build)
+            self.rows += len(probe)
+            self.finish_ns += Int(perf_counter_ns()) - started
+            return
         if self.plan.how == JOIN_FULL:
             if not self.matched:
                 self.matched = List[Bool](
@@ -498,9 +507,7 @@ def _emit_windows(
     """Stream globally numbered ticket windows, including split duplicate runs."""
     from dataframe.execution_settings import DEVICE_MEMORY_BUDGET_ERROR
 
-    # Grouped consumers still need the complete ticket order. Materialized
-    # joins instead gather bounded pages, combining small device windows so
-    # a one-ticket budget cannot produce one output chunk per row.
+    # Combine small device windows before gathering or spooling them.
     var capacity = total
     if batches:
         width = min(total, min(width, 65536))
@@ -1444,7 +1451,9 @@ def _pairs(
                 build.column(build_keys[k]),
                 k,
                 scope,
-                zero_copy,
+                # A finite budget is sized for compact key values.
+                # Mapping two small buffers can cost two whole pages.
+                zero_copy and scope.info()[2] < 0,
                 empty,
             )
         var lut_words = max(1, len(inputs.lut))
@@ -1853,9 +1862,41 @@ def execute_equijoin_group(
     var left = row_scan_frame(planned.join, planned.join_plan.left_scan)
     var right = row_scan_frame(planned.join, planned.join_plan.right_scan)
     var timings = HandoffTimings()
+    var budget = region._plan.device_memory_limit()
+    var sink = PayloadSink()
+    var pages = GroupPages()
+    if budget >= 0:
+        pages = ArcPointer(
+            GroupTickets(
+                planned.columns,
+                len(planned.join_plan.left_output),
+                len(planned.group.keys) + len(planned.group.fields),
+                budget,
+            )
+        )
+        sink = ArcPointer(_PayloadWindows(left, right, planned.join_plan))
+        sink.value()[].grouped = pages.copy()
     var pairs = _join_rows(
-        region, planned.join_plan, left, right, zero_copy, timings
+        region, planned.join_plan, left, right, zero_copy, timings, batches=sink
     )
+    if pages:
+        var begin = Int(perf_counter_ns())
+        # Small outputs and the unique-key hash path return one ticket pair.
+        # Windowed paths already wrote the pairs into the sink.
+        if pairs[0].length:
+            pages.value()[].append(pairs[0].span(), pairs[1].span())
+        timings.join_spill_bytes += pages.value()[].finish()
+        timings.finish_ns += Int(perf_counter_ns()) - begin
+        _ = pairs^
+        var grouped, extra = execute_join_group(
+            planned.group,
+            planned.schema,
+            pages.value(),
+            region._plan._device_observation,
+            budget,
+        )
+        timings.join_spill_bytes += extra
+        return (grouped^, timings^)
     var rows = pairs[0].length
     if rows >= Int(Int32.max):
         raise data_fault("Metal retained grouping has too many input rows")

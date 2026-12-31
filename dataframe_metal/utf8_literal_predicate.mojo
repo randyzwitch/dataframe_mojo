@@ -1,6 +1,7 @@
 """Compute literal predicates on UTF-8 and binary storage for filters and Boolean features."""
 from regex_mojo import escape
 from dataframe.text.regex_adapter import is_literal_pattern
+from .row_text import _bounded_strings
 from .regex_replacement import (
     RegexReplacement,
     ReplacedStrings,
@@ -11,6 +12,7 @@ from dataframe.storage.nested import ListColumn, StructColumn
 from dataframe.expr import (
     STR_SPLIT,
     STR_REPLACE,
+    STR_REPLACE_ROWS,
     STR_EXTRACT,
     STR_EXTRACT_ALL,
     STR_EXTRACT_GROUPS,
@@ -370,7 +372,8 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     var mode: Int
     var missing = False
     # Inspect packed bytes in place before allocating the bounded needle.
-    ref literal = expr[1 if at == 2 else at].text
+    var row_replace = at == 2 and op.op == STR_REPLACE_ROWS
+    ref literal = expr[1 if at == 2 and not row_replace else at].text
     var binary = False
     var extraction = 0
     var capture = String()
@@ -379,7 +382,7 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
     var capture_names = List[String]()
     var replacement = Optional[RegexReplacement]()
     var needle = List[UInt8]()
-    if at == 2:
+    if at == 2 and not row_replace:
         if (
             op.right != 1
             or expr[1].op != LIT_STRING
@@ -396,7 +399,9 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             == BIN_STARTS_WITH else 1 if op.op
             == BIN_ENDS_WITH else 2
         )
-    elif at == 1 and op.op == STR_REPLACE:
+    elif (at == 1 and op.op == STR_REPLACE) or row_replace:
+        if row_replace and (op.right != 1 or expr[1].op != COL):
+            return None
         if (
             not project
             or invert
@@ -528,6 +533,17 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
         2 * len(capture_names)
     ):
         return None
+    if row_replace:
+        ref value_name = expr[1].text
+        if value_name not in frame.columns():
+            return None
+        var values = frame.column(value_name)
+        if not _bounded_strings(values, 256):
+            return None
+        try:
+            replacement.value().bind_values(values, value_name, needle)
+        except:
+            return None
     if replacement and frame.height() > Int(Int32.max) // (
         1 + len(replacement.value().groups)
     ):
@@ -615,7 +631,13 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
 def literal_key(plan: LiteralFilter) -> String:
     if plan.replacement:
         return (
-            String("utf8_replace:v1:words=")
+            (
+                String(
+                    "utf8_replace_rows:v1:words="
+                ) if plan.replacement.value().value_column else String(
+                    "utf8_replace:v1:words="
+                )
+            )
             + String(plan.result_words())
             + ":states="
             + String(Int(plan.literal[0]))
@@ -1066,7 +1088,11 @@ def execute_utf8_filter(
         )
     var replaced = Optional[ReplacedStrings]()
     if plan.replacement:
-        replaced = ReplacedStrings(plan.replacement.value(), len(source))
+        ref spec = plan.replacement.value()
+        var replacements = List[Series]()
+        if spec.value_column:
+            replacements = frame.column(spec.value_column.value()).chunks()
+        replaced = ReplacedStrings(spec, len(source), replacements^)
     var matches = _MatchLists(
         len(source) if plan.all_matches() and not plan.replacement else 0
     )
