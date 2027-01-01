@@ -874,3 +874,107 @@ def test_metal_asof_floating_clocks_and_tolerance() raises:
         with assert_raises(contains="budget"):
             _ = execute_asof_search(q)
         assert_equal(observed[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_asof_tiles_reuse_the_right_index() raises:
+    from dataframe import ListColumn
+    from std.testing import assert_equal
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = 193
+    var times = List[Int32]()
+    var groups = List[Int32]()
+    var valid = List[Bool]()
+    for i in range(n + 3):
+        times.append(Int32(i % 15 - 2))
+        groups.append(Int32(i % 3))
+        valid.append(i % 7 != 0)
+    var payload = Series(
+        "label", StringColumn(["a", "b", "unused", "d", "b", "a"])
+    ).cast(DataType.CATEGORICAL)
+    var lists = Series(
+        "items",
+        ListColumn(
+            [0, 2, 2, 3, 3, 4, 5],
+            Series(
+                "value",
+                Column[Int32](
+                    [10, 11, 12, 13, 14], [True, False, True, True, True]
+                ),
+            ),
+            [UInt8(55)],
+        ),
+    )
+    var right = DataFrame(
+        [
+            Series("t", Column[Int32]([0, 2, 2, 4, 6, 9])),
+            Series("g", Column[Int32]([0, 1, 1, 0, 1, 1])),
+            Series._from_chunks([payload.slice(0, 2), payload.slice(2, 4)]),
+            lists.copy(),
+        ]
+    )
+    for nullable in [False, True]:
+        var values = Series(
+            "t", Column[Int32](times.copy(), valid.copy())
+        ) if nullable else Series("t", Column[Int32](times.copy()))
+        var left = DataFrame(
+            [
+                Series._from_chunks(
+                    [values.slice(3, 59), values.slice(62, n - 59)]
+                ),
+                Series("g", Column[Int32](groups.copy())).slice(3, n),
+            ]
+        )
+        for grouped in [False, True]:
+            var by = List[String]()
+            if grouped:
+                by.append("g")
+            for strategy in ["backward", "nearest", "forward"]:
+                var q = left.lazy().join_asof(
+                    right.lazy(),
+                    on="t",
+                    strategy=strategy,
+                    by=by.copy(),
+                    tolerance=2,
+                )
+                var expected = q.collect(
+                    engine="cpu", optimize=False, streaming=False
+                )
+                var obs = ArcPointer(DeviceObservation())
+                q._plan._device_observation = obs
+                q._plan._device_memory_limit = 1425
+                var actual = execute_asof_search(q)[0].copy()
+                assert_true(actual.equals(expected), strategy)
+                assert_true(actual.column("label").dtype() == payload.dtype())
+                assert_true(actual.column("items").dtype() == lists.dtype())
+                assert_true(actual.column("items").n_chunks() > 1)
+                assert_true(obs[].completed_launches.load() > 1)
+                assert_true(obs[].peak_reserved_bytes.load() <= 1425)
+                assert_equal(obs[].download_bytes.load(), Int64(4 * n))
+                if not nullable:
+                    var uploaded = 4 * (n + right.height())
+                    if grouped:
+                        # Two groups plus the missing-group bucket. Both
+                        # group bounds and the right key cross only once.
+                        uploaded += 4 * (n + 6)
+                    assert_equal(obs[].upload_bytes.load(), Int64(uploaded))
+                if not grouped and not nullable and strategy == "backward":
+                    # Right keys, one left key, ticket, staging and the
+                    # one-byte placeholder for absent validity.
+                    var one = (
+                        left.slice(0, 1).lazy().join_asof(right.lazy(), on="t")
+                    )
+                    var observed = ArcPointer(DeviceObservation())
+                    one._plan._device_observation = observed
+                    one._plan._device_memory_limit = 44
+                    with assert_raises(contains="budget"):
+                        _ = execute_asof_search(one)
+                    assert_equal(observed[].launches.load(), Int64(0))
+                    one._plan._device_memory_limit = 45
+                    assert_true(
+                        execute_asof_search(one)[0].equals(
+                            one.collect(engine="cpu")
+                        )
+                    )
