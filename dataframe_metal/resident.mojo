@@ -31,12 +31,13 @@ from .accelerator.gpu.row_selection import (
     scatter_row_flags,
 )
 from .resident_predicate import (
+    SummarySelection,
     ResidentPredicate,
     ResidentMask,
     resident_predicate,
     enqueue_resident_mask,
 )
-from dataframe.expr import COL, COUNT, NULL_COUNT, COV, CORR
+from dataframe.expr import COUNT, NULL_COUNT, COV, CORR
 from .resident_pairs import (
     resident_pairs,
     group_pairs,
@@ -72,7 +73,7 @@ from .metal import configured_device_memory_limit
 from .resident_rank import RankBuffers
 from .topk_plan import MAX_TOPK, TOPK_TYPES, ranking_type
 from .resident_payload import read_selected
-from .resident_plan import resident_region
+from .resident_plan import resident_region, masked_region
 from .resident_group import ResidentGroupBy
 from .accelerator.gpu.topk import CLASS_BIT, NO_TICKET
 
@@ -230,7 +231,8 @@ struct ResidentFrame(Movable):
             self._columns.copy(),
             self._backing.copy(),
             self._rows,
-            self._region(),
+            self._text.copy(),
+            self._filters.copy(),
             keys.copy(),
             maintain_order,
             drop_null_keys,
@@ -854,7 +856,9 @@ struct ResidentFrame(Movable):
         if ordinary:
             if packed:
                 raise Error("Numeric summaries need unpacked resident flags")
-            var query = self._masked_region(ordinary).select_exprs(ordinary)
+            var query = masked_region(self._schema, ordinary).select_exprs(
+                ordinary
+            )
             moments = plan_moments(query)
             if moments:
                 binding = moments.value().selected.copy()
@@ -1047,43 +1051,13 @@ struct ResidentFrame(Movable):
                 columns.append(outputs[expr._name].copy())
         return DataFrame(columns^)
 
-    def _masked_region(self, requested: List[Expr]) raises -> LazyFrame:
-        # Bind a private schema-only predicate. Never let a missing
-        # user input accidentally bind to the internal mask.
-        var names = self._schema.columns()
-        for expr in requested:
-            for node in expr._nodes:
-                if node.op == COL and node.text not in names:
-                    raise Error("Unknown resident summary input")
-        var name = String("__resident_mask")
-        while name in names:
-            name += "_"
-        var schema = self._schema.with_column(
-            Series.full_null(name, DataType.INT32, 0)
-        )
-        return resident_region(schema).filter(col(name) == 1)
-
     def _masked_summaries(
         self, plan: ResidentPredicate, expressions: List[Expr]
     ) raises -> DataFrame:
         # One selection feeds every ordinary field and every ordered pair.
         # Retain uploads through the first queue drain even on binding errors.
-        var dummy = _NativeReservation(self._scope, 1, owned=1)
-        var ctx = self._scope.context()
-        var bits = ctx.enqueue_create_buffer[DType.uint8](1)
-        var inputs = List[NumericView]()
-        for name in plan.inputs:
-            inputs.append(resident_view(self._columns[name], bits))
-        var mask = enqueue_resident_mask(
-            ctx,
-            self._scope,
-            plan,
-            inputs,
-            bits,
-            self._columns,
-            self._text,
-            0,
-            self._rows,
+        var selected = SummarySelection(
+            self._scope, plan, self._columns, self._text, self._rows
         )
         var result: DataFrame
         try:
@@ -1091,16 +1065,13 @@ struct ResidentFrame(Movable):
                 resident_region(self._schema),
                 expressions,
                 True,
-                Optional(mask.flags.copy()),
+                Optional(selected.mask.flags.copy()),
             )
         except error:
-            try:
-                self._scope.synchronize()
-            except:
-                pass
-            _ = (mask^, inputs^, bits^, dummy^)
+            selected.drain(self._scope)
+            _ = selected^
             raise error^
-        _ = (mask^, inputs^, bits^, dummy^)
+        _ = selected^
         return result^
 
     def _summaries(
@@ -1295,7 +1266,7 @@ struct ResidentFrame(Movable):
                 zero = lit(Int32(0))
             requested.append(col(name).fill_null(zero).count().alias(selected))
         if selection:
-            region = self._masked_region(requested)
+            region = masked_region(self._schema, requested)
         region = region.select_exprs(requested)
         var moments = plan_moments(region)
         var result: DataFrame

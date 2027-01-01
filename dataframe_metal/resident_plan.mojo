@@ -1,5 +1,6 @@
 """A schema-only input for the existing Metal expression matchers."""
-from dataframe import DataFrame, LazyFrame
+from dataframe import DataFrame, LazyFrame, Expr, Series, DataType, col
+from dataframe.expr import COL
 from dataframe.io.csv import CsvSchema
 from dataframe.planning.context import QueryContext
 from dataframe.planning.node_builders import _frame_scan_node
@@ -48,3 +49,25 @@ def resident_region(schema: DataFrame) -> LazyFrame:
             _handoff,
         )
     )
+
+
+def masked_region(
+    schema: DataFrame,
+    requested: List[Expr],
+    keys: List[String] = List[String](),
+) raises -> LazyFrame:
+    # Bind a private schema-only predicate. Never let a missing
+    # user input accidentally bind to the internal mask.
+    var names = schema.columns()
+    for key in keys:
+        if key not in names:
+            raise Error("Unsupported resident group key")
+    for expr in requested:
+        for node in expr._nodes:
+            if node.op == COL and node.text not in names:
+                raise Error("Unknown resident summary input")
+    var name = String("__resident_mask")
+    while name in names:
+        name += "_"
+    var extended = schema.with_column(Series.full_null(name, DataType.INT32, 0))
+    return resident_region(extended).filter(col(name) == 1)

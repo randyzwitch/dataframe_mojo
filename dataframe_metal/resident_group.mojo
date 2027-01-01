@@ -11,7 +11,16 @@ from .group_output import group_order
 from .group_partials import GroupedPartials
 from .group_plan import GroupedComposition, plan_grouped
 from .resident_payload import read_selected
-from .moment_plan import plan_moments
+from .moment_plan import plan_moments, MomentPlan
+from max.gpu.host import DeviceBuffer
+from std.memory import ArcPointer
+from .resident_text import ResidentText
+from .resident_plan import resident_region, masked_region
+from .resident_predicate import (
+    ResidentPredicate,
+    resident_predicate,
+    SummarySelection,
+)
 from .moment_reduce import moment_masks
 from .moment_group_reduce import finish_bound_grouped_moments
 
@@ -25,7 +34,8 @@ struct ResidentGroupBy(Movable):
     var _columns: Dict[String, NativeColumnAny]
     var _backing: List[Series]
     var _rows: Int
-    var _region: LazyFrame
+    var _text: Dict[String, ArcPointer[ResidentText]]
+    var _filters: List[Expr]
     var _keys: List[String]
     var _maintain_order: Bool
     var _drop_null_keys: Bool
@@ -33,9 +43,10 @@ struct ResidentGroupBy(Movable):
     def agg(self, expression: Expr) raises -> DataFrame:
         return self.agg([expression.copy()])
 
-    def agg(self, expressions: List[Expr]) raises -> DataFrame:
-        """Execute a bounded grouped scan and return the aggregate rows."""
-        var query = self._region.group_by(
+    def _bind(
+        self, region: LazyFrame, expressions: List[Expr]
+    ) raises -> Tuple[Optional[MomentPlan], Optional[GroupedComposition]]:
+        var query = region.group_by(
             self._keys,
             maintain_order=self._maintain_order,
         ).agg(expressions)
@@ -45,6 +56,24 @@ struct ResidentGroupBy(Movable):
                 query, resident_keys=True
             )
         )
+        return (moments^, matched^)
+
+    def agg(self, expressions: List[Expr]) raises -> DataFrame:
+        """Execute a bounded grouped scan and return the aggregate rows."""
+        var region = resident_region(self._schema)
+        for condition in self._filters:
+            region = region.filter(condition)
+        var moments, matched = self._bind(region, expressions)
+        var selection = Optional[ResidentPredicate]()
+        # Keep simple numeric predicates inside the hash scan. If the filter
+        # needs the snapshot predicate engine, bind against a private column.
+        if not matched and self._filters:
+            selection = resident_predicate(self._schema, self._filters)
+            if selection:
+                moments, matched = self._bind(
+                    masked_region(self._schema, expressions, self._keys),
+                    expressions,
+                )
         if not matched or needs_general_values(matched.value().selected.bundle):
             raise Error("Unsupported resident grouped summary")
         ref plan = matched.value()
@@ -56,9 +85,11 @@ struct ResidentGroupBy(Movable):
                 List[UInt32](), List[UInt32](), List[UInt32](), List[Int64](), 1
             )
         elif moments:
-            parts = self._scan[True](plan, moment_masks(moments.value())[0])
+            parts = self._scan[True](
+                plan, selection, moment_masks(moments.value())[0]
+            )
         else:
-            parts = self._scan[False](plan)
+            parts = self._scan[False](plan, selection)
         var order = group_order(parts.first)
         var answer = self._keys_for_groups(plan, parts.first, order)
         if moments:
@@ -79,7 +110,38 @@ struct ResidentGroupBy(Movable):
     def _scan[
         moments: Bool
     ](
-        self, plan: GroupedComposition, mask: UInt32 = 0
+        self,
+        plan: GroupedComposition,
+        selection: Optional[ResidentPredicate],
+        mask: UInt32 = 0,
+    ) raises -> GroupedPartials:
+        if not selection:
+            return self._retry[moments](plan, mask, None)
+        # Keep all predicate inputs and uploads alive across retries and
+        # drain the queue if a subsequent reservation or binding fails.
+        ref predicate = selection.value()
+        var selected = SummarySelection(
+            self._scope, predicate, self._columns, self._text, self._rows
+        )
+        var result: GroupedPartials
+        try:
+            result = self._retry[moments](
+                plan, mask, Optional(selected.mask.flags.copy())
+            )
+        except error:
+            selected.drain(self._scope)
+            _ = selected^
+            raise error^
+        _ = selected^
+        return result^
+
+    def _retry[
+        moments: Bool
+    ](
+        self,
+        plan: GroupedComposition,
+        mask: UInt32,
+        selection: Optional[DeviceBuffer[DType.uint32]],
     ) raises -> GroupedPartials:
         # Do not sample keys on the host. Start with the smallest global
         # table and retry the complete scan only on capacity exhaustion.
@@ -97,6 +159,7 @@ struct ResidentGroupBy(Movable):
                     capacity,
                     moment_mask=mask,
                     resident=self._columns,
+                    selection=selection,
                     drop_null_keys=self._drop_null_keys,
                 )
                 _ = dummy^
