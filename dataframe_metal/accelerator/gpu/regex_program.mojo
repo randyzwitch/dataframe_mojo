@@ -43,7 +43,7 @@ def _symbol(pattern: Bytes, table: Int, intervals: Int, cp: Int) -> Int:
 
 @always_inline
 def _run[
-    capture: Bool, all_matches: Bool = False
+    capture: Bool, all_matches: Bool = False, output_type: DType = DType.uint32
 ](
     text: Bytes,
     start: Int,
@@ -51,7 +51,7 @@ def _run[
     pattern: Bytes,
     op: Int,
     slot: UInt32,
-    output: Pointer[UInt32, MutUntrackedOrigin],
+    output: Pointer[Scalar[output_type], MutUntrackedOrigin],
     row: Int,
 ) -> UInt64:
     # Failure is zero and a split takes its first successful branch.
@@ -137,10 +137,14 @@ def _run[
             # Row i starts at byte offset + i so it owns a final boundary
             # even when the next row starts at the same byte offset.
             if slot == 1:
-                output[unsafe_offset=pos + row] = UInt32(UInt64(answer) >> 32)
+                output[unsafe_offset=pos + row] = Scalar[output_type](
+                    UInt64(answer) >> 32
+                )
             else:
-                output[unsafe_offset=2 * (pos + row)] = UInt32(answer)
-                output[unsafe_offset=2 * (pos + row) + 1] = UInt32(
+                output[unsafe_offset=2 * (pos + row)] = Scalar[output_type](
+                    answer
+                )
+                output[unsafe_offset=2 * (pos + row) + 1] = Scalar[output_type](
                     UInt64(answer) >> 32
                 )
         elif capture:
@@ -172,6 +176,37 @@ def _run[
         return selected
     else:
         return UInt64(found if op == STR_FIND else search)
+
+
+def row_regex_flags(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    data: Bytes,
+    indices: Pointer[Int64, UntrackedOrigin[mut=False]],
+    programs: Bytes,
+    rows: UInt32,
+    flags: Pointer[UInt8, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var at = indices[unsafe_offset=row]
+    if at < 0:
+        flags[unsafe_offset=row] = 2
+        return
+    var start = Int(offsets[unsafe_offset=row] - offsets[])
+    var end = Int(offsets[unsafe_offset=row + 1] - offsets[])
+    flags[unsafe_offset=row] = UInt8(
+        _run[False, False, DType.uint8](
+            data,
+            start,
+            end,
+            programs.unsafe_offset(Int(at)),
+            STR_CONTAINS,
+            0,
+            flags,
+            row,
+        )
+    )
 
 
 def regex_flags(

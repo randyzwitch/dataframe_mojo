@@ -69,9 +69,7 @@ def plan_time_bucket(region: LazyFrame) raises -> Optional[TimeBucketPlan]:
         return None
     # Negative steps encode calendar months. The origin stores
     # ticks per day so the device can discard the entire time of day.
-    if truncation.months > 0 and (
-        operation.op == DT_TRUNCATE or Bool(dtype.time_zone())
-    ):
+    if truncation.months > 0:
         truncation.step = -truncation.months
         truncation.origin = (
             Int64(1) if dtype.is_date() else dtype.per_second() * 86400
@@ -163,6 +161,9 @@ def execute_time_bucket(
         )
         var info = scope.info()
         var window = 65536
+        # The bounded window reserves logical values and validity bytes.
+        # Mapping would also charge whole VM pages around each slice.
+        var mapped = zero_copy and info[2] < 0
         if info[2] >= 0:
             window = min(window, max(1, (info[2] - info[0]) // 33))
         for part in source.chunks():
@@ -170,14 +171,7 @@ def execute_time_bucket(
                 var rows = min(window, len(part) - start)
                 var ticks = part.slice(start, rows).with_dtype(DataType.INT64)
                 pieces.append(
-                    _bucket_window(
-                        scope,
-                        ticks,
-                        plan,
-                        times,
-                        zero_copy and info[2] < 0,
-                        table,
-                    )
+                    _bucket_window(scope, ticks, plan, times, mapped, table)
                 )
         var result = DataFrame([Series._from_chunks(pieces)])
         _ = (table^, hold^)

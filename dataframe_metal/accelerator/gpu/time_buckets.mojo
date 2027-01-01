@@ -19,10 +19,25 @@ def temporal_bucket(
         return
     var value = values[unsafe_offset=row]
     if step < 0:
+        var months = -step
+        if rounded:
+            # Match temporal._round's 28-day estimate per month.
+            # Check both operations before the shift, even if the final
+            # month's midnight would fit. The host ignores null payloads.
+            var half_month = 14 * origin
+            if months > Int64.max // half_month:
+                faults[unsafe_offset=row] = 1
+                output[unsafe_offset=row] = 0
+                return
+            var shift = months * half_month
+            if value > Int64.max - shift:
+                faults[unsafe_offset=row] = 1
+                output[unsafe_offset=row] = 0
+                return
+            value += shift
         # Align to January of year zero, including years before that origin.
         var date = civil_from_days(value // origin)
         var index = date[0] * 12 + date[1] - 1
-        var months = -step
         # Subtract the floor remainder so even very large intervals avoid
         # overflowing a negative quotient times the month count.
         var remainder_months = index % months
