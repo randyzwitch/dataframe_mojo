@@ -84,10 +84,14 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_clock_tiles_index_and_budget":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_dynamic_daylight_and_month_groups":
+            "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_rolling_repeated_hour_and_clamped_timestamps":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_window_clamping_and_statistics":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_round_cutoffs_limits_and_nulls":
+            "tests.execution_modes.test_metal_time_buckets",
         "test_metal_calendar_window_index_and_extremes":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_window_order_sorted_clock_mixed_values":
@@ -123,6 +127,10 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":
             "tests.execution_modes.test_metal_double_reduce",
+        "test_resident_mixed_float64_shares_packed_counts":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_resident_mixed_float64_numeric_text_and_pairs":
+            "tests.execution_modes.test_metal_double_reduce",
         "test_metal_resident_double_reductions_packed_windows":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_resident_double_reductions_sensitive_totals":
@@ -137,6 +145,8 @@ def contracts():
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_mixed_validity_budgets":
             "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_matching_typed_comparison_bounds":
+            "tests.execution_modes.test_metal_predicates",
         "test_metal_predicate_validity_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_nested_and_temporal":
@@ -184,6 +194,10 @@ def contracts():
         "test_metal_resident_row_text_limits":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_mixed_summary_windows":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_sum_minimum_scratch":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_numeric_grid_windows":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_windowed_float_proof":
             "tests.execution_modes.test_metal_resident",
@@ -245,6 +259,10 @@ def contracts():
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_capture_budget_and_parent_validity":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_find_trailing_dot":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_fixed_regex_literals":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_program_priorities_and_empty_matches":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_program_budget_and_declines":
@@ -275,6 +293,10 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_group_partitions_nullable_wide_keys":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_direct_group_spills_source_positions_under_budget":
+            "tests.execution_modes.test_metal_grouped_reductions",
+        "test_metal_direct_group_beyond_one_table_in_input_order":
+            "tests.execution_modes.test_metal_grouped_reductions",
         "test_metal_join_selected_mixed_group_statistics":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_group_surpasses_one_table":

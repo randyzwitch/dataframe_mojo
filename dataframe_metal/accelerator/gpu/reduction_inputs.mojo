@@ -27,6 +27,7 @@ struct HandoffTimings(Copyable, Movable):
     # Query-local host I/O, separate from the device transfer counters.
     var sort_spill_bytes: Int
     var join_spill_bytes: Int
+    var group_spill_bytes: Int
 
     def __init__(out self):
         self.context_ns = 0
@@ -35,6 +36,7 @@ struct HandoffTimings(Copyable, Movable):
         self.finish_ns = 0
         self.sort_spill_bytes = 0
         self.join_spill_bytes = 0
+        self.group_spill_bytes = 0
 
     def record(self, observation: Optional[ArcPointer[DeviceObservation]]):
         if observation:

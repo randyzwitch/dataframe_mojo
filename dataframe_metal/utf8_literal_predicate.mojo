@@ -66,7 +66,7 @@ from .accelerator.gpu.regex_program import (
     regex_captures,
     regex_matches,
 )
-from .regex_program import regex_program_bytes
+from .regex_program import regex_program_bytes, fixed_regex_bytes
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_selection import compact_row_flags, gather_row_tickets
@@ -492,9 +492,16 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             var kind = _simple_regex(literal, needle)
             if kind < 0:
                 needle = regex_program_bytes(literal)
-                if not needle:
-                    return None
-                regex_program = True
+                if needle:
+                    regex_program = True
+                else:
+                    # A fixed repeat can exceed the program limit yet
+                    # still fit the literal kernel. Never fold captures.
+                    needle = fixed_regex_bytes(literal)
+                    if not needle:
+                        return None
+                    if op.op == STR_CONTAINS:
+                        mode = 2
             elif op.op == STR_CONTAINS and kind == 0:
                 mode = 2
             else:

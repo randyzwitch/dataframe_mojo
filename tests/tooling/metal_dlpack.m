@@ -180,6 +180,8 @@ int main(int argc, char **argv) {
         }
         Producer entry = (Producer)dlsym(library, "example_metal_tensor");
         assert(entry);
+        Producer resident = (Producer)dlsym(library, "example_resident_tensor");
+        assert(resident);
         Reader read_tensor = (Reader)dlsym(library, "example_read_metal_tensor");
         assert(read_tensor);
         if (strcmp(argv[2], "verify") != 0) {
@@ -187,6 +189,7 @@ int main(int argc, char **argv) {
                 check_import(read_tensor, entry, true);
             }
             assert(!produce(entry, 0, -1));
+            assert(!produce(resident, 0, -1));
             puts("Rejected unavailable Metal target, device or budget");
             return 0;
         }
@@ -220,6 +223,45 @@ int main(int argc, char **argv) {
         DLManagedTensorVersioned *one = produce(entry, 3, 12);
         check(one, 3, 1, 32, false, slice);
         one->deleter(one);
+        // The snapshot and its mapped or copied backing have already gone
+        // out of scope when the independent consumer submits its GPU work.
+        assert(!produce(resident, 0, 47));
+        const float columns[] = {1, 2, 3, 4, 5, 6};
+        for (int mode = 0; mode <= 11; ++mode) {
+            DLManagedTensorVersioned *tensor;
+            @autoreleasepool {
+                tensor = produce(resident, mode, mode == 0 || mode == 8 ? 48 : -1);
+            }
+            if ((mode >= 3 && mode <= 7 && mode != 5) || mode == 9) {
+                assert(!tensor);
+                continue;
+            }
+            if (!tensor) fprintf(stderr, "Missing tensor for mode %d\n", mode);
+            if (mode == 1) {
+                check(tensor, 3, 2, 64, true, column_major);
+            } else if (mode == 5 || mode == 10) {
+                const float tail[] = {2, 3, 5, 6};
+                const float present[] = {1, 3, 4, 6};
+                check(tensor, 2, 2, 32, true, mode == 5 ? tail : present);
+            } else if (mode == 11) {
+                check(tensor, 0, 2, 32, true, NULL);
+            } else {
+                check(tensor, mode == 2 ? 0 : 3, 2, 32, true, columns);
+            }
+            tensor->deleter(tensor);
+        }
+        double sparse[130];
+        for (int i = 0; i < 65; ++i) {
+            sparse[i] = i * 1024;
+            sparse[i + 65] = -i * 1024;
+        }
+        for (int mode = 12; mode <= 13; ++mode) {
+            DLManagedTensorVersioned *selected = produce(resident, mode, -1);
+            if (!selected) fprintf(stderr, "Missing tensor for mode %d\n", mode);
+            check(selected, 65, 2, 64, true, sparse);
+            selected->deleter(selected);
+        }
+        assert(!produce(resident, 14, -1));
         // A rejecting consumer releases immediately, without submitting work.
         for (int i = 0; i < 32; ++i) {
             __weak id<MTLBuffer> observed;
