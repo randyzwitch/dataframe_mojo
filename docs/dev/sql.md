@@ -128,10 +128,12 @@ joins. Two tables are paired row by row only when no equality connects them.
 - `ROLLUP`, `CUBE`, `GROUPING SETS` and `()`, alone or beside plain keys,
   with `GROUPING(...)` and `GROUPING_ID(...)`. The input is read once for all
   the sets.
-- `count`, `sum`, `avg`, `min`, `max`, `median`, `quantile`,
-  `quantile_cont`, `stddev`, `stddev_pop`, `variance`, `var_pop`, `product`,
-  `first`, `last`, `any_value`, `arg_max`, `arg_min`, `max_by`, `min_by`,
-  `bool_and`, `bool_or`, `approx_count_distinct`.
+- `count`, `sum`, `avg`, `min`, `max`, `median`, `quantile_cont`,
+  `quantile_disc` (or `quantile`), `stddev`, `stddev_pop`, `variance`,
+  `var_pop`, `product`, `first`, `last`, `any_value`, `arg_max`, `arg_min`,
+  `max_by`, `min_by`, `bool_and`, `bool_or`, `approx_count_distinct`.
+  `quantile_disc` picks the smallest value with at least that fraction of the
+  values at or below it.
 - `count(DISTINCT x)`, and `FILTER (WHERE ...)` after any aggregate.
 - An aggregate of a constant, which has a value at every row: `sum(1)`
   counts the rows of each group, and `max(2 + 3)` is 5 for a group with rows
@@ -146,11 +148,19 @@ joins. Two tables are paired row by row only when no equality connects them.
   `nth_value` take `IGNORE NULLS`, written after the arguments:
   `lag(x, 2 IGNORE NULLS)`.
 - Every aggregate above over a whole partition; `count`, `sum`, `avg`, `min`,
-  `max`, `bool_and`, `bool_or`, `first` and `last` also over a frame.
+  `max`, `bool_and`, `bool_or`, `first` and `last` also over a frame, and
+  over any `ROWS`, `RANGE` or `GROUPS` frame `median`, `quantile_cont`,
+  `quantile_disc` (or `quantile`), `stddev`/`stddev_samp`, `stddev_pop`,
+  `variance`/`var_samp` and `var_pop`. `median` and `quantile_cont` of a
+  frame are Float64 (a decimal keeps its type, Float32 stays Float32) and
+  take numbers; `quantile_disc` is a value of the frame, of any type that
+  sorts: the smallest value with at least that fraction of the frame's
+  values at or below it. The moments are Float64; a sample moment of one
+  value is null and a population moment 0.
 - Frames: `ROWS` between any of `UNBOUNDED PRECEDING`, `n PRECEDING`,
   `CURRENT ROW`, `n FOLLOWING` and `UNBOUNDED FOLLOWING`; `GROUPS` with the
   same bounds, counted in groups of rows that tie; `RANGE` with the same
-  bounds, where `n` is a number literal measured in the single `ORDER BY`
+  bounds, where `n` is a number measured in the single `ORDER BY`
   value (a number, a date, where it counts days, or a timestamp), or an
   `INTERVAL` literal for dates and timestamps:
   `RANGE BETWEEN INTERVAL 7 DAY PRECEDING AND CURRENT ROW`. A row whose
@@ -161,6 +171,10 @@ joins. Two tables are paired row by row only when no equality connects them.
   default applies: with `ORDER BY`, from the partition's first row through
   the current row and the rows that tie with it; without, the whole
   partition.
+- A frame's offset `n` may be any expression that reads no column, as
+  `1 + 1 PRECEDING`. For `ROWS` and `GROUPS` a fraction rounds to the nearest
+  whole number, halves away from zero (`1.5 PRECEDING` is 2). An offset that
+  is null or below zero is an error.
 - A frame whose offsets leave no rows between them, as in
   `ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING`, is empty for every row: a count
   over it is 0 and every other function null. A frame written to run
@@ -181,8 +195,16 @@ joins. Two tables are paired row by row only when no equality connects them.
 - A subquery may read the query around it. It is planned as a join: `EXISTS`
   and `IN` as a semi or anti join, and a value as a group-by on the columns
   it compares, joined back. After `GROUP BY` it may read the grouping keys,
-  and is planned the same way against the groups. Some shapes have no such
-  plan yet and [raise an error](#subqueries-that-read-the-outer-query).
+  and is planned the same way against the groups. A subquery inside a
+  subquery may read the outermost query too, at any depth: the outer rows
+  are numbered and paired with the middle query's rows, and the inner
+  subquery reads each pair as it would read one row. A subquery tied to the
+  outer query by equalities alone may have `LIMIT`, `OFFSET`, windows,
+  `QUALIFY` and `DISTINCT ON`, which apply to the rows of each outer row:
+  it is computed once for every value of the compared columns, which join
+  its windows' partitions, its groups and its `DISTINCT ON`, and the first
+  rows of each value are kept by number. Some shapes have no such plan yet
+  and [raise an error](#subqueries-that-read-the-outer-query).
 
 ### Set operations, ORDER BY and LIMIT
 
@@ -306,11 +328,14 @@ operators.
 
 Tracked in [#1896](https://github.com/randyzwitch/dataframe_mojo/issues/1896).
 
-- `median`, `quantile`, `stddev`, `variance`, `product`, `any_value`,
-  `arg_max`, `arg_min`, `approx_count_distinct` and `count(DISTINCT x)` over
-  a frame that is part of the partition.
-- Frame offsets that are not literals (`RANGE BETWEEN x PRECEDING ...`,
-  `1 + 1 PRECEDING`), and `EXCLUDE` other than `EXCLUDE NO OTHERS`.
+- `product`, `any_value`, `arg_max`, `arg_min`, `approx_count_distinct` and
+  `count(DISTINCT x)` over a frame that is part of the partition, and
+  `median` or `quantile_cont` of dates and timestamps over one;
+  `quantile_disc` of strings, dates and other values that are not numbers
+  as a plain aggregate or over a whole partition (over a frame it works).
+- Frame offsets that read a column, a different offset for each row
+  (`RANGE BETWEEN x PRECEDING ...`), and `EXCLUDE` other than
+  `EXCLUDE NO OTHERS`.
 
 A window function in `WHERE`, `GROUP BY` or `HAVING`, or inside an aggregate
 or another window, is an error in SQL itself; filter by a window with
@@ -320,18 +345,24 @@ or another window, is an error in SQL itself; filter by a window with
 
 Tracked in [#1902](https://github.com/randyzwitch/dataframe_mojo/issues/1902).
 
-- A subquery that reads a query more than one level out, as a subquery
-  inside a subquery that reads the outermost table.
+- An outer query's columns read from a subquery in `FROM`, from a set
+  operation or a join's `ON` inside a subquery, or from a subquery's
+  `ORDER BY` alone. The error names the table or column.
+- A value subquery that reads a query more than one level out and has
+  `GROUP BY`, `HAVING` or `LIMIT`.
 - After `GROUP BY`, a subquery with an aggregate of the outer query's
   columns, as `(SELECT count(*) FROM u WHERE u.i < max(t.i))`. Reading the
   grouping keys works.
-- `EXISTS` whose subquery has `OFFSET`, `GROUP BY ALL` or grouping sets.
-- `IN` or `ANY`/`ALL` whose subquery has `LIMIT`, `OFFSET`, `GROUP BY` or
-  `HAVING`. One aggregate without those works.
-- A subquery with window functions, `QUALIFY` or `DISTINCT ON`, and one
-  without `FROM` that has `GROUP BY`, `HAVING`, `LIMIT` or an aggregate.
-- A value subquery with `GROUP BY ALL` or grouping sets, with a `LIMIT`
-  other than 1, or whose `GROUP BY` or `ORDER BY` reads the outer query, or
+- A subquery with `GROUP BY ALL` or grouping sets.
+- `LIMIT`, `OFFSET`, window functions, `QUALIFY` or `DISTINCT ON` in a
+  subquery tied to the outer query other than by equalities alone (in
+  `WHERE`, between its own columns and the outer query's), or whose windows
+  read the outer query. With equalities alone they work: they apply to the
+  rows of each outer row apart, and so do `GROUP BY` and `HAVING` under `IN`
+  and `ANY`/`ALL`.
+- A subquery without `FROM` that has `GROUP BY`, `HAVING`, `LIMIT` or an
+  aggregate.
+- A value subquery whose `GROUP BY` or `ORDER BY` reads the outer query, or
   whose `HAVING` does with `GROUP BY`.
 - A value subquery that compares the outer query other than by `=`, or
   selects its columns, and also has `GROUP BY`, `HAVING` or `LIMIT`.

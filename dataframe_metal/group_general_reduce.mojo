@@ -6,6 +6,8 @@ from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from .dictionary_numeric_metadata import (
     dictionary_map_words,
     pack_dictionary_maps,
+    resident_alias_words,
+    pack_resident_aliases,
 )
 from dataframe import DataFrame, DataType
 from dataframe.expr import MIN, MAX
@@ -244,16 +246,20 @@ def scan_general_groups[
         var state_words = entries * layout.value_words
         var count_words = capacity * layout.state_blocks()
         var resolved_values = entries * 2 if needs_resolver else 0
+        var aliases = resident_alias_words(
+            frame, plan.keys.names, len(words)
+        ) if resident else 0
+        var metadata_bytes = checked_mul(checked_add(len(words), aliases), 8)
         var device = (
             checked_mul(scratch_words, 4)
             + max(1, resolved_values) * 8
-            + len(words) * 8
+            + metadata_bytes
             + additional * 16
         )
         var readback = (
             4 * (capacity + count_words + state_words + 4) + 8 * resolved_values
         )
-        var staging = readback + len(words) * 8 if resident else 0
+        var staging = readback + metadata_bytes if resident else 0
         var reservation = _NativeReservation(
             scope,
             checked_add(device, staging),
@@ -262,6 +268,9 @@ def scan_general_groups[
         )
         comptime if translated_keys:
             pack_dictionary_maps(words, mappings)
+            windows[0].metadata_words = len(words)
+        if aliases:
+            pack_resident_aliases(words, frame, plan.keys.names, aliases)
             windows[0].metadata_words = len(words)
         var scratch = ctx.enqueue_create_buffer[DType.uint32](scratch_words)
         var extrema = ctx.enqueue_create_buffer[DType.int64](

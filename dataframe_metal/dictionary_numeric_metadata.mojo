@@ -1,5 +1,7 @@
 """Packed dictionary span descriptors for the general tuple hash scan."""
 from std.memory import ArcPointer
+from dataframe import DataFrame, DataType
+from .group_key_format import ALIAS_OFFSET_LIMIT, ALIAS_OFFSET_SHIFT
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
 
 # This allowance covers both the host metadata and its device copy. Code and
@@ -73,3 +75,52 @@ def pack_dictionary_maps(
                 32 * (i % 2)
             )
         at = values + (len(mapping.values) + 1) // 2
+
+
+def resident_alias_words(
+    schema: DataFrame, keys: List[String], base: Int
+) raises -> Int:
+    """A settled snapshot has a single dictionary per key, with no span table."""
+    var extra = 0
+    for name in keys:
+        var dtype = schema.column(name).dtype()
+        if not dtype.is_categorical():
+            continue
+        var labels = dtype.dictionary()
+        var n = len(labels[].canonical)
+        if n:
+            if dtype.physical() != DataType.UINT32 or n != len(labels[]):
+                raise Error("Invalid resident dictionary aliases")
+            extra += 1 + (n + 1) // 2
+    if extra > DICTIONARY_MAP_WORDS or base > ALIAS_OFFSET_LIMIT - extra:
+        raise Error("Resident dictionary aliases exceed the metadata limit")
+    return extra
+
+
+def pack_resident_aliases(
+    mut words: List[UInt64], schema: DataFrame, keys: List[String], extra: Int
+) raises:
+    var at = len(words)
+    words.resize(at + extra, 0)
+    for key in range(len(keys)):
+        var dtype = schema.column(keys[key]).dtype()
+        if not dtype.is_categorical():
+            continue
+        var labels = dtype.dictionary()
+        ref codes = labels[].canonical
+        if not codes:
+            continue
+        # Only UInt32 has this encoding. In particular a packed Boolean
+        # keeps its independent bit offset when it shares the tuple.
+        if ((words[12 + key] >> 34) & 15) != 7 or at + 1 + (
+            len(codes) + 1
+        ) // 2 > len(words):
+            raise Error("Invalid resident dictionary descriptor")
+        words[12 + key] |= UInt64(at) << ALIAS_OFFSET_SHIFT
+        words[at] = UInt64(len(codes))
+        at += 1
+        for i in range(len(codes)):
+            words[at + i // 2] |= UInt64(codes[i]) << UInt64(32 * (i % 2))
+        at += (len(codes) + 1) // 2
+    if at != len(words):
+        raise Error("Resident dictionary changed during group planning")

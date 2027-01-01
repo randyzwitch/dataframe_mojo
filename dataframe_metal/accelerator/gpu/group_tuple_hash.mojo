@@ -3,6 +3,8 @@ from std.atomic import Atomic
 from std.memory import Pointer, bitcast
 from ...group_key_format import (
     EXTENDED_KEY,
+    ALIAS_OFFSET_SHIFT,
+    ALIAS_OFFSET_LIMIT,
     TEXT_KEY,
     INT8_TAG,
     INT16_TAG,
@@ -110,7 +112,19 @@ def _tuple_value[
             if tag == 6:
                 return Int64(values.unsafe_bitcast[UInt16]()[unsafe_offset=row])
             if tag == 7:
-                return Int64(values.unsafe_bitcast[UInt32]()[unsafe_offset=row])
+                var code = values.unsafe_bitcast[UInt32]()[unsafe_offset=row]
+                var table = Int(
+                    (descriptor >> ALIAS_OFFSET_SHIFT)
+                    & UInt64(ALIAS_OFFSET_LIMIT - 1)
+                )
+                if table and UInt64(code) < metadata[unsafe_offset=table]:
+                    var pair = metadata[
+                        unsafe_offset=table + 1 + Int(code) // 2
+                    ]
+                    return Int64(UInt32(pair >> UInt64(32 * (code & 1))))
+                # An invalid code cannot alias a valid group. The gather
+                # checks it before indexing or exposing a dictionary.
+                return Int64(code)
             if tag == 8:
                 return values.unsafe_bitcast[Int64]()[unsafe_offset=row]
             var bits = values.unsafe_bitcast[UInt16]()[unsafe_offset=row]

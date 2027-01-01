@@ -32,6 +32,8 @@ mkdir "$work/examples"
 for example in "$root"/examples/*.mojo; do
     case "$(basename "$example")" in
         apple_metal.mojo|metal_api_profile.mojo) continue ;;
+        # The Metal module only ships in the Apple silicon package.
+        metal_dlpack.mojo) [[ "$platform" == osx-arm64 ]] || continue ;;
     esac
     cp "$example" "$work/examples/"
 done
@@ -105,10 +107,14 @@ output="$(pixi run --manifest-path pixi.toml --locked --clean-env --executable /
     mkdir -p bin
     for example in examples/*.mojo; do
         name="$(basename "$example" .mojo)"
-        # The DLPack example exports a C entry point for NumPy consumers.
-        if [[ "$name" == dlpack ]]; then
-            library="bin/dlpack.${native##*.}"
-            mojo build --emit shared-lib "$example" -o "$library" >&2
+        # DLPack examples are C entry points, not executable programs.
+        if [[ "$name" == dlpack || "$name" == metal_dlpack ]]; then
+            library="bin/$name.${native##*.}"
+            if [[ "$name" == metal_dlpack ]]; then
+                mojo build --target-accelerator=metal:1 --emit shared-lib "$example" -o "$library" >&2
+            else
+                mojo build --emit shared-lib "$example" -o "$library" >&2
+            fi
             test -s "$library"
         else
             mojo build "$example" -o "bin/$name" >&2
@@ -116,7 +122,7 @@ output="$(pixi run --manifest-path pixi.toml --locked --clean-env --executable /
     done
     for example in examples/*.mojo; do
         name="$(basename "$example" .mojo)"
-        if [[ "$name" == dlpack ]]; then
+        if [[ "$name" == dlpack || "$name" == metal_dlpack ]]; then
             continue
         elif [[ "$name" == sales ]]; then
             bin/sales
