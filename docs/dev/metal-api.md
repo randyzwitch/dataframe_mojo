@@ -651,7 +651,12 @@ compiled instructions including compiler bookkeeping, and up to 8,192
 Unicode intervals. The planner checks repetition expansion before
 compiling. A cycle consisting only of zero-width steps, such as the
 loop in `(?:a?)*`, goes to the CPU. Oversized programs and invalid
-patterns retain CPU behavior. Capture extraction uses the same program with byte offsets.
+patterns generally retain CPU behavior. For whole-match predicates,
+the planner can also reduce fixed repetitions such as `(ab){40}` to
+a single literal when the program exceeds the instruction limit.
+Only literal scalars, groups, concatenation and positive exact repeats
+qualify. Every intermediate result must fit in 256 UTF-8 bytes.
+Capture extraction uses the original program with byte offsets.
 Splitting and replacement have separate eligibility rules. There is no new
 automatic cost estimate. See [storage](metal-memory.md#regex-program-storage).
 

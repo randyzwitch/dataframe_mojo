@@ -536,7 +536,7 @@ def test_metal_find_trailing_dot() raises:
         assert_true(report.item(last, "result_used").bool())
         assert_true(report.item(last, "result_device").string() == "metal")
         assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
-    for unsupported in ["+", "a{80}"]:
+    for unsupported in ["+", "a{80,81}"]:
         assert_true(
             not plan_utf8_filter(frame.lazy().select(s.find(unsupported)))
         )
@@ -1149,8 +1149,11 @@ def test_metal_regex_program_budget_and_declines() raises:
         "a{20,3}",
         "(?:a?)*",
         "(?:a?)+",
-        "a{65}",
-        "(ab){40}",
+        "a{257}",
+        "(ab|cd){40}",
+        "(ab){129}",
+        "(?i:ab){40}",
+        "(ab){39,40}",
         "a{100000}",
         "(a{50}){50}",
         String("a") * 257,
@@ -1489,3 +1492,86 @@ def test_metal_regex_match_window_budget() raises:
     with assert_raises(contains="budget"):
         _ = execute_utf8_filter(query, plan_utf8_filter(query).value())
     assert_equal(stats[].launches.load(), Int64(0))
+
+
+# requires: metal
+def test_metal_fixed_regex_literals() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var ab = String("ab") * 40
+    var repeated = String("é.") * 70
+    var frame = DataFrame(
+        [
+            Series(
+                "s",
+                StringColumn(
+                    [
+                        "skip",
+                        "🙂" + ab + ab,
+                        ab,
+                        String("ab") * 39,
+                        String("a") * 130,
+                        "x" + repeated + "y",
+                        String("🙂") * 64,
+                        String("é") * 128,
+                        "",
+                        "hidden",
+                    ],
+                    [
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        True,
+                        False,
+                    ],
+                ),
+            ).slice(1, 9),
+            Series("v", Column[Int32]([1, 2, 3, 4, 5, 6, 7, 8, 9])),
+        ]
+    )
+    var s = col("s").str()
+    for pattern in [
+        "(ab){40}",
+        "a{65}",
+        "a{80}",
+        "((?:ab){8}){5}",
+        "x(é\\.){70}y",
+        "(🙂){64}",
+        "é{128}",
+    ]:
+        for expr in [
+            s.find(pattern),
+            s.contains(pattern),
+            ~s.contains(pattern),
+            s.count_matches(pattern),
+        ]:
+            var q = frame.lazy().select(expr.alias("hit"))
+            var plan = plan_utf8_filter(q)
+            assert_true(Bool(plan), pattern)
+            assert_true(not plan.value().regex_program)
+            assert_true(len(plan.value().literal) <= 256)
+            var expected = q.collect(
+                engine="cpu", optimize=False, streaming=False
+            )
+            var actual, report = q.profile(accelerator=runtime)
+            assert_true(actual.equals(expected), pattern)
+            assert_true(
+                report.item(
+                    report.height() - 1, "gpu_completed_launches"
+                ).int64()
+                > 0
+            )
+    var summary = (
+        frame.lazy().filter(s.contains("(ab){40}")).select(col("v").sum())
+    )
+    var result, profile = summary.profile(accelerator=runtime)
+    assert_true(result.equals(summary.collect(engine="cpu")))
+    assert_equal(
+        profile.item(profile.height() - 1, "result_device").string(), "metal"
+    )
