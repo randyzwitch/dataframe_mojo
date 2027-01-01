@@ -510,7 +510,7 @@ def general_case_mode(bundle: Composition) -> Int:
     return Int(needs_general_values(bundle))
 
 
-def _dispatch_general[
+def dispatch_general[
     global_state: Bool, moments: Bool = False
 ](
     plan: GroupedComposition,
@@ -521,6 +521,10 @@ def _dispatch_general[
     capacity: Int,
     moment_mask: UInt32 = 0,
     cached: Bool = False,
+    *,
+    resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
+    selection: Optional[DeviceBuffer[DType.uint32]] = None,
+    drop_null_keys: Bool = False,
 ) raises -> GroupedPartials:
     var dtypes = List[DataType]()
     for field in plan.selected.bundle.fields:
@@ -541,6 +545,9 @@ def _dispatch_general[
                     capacity,
                     moment_mask,
                     cached,
+                    resident=resident,
+                    selection=selection,
+                    drop_null_keys=drop_null_keys,
                 )
             if case_mode == 1:
                 return scan_general_groups[
@@ -554,6 +561,9 @@ def _dispatch_general[
                     capacity,
                     moment_mask,
                     cached,
+                    resident=resident,
+                    selection=selection,
+                    drop_null_keys=drop_null_keys,
                 )
             return scan_general_groups[
                 False, False, global_state, mask, moments
@@ -566,6 +576,9 @@ def _dispatch_general[
                 capacity,
                 moment_mask,
                 cached,
+                resident=resident,
+                selection=selection,
+                drop_null_keys=drop_null_keys,
             )
     raise Error("Metal grouped value dtype mask was not dispatched")
 
@@ -586,7 +599,7 @@ def general_partials[
     var capacity = sample.capacity()
     try:
         if force_global or sample.global_state():
-            return _dispatch_general[True, moments](
+            return dispatch_general[True, moments](
                 plan,
                 frame,
                 scope,
@@ -596,7 +609,7 @@ def general_partials[
                 moment_mask,
                 cached,
             )
-        return _dispatch_general[False, moments](
+        return dispatch_general[False, moments](
             plan, frame, scope, zero_copy, timings, 512, moment_mask, cached
         )
     except error:
@@ -609,7 +622,7 @@ def general_partials[
     # Sampling describes cost, not coverage. Capacity overflow always retries
     # the complete query on GPU with the full supported table.
     try:
-        return _dispatch_general[True, moments](
+        return dispatch_general[True, moments](
             plan, frame, scope, zero_copy, timings, 131072, moment_mask, cached
         )
     except error:

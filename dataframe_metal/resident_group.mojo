@@ -3,9 +3,8 @@ from dataframe import DataFrame, DataType, Expr, LazyFrame, Series
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
-from .composition_plan import needs_general_values
 from .group_finish import append_group_values
-from .group_general_reduce import scan_general_groups
+from .group_general_reduce import dispatch_general
 from .group_layout import GENERAL_TABLE_LIMIT, GROUP_CAPACITY_RETRY
 from .group_output import group_order
 from .group_partials import GroupedPartials
@@ -74,7 +73,7 @@ struct ResidentGroupBy(Movable):
                     masked_region(self._schema, expressions, self._keys),
                     expressions,
                 )
-        if not matched or needs_general_values(matched.value().selected.bundle):
+        if not matched:
             raise Error("Unsupported resident grouped summary")
         ref plan = matched.value()
         if self._rows >= Int(Int32.max):
@@ -143,6 +142,8 @@ struct ResidentGroupBy(Movable):
         mask: UInt32,
         selection: Optional[DeviceBuffer[DType.uint32]],
     ) raises -> GroupedPartials:
+        # Use the lazy scan's exact dtype and conditional evaluator
+        # specializations, including the Int64 ticket resolver.
         # Do not sample keys on the host. Start with the smallest global
         # table and retry the complete scan only on capacity exhaustion.
         var capacity = 512
@@ -150,7 +151,7 @@ struct ResidentGroupBy(Movable):
         var dummy = _NativeReservation(self._scope, 1, owned=1)
         while True:
             try:
-                var result = scan_general_groups[moments=moments](
+                var result = dispatch_general[True, moments](
                     plan,
                     self._schema,
                     self._scope,
