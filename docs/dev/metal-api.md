@@ -405,6 +405,20 @@ The range path allows 65,536 rows and 32 million row visits per measure
 per group. A frame can use one non-null Int32 grouping column with up to
 eight distinct values. The host keeps the bounds and any sorted positions.
 
+### Positions of window extrema
+
+Use `col("price").arg_max().rolling("t", "7d")` for the position of
+the first highest price in each window. Direct `arg_min` and `arg_max`
+accept Int32, Int64 and temporal values in rolling and dynamic windows.
+The result is a zero-based UInt32 position within the window in stable
+time order. Null rows occupy positions but cannot win. An empty or
+all-null window yields null.
+
+Metal returns the winning value and its first position in each tile.
+The host adds the number of preceding rows in the window and keeps the
+earlier position on ties across tiles and pages. Position and valid
+count share one output word, so the page budget is unchanged.
+
 ### Int64 window totals
 
 A window can have a valid Int64 sum even if a partial total overflows.

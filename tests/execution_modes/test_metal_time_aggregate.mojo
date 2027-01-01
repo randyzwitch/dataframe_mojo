@@ -1206,3 +1206,105 @@ def test_metal_int64_time_windows() raises:
     assert_true(
         execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
     )
+
+
+# requires: metal
+def test_metal_time_window_arg_extrema() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var clock = List[Int64]()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    for i in range(8200):
+        clock.append(Int64(0 if i < 4 else 1))
+        # Slice away three rows. One all-null day precedes the long day.
+        # The tied minimum straddles a tile boundary, the maximum
+        # comes after two full tiles and an earlier invalid maximum.
+        values.append(
+            Int64.min if i
+            in [4099, 4100] else Int64.max if i
+            in [4, 8197, 8198] else Int64(i)
+        )
+        valid.append(i > 7)
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64](clock^)).with_dtype(DataType.DATE),
+            Series("n", Column[Int64](values^, valid)),
+        ]
+    ).slice(3, 8197)
+    var n = col("n")
+    var fields: List[Expr] = [
+        n.arg_min().alias("lo"),
+        n.arg_max().alias("hi"),
+        n.min().alias("minimum"),
+        n.max().alias("maximum"),
+    ]
+    var q = frame.lazy().group_by_dynamic("t", "1d").agg(fields)
+    var expected = q.collect(engine="cpu")
+    assert_true(expected.item(0, "lo").is_null())
+    assert_true(expected.item(0, "hi").is_null())
+    assert_equal(expected.item(1, "lo").uint32(), UInt32(4095))
+    assert_equal(expected.item(1, "hi").uint32(), UInt32(8193))
+    for mapped in [True, False]:
+        assert_true(execute_time_aggregate(q, mapped)[0].equals(expected))
+    var actual, report = q.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=8192)
+    )
+    assert_true(actual.equals(expected))
+    var last = report.height() - 1
+    assert_equal(report.item(last, "result_device").string(), "metal")
+    assert_true(report.item(last, "peak_reserved_bytes").int64() <= 8192)
+    assert_true(
+        report.item(last, "gpu_completed_launches").int64() > Int64(len(fields))
+    )
+    var base = _clock_frame()
+    var data = DataFrame(
+        [
+            base.column("t"),
+            base.column("v"),
+            Series("g", Column[Int32]([1, 1, 1, 2, 2, 2])),
+            Series("time", Column[Int64]([8, 9, 9, -8, 4, 2])).with_dtype(
+                DataType.duration("ns")
+            ),
+        ]
+    )
+    var v = col("v")
+    var mixed: List[Expr] = [
+        v.arg_max().alias("best"),
+        col("time").arg_min().alias("first"),
+        col("time").arg_max().alias("last"),
+    ]
+    var shuffled = data.take([4, 2, 5, 1, 3, 0])
+    for closed in ["left", "right", "both", "none"]:
+        var grouped = (
+            shuffled.lazy()
+            .rolling("t", "3ms", offset="-1ms", closed=closed, group_by="g")
+            .agg(mixed)
+        )
+        assert_true(
+            execute_time_aggregate(grouped)[0].equals(
+                grouped.collect(engine="cpu")
+            )
+        )
+        var overlap = (
+            data.lazy()
+            .group_by_dynamic("t", "2ms", period="4ms", closed=closed)
+            .agg(mixed)
+        )
+        assert_true(
+            execute_time_aggregate(overlap)[0].equals(
+                overlap.collect(engine="cpu")
+            )
+        )
+    var expr = data.lazy().select(v.arg_min().rolling("t", "2ms", offset="0ms"))
+    var projected, trace = expr.profile(accelerator=runtime)
+    assert_true(projected.equals(expr.collect(engine="cpu")))
+    assert_equal(
+        trace.item(trace.height() - 1, "result_device").string(), "metal"
+    )
+    var empty = data.clear().lazy().rolling("t", "2ms").agg(mixed)
+    assert_true(
+        execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
+    )

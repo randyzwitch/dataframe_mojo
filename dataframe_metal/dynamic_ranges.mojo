@@ -6,6 +6,8 @@ from dataframe.expr import (
     SUM,
     MIN,
     MAX,
+    ARG_MIN,
+    ARG_MAX,
     MEAN,
     ANY,
     ALL,
@@ -111,10 +113,13 @@ def _range_fields(
                 or values.is_chunked()
             ):
                 return False
-        elif top.op not in [SUM, MIN, MAX, MEAN] or (
+        elif top.op not in [SUM, MIN, MAX, ARG_MIN, ARG_MAX, MEAN] or (
             (
                 values.dtype() not in [DataType.INT32, DataType.INT64]
-                and not (top.op in [MIN, MAX] and values.dtype().is_temporal())
+                and not (
+                    top.op in [MIN, MAX, ARG_MIN, ARG_MAX]
+                    and values.dtype().is_temporal()
+                )
             )
             or values.is_chunked()
             or (len(values) and not _physical_predicate_buffers(values))
@@ -426,8 +431,8 @@ def _page[
                 value_offset,
                 bit_offset,
                 nullable,
-                UInt32(op == MIN or op == MAX),
-                UInt32(op == MAX),
+                UInt32(op in [MIN, MAX, ARG_MIN, ARG_MAX]),
+                UInt32(op == MAX or op == ARG_MAX),
                 output,
                 grid_dim=(groups + 127) // 128,
                 block_dim=128,
@@ -543,6 +548,9 @@ def execute_dynamic_ranges(
         var integers = List[Int64]()
         var means = List[Float64]()
         var extrema = List[Int32]()
+        var arg = top.op == ARG_MIN or top.op == ARG_MAX
+        var positions = List[UInt32]()
+        var position = UInt32(0)
         # Stream bounds in window order. A large window can have several
         # partials on a page or continue on the next page. Overlap can
         # move the next start backwards after a split, so track both
@@ -644,10 +652,19 @@ def execute_dynamic_ranges(
                     var part = page[2 * i]
                     if packed:
                         value += part
-                    elif top.op == MIN:
-                        value = min(value, part) if count else part
-                    elif top.op == MAX:
-                        value = max(value, part) if count else part
+                    elif arg or top.op == MIN or top.op == MAX:
+                        var largest = top.op == MAX or top.op == ARG_MAX
+                        if not count or (
+                            part > value if largest else part < value
+                        ):
+                            value = part
+                            if arg:
+                                # Count every preceding row, including nulls.
+                                # Equal values keep the earlier tile's winner.
+                                var before = bounds[2 * i] - pairs[2 * finished]
+                                position = before + UInt32(
+                                    word >> RANGE_COUNT_BITS
+                                )
                     else:
                         # At most 65,536 Int32 observations per window.
                         value += part
@@ -673,6 +690,10 @@ def execute_dynamic_ranges(
                         valid.append(present)
                         integers.append(Int64(total) if present else Int64(0))
                     total = 0
+                elif arg:
+                    valid.append(count > 0)
+                    positions.append(position)
+                    position = 0
                 elif packed:
                     integers.append(value)
                     integers.append(count)
@@ -697,6 +718,10 @@ def execute_dynamic_ranges(
         if packed:
             columns.append(_bool_result(expr, pairs, integers))
             boolean_counts[field] = integers^
+        elif arg:
+            columns.append(
+                Series(expr._name, Column[UInt32](positions^, valid))
+            )
         elif top.op == SUM or (wide and top.op != MEAN):
             var result = Series(expr._name, Column[Int64](integers^, valid))
             if logical.is_temporal():
