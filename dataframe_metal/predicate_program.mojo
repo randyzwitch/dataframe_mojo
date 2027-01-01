@@ -86,10 +86,12 @@ def _range(
         expression._nodes[first].op == AND or expression._nodes[first].op == OR
     ):
         first = expression._nodes[first].left
-    var left = expression._nodes[first].left
-    if left < 0 or expression._nodes[left].op != COL:
+    var column = expression._nodes[first].left
+    if column < 0 or expression._nodes[column].op != COL:
+        column = expression._nodes[first].right
+    if column < 0 or expression._nodes[column].op != COL:
         return None
-    var name = expression._nodes[left].text.copy()
+    var name = expression._nodes[column].text.copy()
     if name not in frame.columns():
         return None
     var dtype = frame.column(name).dtype()
@@ -221,15 +223,6 @@ def _emit(
     var equal = expression.copy()
     if unequal or missing:
         equal._nodes[at].op = EQ
-    if (
-        missing
-        and root.left >= 0
-        and root.right >= 0
-        and expression._nodes[root.left].op != COL
-        and expression._nodes[root.right].op == COL
-    ):
-        equal._nodes[at].left = root.right
-        equal._nodes[at].right = root.left
     var membership = compile_membership(expression, at, frame)
     var bounds = _range(
         equal if unequal or missing else expression, at, frame, allow_temporal

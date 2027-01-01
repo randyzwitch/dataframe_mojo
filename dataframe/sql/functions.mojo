@@ -10,7 +10,7 @@ comptime AGGREGATES = (
     " any_value approx_count_distinct arg_max arg_min avg bool_and bool_or"
     " count first grouping grouping_id last max max_by mean median min"
     " min_by product quantile"
-    " quantile_cont stddev stddev_pop stddev_samp sum var_pop var_samp"
+    " quantile_cont quantile_disc stddev stddev_pop stddev_samp sum var_pop var_samp"
     " variance "
 )
 

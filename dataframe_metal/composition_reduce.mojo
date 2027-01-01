@@ -413,7 +413,7 @@ def _scan_host(
     if carry or not last_window:
         if not (
             resident
-            and selection
+            and mode.compound
             and rows
             and mode.mixed
             and (not mode.float_fields or (mode.wide and mode.precise))
