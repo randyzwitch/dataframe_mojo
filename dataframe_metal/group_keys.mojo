@@ -86,7 +86,10 @@ def sample_key_word(value: AnyValue, dtype: DataType) raises -> Int64:
 
 
 def compile_group_keys(
-    names: List[String], frame: DataFrame
+    names: List[String],
+    frame: DataFrame,
+    *,
+    resident: Bool = False,
 ) raises -> Optional[GroupKeys]:
     if len(names) == 0 or len(names) > MAX_GROUP_KEYS:
         return None
@@ -98,6 +101,16 @@ def compile_group_keys(
             if names[previous] == names[i]:
                 return None
         var dtype = frame.column(names[i]).dtype()
+        if resident:
+            # Only the equality descriptor sees physical storage. Leave the
+            # logical schema intact for measure and predicate binding.
+            if dtype.is_categorical():
+                if not dtype.has_dictionary():
+                    return None
+                var labels = dtype.dictionary()
+                if labels[].grows or labels[].canonical:
+                    return None
+            dtype = dtype.physical()
         if group_key_tag(dtype) < 0:
             return None
         dtypes.append(dtype)

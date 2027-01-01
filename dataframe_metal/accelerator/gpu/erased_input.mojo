@@ -75,6 +75,23 @@ def resident_view(
     raise Error("Unsupported resident column type")
 
 
+def resident_group_view(
+    owner: NativeColumnAny, empty: DeviceBuffer[DType.uint8]
+) raises -> NumericView:
+    """Bind a retained group key with its exact storage tag and bit offsets."""
+    if owner.is_packed_bool():
+        return resident_view(owner, empty)
+    var dtype = owner.logical.physical()
+    comptime for tag in range(len(KEY_TYPES)):
+        comptime D = KEY_TYPES[tag]
+        comptime if D != DType.bool:
+            if dtype == DataType.of(D):
+                return _native_view[D](
+                    owner._storage[NativeColumn[D]], empty, tag
+                )
+    raise Error("Unsupported resident group input")
+
+
 def _place[
     D: DType
 ](
