@@ -616,8 +616,15 @@ For nearest searches, missing right timestamps can interrupt a run of
 duplicates or prevent an exact match. Metal reads the same per-row
 limits that the CPU library uses for those cases.
 
-The device searches for each left row and returns one ticket per row.
-The host maps tickets to original right positions and gathers payloads.
+Metal searches up to 65,536 left rows at a time. With a finite device
+budget the provider copies keys at their physical width to avoid page
+rounding and reduces the batch size to fit. The right keys and group
+bounds stay on the device across batches. A single left row must fit
+alongside them. The limit covers device and host ticket buffers,
+host gather positions, key validity, and any device group IDs in that
+batch. The host gathers payload chunks as each batch finishes, preserving
+left row order without a full column of match positions.
+
 Indexed searches upload one Int32 ID per left row, two Int32 bounds
 per group and, for nearest with missing right keys, one extra Int32
 per retained right key. The budget includes staging for these arrays.

@@ -196,3 +196,43 @@ def regex_program_bytes(
     except:
         pass
     return List[UInt8]()
+
+
+def fixed_regex_bytes(pattern: String) -> List[UInt8]:
+    """Lower one exact, nonempty match for whole-match predicates only."""
+    from regex_mojo.syntax import NODE_LITERAL, NODE_CONCAT, NODE_GROUP
+    from unicode_mojo.utf8 import unsafe_append_codepoint
+
+    if pattern.byte_length() > 256:
+        return List[UInt8]()
+    try:
+        var tree = parse(pattern)
+        # Children precede parents. Bound every intermediate, including
+        # nested repeats, before duplicating its bytes.
+        var parts = List[List[UInt8]]()
+        for node in range(len(tree.kind)):
+            var kind = tree.kind[node]
+            var part = List[UInt8]()
+            if kind == NODE_LITERAL:
+                unsafe_append_codepoint(part, tree.a[node])
+            elif kind == NODE_REPEAT:
+                var count = tree.a[node]
+                if count < 1 or count != tree.b[node]:
+                    return List[UInt8]()
+                ref child = parts[tree.kid(node, 0)]
+                if not child or count > 256 // len(child):
+                    return List[UInt8]()
+                for _ in range(count):
+                    part.extend(child.copy())
+            elif kind == NODE_GROUP or kind == NODE_CONCAT:
+                for i in range(tree.count[node]):
+                    ref segment = parts[tree.kid(node, i)]
+                    if len(part) + len(segment) > 256:
+                        return List[UInt8]()
+                    part.extend(segment.copy())
+            else:
+                return List[UInt8]()
+            parts.append(part^)
+        return parts[tree.root].copy()
+    except:
+        return List[UInt8]()

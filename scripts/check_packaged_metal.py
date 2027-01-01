@@ -68,6 +68,8 @@ def contracts():
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_asof_native_integers_preserve_distances":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_tiles_reuse_the_right_index":
+            "tests.execution_modes.test_metal_asof_search",
         "test_metal_asof_floating_clocks_and_tolerance":
             "tests.execution_modes.test_metal_asof_search",
         "test_metal_window_order_float_bits_ties_and_limits":
@@ -78,10 +80,14 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_clock_tiles_index_and_budget":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_dynamic_daylight_and_month_groups":
+            "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_rolling_repeated_hour_and_clamped_timestamps":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_window_clamping_and_statistics":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_round_cutoffs_limits_and_nulls":
+            "tests.execution_modes.test_metal_time_buckets",
         "test_metal_calendar_window_index_and_extremes":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_window_order_sorted_clock_mixed_values":
@@ -117,6 +123,10 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":
             "tests.execution_modes.test_metal_double_reduce",
+        "test_resident_mixed_float64_shares_packed_counts":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_resident_mixed_float64_numeric_text_and_pairs":
+            "tests.execution_modes.test_metal_double_reduce",
         "test_metal_resident_double_reductions_packed_windows":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_resident_double_reductions_sensitive_totals":
@@ -131,6 +141,8 @@ def contracts():
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_mixed_validity_budgets":
             "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_matching_typed_comparison_bounds":
+            "tests.execution_modes.test_metal_predicates",
         "test_metal_predicate_validity_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_nested_and_temporal":
@@ -173,7 +185,15 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_row_text":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_row_text_limits":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_mixed_summary_windows":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_sum_minimum_scratch":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_numeric_grid_windows":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_windowed_float_proof":
             "tests.execution_modes.test_metal_resident",
@@ -207,8 +227,26 @@ def contracts():
             "tests.execution_modes.test_metal_resident",
         "test_metal_regex_replace_templates":
             "tests.execution_modes.test_metal_text_replace",
+        "test_metal_regex_replacement_column":
+            "tests.execution_modes.test_metal_text_replace",
         "test_metal_regex_replace_budget":
             "tests.execution_modes.test_metal_text_replace",
+        "test_metal_list_concat_slices_and_nulls":
+            "tests.execution_modes.test_metal_list_concat",
+        "test_metal_list_concat_empty_and_declines":
+            "tests.execution_modes.test_metal_list_concat",
+        "test_metal_literal_replacement_columns_preserve_row_alignment":
+            "tests.execution_modes.test_metal_text_replace",
+        "test_metal_literal_replacement_limits_unicode_aliases_and_nulls":
+            "tests.execution_modes.test_metal_text_replace",
+        "test_metal_row_regex_patterns":
+            "tests.execution_modes.test_metal_row_text",
+        "test_metal_row_regex_preflight":
+            "tests.execution_modes.test_metal_row_text",
+        "test_metal_row_text_independent_slices_and_nulls":
+            "tests.execution_modes.test_metal_row_text",
+        "test_metal_row_text_preflights_late_pairs":
+            "tests.execution_modes.test_metal_row_text",
         "test_metal_regex_match_lists":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_match_window_budget":
@@ -216,6 +254,10 @@ def contracts():
         "test_metal_regex_capture_priority_names_and_empty_strings":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_capture_budget_and_parent_validity":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_find_trailing_dot":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_fixed_regex_literals":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_program_priorities_and_empty_matches":
             "tests.execution_modes.test_metal_utf8_literal_predicate",

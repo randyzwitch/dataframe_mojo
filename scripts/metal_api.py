@@ -216,6 +216,7 @@ RULES = {
         "GroupLevels": "grouping grouping_id",
         "ElementPredicate": "element",
         "ListConcat": "concat_list",
+        "ListPair": "list",
         "DateFields": "date",
         "Clock": "time datetime",
         "BuildDuration": "duration",
@@ -224,7 +225,7 @@ RULES = {
         "Plan": "all first last nth by_dtype exclude columns col lit null sql",
         "Host": (
             "concat scan_csv scan_parquet scan_ipc scan_ndjson new_series from_dict "
-            "list from_dicts date_range datetime_range generate_temporary_column_name "
+            "from_dicts date_range datetime_range generate_temporary_column_name "
             "is_ordered_categorical memory_limit memory_usage set_memory_limit "
             "export_dlpack export_arrow export_arrow_series from_arrow import_arrow import_arrow_series "
             "read_csv to_csv_string write_csv parquet_backend_version parquet_library_candidates "
@@ -305,7 +306,7 @@ ROUTES = {
     "Partition": "Stable GPU sort by partition and optional order keys. Host scatter for direct first, last, length, count and cumulative count windows.",
     "Window": "Eligible integer rolling sums and means, unweighted Float16, Float32 and Float64 sums and means including multi-level frames, short Int32 variances and standard deviations, unweighted native numeric extrema including floating-point, decimal and 128-bit integer values, prefixes and differences, numeric shifts with an optional scalar literal, nonzero null-skipping shifts on Int32, Int64 or Float32, frame mean fill on a selected Int32 column, directional null fills on flat fields, or direct average, min, max, dense or ordinal ranks.",
     "Mask": "Stable GPU tickets and CPU equality produce duplicate or unique masks on eligible key tuples. First and last distinct use one expression key.",
-    "Buckets": "Fixed periods and positive calendar month truncation on Date or zone-free Datetime. Truncation floors, rounding moves ties forward and whole weeks align to Monday.",
+    "Buckets": "Fixed periods and positive calendar months on Date or zone-free Datetime. Whole weeks align to Monday. Calendar rounding shifts by 14 days per month before truncating.",
     "Epoch": "Direct UTC epoch or timestamp from Date or Datetime. Negative fractions round down. The host checks scale overflow. Zoned input keeps the UTC instant.",
     "Duration": "One native Duration projection to whole units from days through nanoseconds. Negative results truncate toward zero.",
     "LocalOrder": "Int32 peak comparisons. Unweighted fixed windows support native numeric medians, quantiles and ranks. Ranks also accept Boolean and temporal values. Metal selects the endpoints or tie interval locally through 32 rows or with wider Int32 kernels and indexes. The host interpolates and resolves seeded random ties. Indexed dense ranks support at most 715,827,882 rows.",
@@ -381,7 +382,7 @@ ROUTES = {
     "Codes": "Comparison of categorical or enum physical codes with an Int64 literal. Reading the physical view alone is a host metadata operation.",
     "Frequency": "One direct integer column, including null. Device sort, then host group counting, optional frequency order and Float64 normalization.",
     "Insertion": "Sorted Int32 or Int64 with a matching query column, null or representable integer literal. Raw UTF-8 accepts a literal or matching column, up to 1,048,576 sorted rows and a 64 MiB packed arena.",
-    "DynamicTime": "Sorted Date or naive Datetime, optionally partitioned by up to eight non-null Int32 keys, with fixed equal period and stride, default offset, left closure and labels. Host forms buckets for the same direct Int32 reductions and bounds as trailing windows.",
+    "DynamicTime": "Sorted Date or Datetime, optionally partitioned by up to eight non-null Int32 keys. Equal period and stride, default offset, left closure and labels. Calendar months and zoned calendar days use up to 65,536 contiguous periods. Host forms labels and Metal reduces peers.",
     "AppendConstant": "Extend an Int32 column with a literal or null, or a raw UTF-8 column with a string literal up to 16 MiB of output. At most 1,048,576 output rows.",
     "EntropySum": "Up to 1,048,576 nonnegative Int32 rows. Metal computes partial sums for normalization or a positive-row bitmap for raw entropy. Host logarithms use Float64.",
     "Overwrite": "Positional left update on two matching Int32 schemas. Supports either null overwrite policy, up to 64 columns and 8,000,000 cells. For a single Int32 key and payload, a host lookup maps unique right keys to device row selections.",
@@ -408,6 +409,7 @@ ROUTES = {
     "StructField": "Select one or more physical Int32 fields from a nullable struct or expand all its Int32 fields. Metal intersects parent and child validity. Host copies values.",
     "MultiPattern": "Up to 32 case-sensitive UTF-8 literal patterns with either priority. Device finds matches and host assembles at most 1 MiB per window.",
     "SplitText": "Direct UTF-8 split. The ASCII fast path marks one-byte delimiters. Bounded regex programs cover inclusive, multibyte and regex separators, including empty regex code point splits. The host builds lists.",
+    "ListPair": "Two direct Int32 or two List(Int32) columns. Each operand becomes one element, including nulls. At most 1,048,576 rows and 4,194,304 stored leaf values across both inputs.",
     "ListConcat": "Two direct Int32 lists or scalar columns, up to 1,048,576 parents and 4,194,304 source children. Host prepares offsets and tickets.",
     "NestedJoin": "Join raw UTF-8 children with a literal separator of up to 256 bytes. Metal computes lengths and null status. Host packs at most 64 MiB.",
     "NestedSets": "Paired Int32 lists with at most 64 combined items per row. Device flags membership and duplicates. Host gathers ordered results.",
@@ -432,7 +434,9 @@ ROUTES = {
     "Positions": "One direct list or array projection. GPU offsets drive lengths or host child gathers. Strict array bounds are checked before dispatch.",
     "Vector": "Two Float32 array columns or two uniform Float32 lists with matching widths of 1 to 4,096. Parent nulls propagate. No general ragged list or Float64 math.",
     "Slices": "GPU byte bounds for binary and UTF-8 slices. For categories Metal looks up host-computed label bounds. The host assembles the variable-length output.",
-    "Text": "Bounded UTF-8 length, literal byte position and non-overlapping match count projections and byte-exact literal filters and Boolean projections including ordering, set membership and literal substring sets with optional ASCII folding. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. Lowercase and uppercase match Mojo 1.3 String.lower() and String.upper() across Unicode scalars on plain UTF-8 columns. Title case requires ASCII. Latin NFC supports runs of U+0300 through U+0314 after a supported first composition. Find, count and containment also admit a literal regex with at most one wildcard dot, one greedy plus on a literal scalar or a final repeated literal group such as (ab)+ or (?:ab)+ (256 bytes maximum). One Unicode class with up to 4,096 intervals supports literal surroundings, row anchors, Unicode properties, negation and positive greedy or lazy repeats with explicit bounds through 256. Whole-match predicates, find and count can also use a compiled regex program of up to 64 instructions and 8,192 alphabet intervals without zero-width cycles. Group extraction, splitting and replacement have separate limits.",
+    "RowReplace": "Two raw UTF-8 columns with a fixed literal or bounded regex. Pattern and replacement values up to 256 bytes. Metal finds spans and captures. The host expands templates.",
+    "RowText": "Two raw UTF-8 columns in a projection or a flat filter. Prefix, suffix, literal containment or regex containment with up to 128 distinct patterns and 4 MiB of programs. At most 65,536 bytes per source row and 256 per pattern.",
+    "Text": "Bounded UTF-8 length, literal byte position and non-overlapping match count projections and byte-exact literal filters and Boolean projections including ordering, set membership and literal substring sets with optional ASCII folding. String character/byte lengths return Int64. Binary size in bytes returns UInt32 and indexed byte access returns UInt8. Binary literals and bounded categorical label lengths have separate paths. Lowercase and uppercase match Mojo 1.3 String.lower() and String.upper() across Unicode scalars on plain UTF-8 columns. Title case requires ASCII. Latin NFC supports runs of U+0300 through U+0314 after a supported first composition. Find, count and containment also admit a literal regex with at most one wildcard dot, one greedy plus on a literal scalar or a final repeated literal group such as (ab)+ or (?:ab)+ (256 bytes maximum). One Unicode class with up to 4,096 intervals supports literal surroundings, row anchors, Unicode properties, negation and positive greedy or lazy repeats with explicit bounds through 256. Whole-match predicates, find and count can also use a compiled regex program of up to 64 instructions and 8,192 alphabet intervals without zero-width cycles. Exact literal repetitions up to 256 expanded bytes can also use literal search. Group extraction, splitting and replacement have separate limits.",
     "Paired": "One repeated Int32 pair for Pearson or covariance outputs. Mixed predicates and finite budgets use bounded windows. CPU combines exact sums before centering.",
     "Quantile": "Direct global numeric median/quantile bundles over 13 native sort widths. Outputs sharing an input reuse a sort. CPU finishes interpolation.",
     "Unmatched": "No dedicated route identified for this operation. CPU work can coexist with accelerated neighbors.",
@@ -450,9 +454,7 @@ def signature_route(key, route, signature):
     if key[0] == "StrNamespace" and key[1] in {
         "starts_with", "ends_with", "contains", "replace", "replace_all",
     } and ": Expr" in signature:
-        # STR_MATCH_ROWS and STR_REPLACE_ROWS take their second operand
-        # from an expression. The literal/program kernels use one constant.
-        return "Host"
+        return "RowReplace" if key[1] in {"replace", "replace_all"} else "RowText"
     if route == "RowIndex" and "order_by:" in signature:
         return "RowPosition"
     if route == "Replace" and "String" in signature:
