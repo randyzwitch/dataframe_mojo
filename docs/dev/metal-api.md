@@ -437,6 +437,19 @@ The range path allows 65,536 rows and 32 million row visits per measure
 per group. A frame can use one non-null Int32 grouping column with up to
 eight distinct values. The host keeps the bounds and any sorted positions.
 
+### Counts in time windows
+
+Use `count()` for the number of present values, `null_count()` for
+missing values and `len()` for the number of rows. A NaN counts as
+present. Empty windows return zero for all three measures.
+
+For numeric, temporal, String and Binary measures the host packs up to
+65,536 validity bits per source and hands just those bits to Metal.
+A single pass per page supplies all three counts for that column.
+Ungrouped counts accept chunked measures. Partitioned counts accept
+unchunked numeric and temporal measures in addition to Boolean columns.
+A different reduction on the same column still uses the original values.
+
 ### Positions of window extrema
 
 Use `col("price").arg_max().rolling("t", "7d")` for the position of

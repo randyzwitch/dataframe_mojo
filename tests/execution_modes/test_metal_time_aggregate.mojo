@@ -1308,3 +1308,97 @@ def test_metal_time_window_arg_extrema() raises:
     assert_true(
         execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
     )
+
+
+# requires: metal
+def test_metal_time_window_valid_counts() raises:
+    from dataframe import StringColumn
+    from std.memory import bitcast
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var frame = _clock_frame()
+    var valid: List[Bool] = [True, False, True, False, False, False]
+    var nan = bitcast[DType.float64](UInt64(0x7FF8_0000_0000_00B1))
+    var text = Series(
+        "label", StringColumn(["a", "b", "", "δ", "e", "f"], valid)
+    )
+    var chunks = text.slice(0, 3).append(text.slice(3, 3))
+    assert_true(chunks.is_chunked())
+    var data = DataFrame(
+        [
+            frame.column("t"),
+            frame.column("v"),
+            Series("g", Column[Int32]([1, 1, 1, 2, 2, 2])),
+            Series("x", Column[Float64]([nan, 1, 0, 3, 4, 5], valid)),
+            Series(
+                "event",
+                Column[Int64](
+                    [77, 3, 9, 0, -2, 7, 4],
+                    [True, True, False, True, False, False, False],
+                ),
+            )
+            .slice(1, 6)
+            .with_dtype(DataType.duration("ns")),
+            chunks^,
+            Series.binary("bytes", [[255], [1], [], [0], [1], [2]], valid),
+        ]
+    )
+    for name in ["v", "x", "event", "label", "bytes"]:
+        var x = col(name)
+        var fields: List[Expr] = [
+            x.null_count().alias("missing"),
+            x.len().alias("rows"),
+            x.count().alias("observed"),
+        ]
+        var groups = data.lazy().group_by_dynamic("t", "2ms").agg(fields)
+        var expected = groups.collect(engine="cpu")
+        if name != "v":
+            assert_equal(expected.item(0, "observed").int64(), Int64(2))
+            assert_equal(expected.item(0, "missing").int64(), Int64(1))
+            assert_equal(expected.item(1, "observed").int64(), Int64(0))
+        var actual, report = groups.profile(accelerator=runtime)
+        assert_true(actual.equals(expected), name)
+        var last = report.height() - 1
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_equal(
+            report.item(last, "gpu_completed_launches").int64(), Int64(1)
+        )
+        var shuffled = data.take([4, 2, 5, 1, 3, 0])
+        var forward = (
+            shuffled.lazy()
+            .rolling("t", "2ms", offset="0ms", closed="none")
+            .agg(fields)
+        )
+        var limited, trace = forward.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=57)
+        )
+        assert_true(limited.equals(forward.collect(engine="cpu")), name)
+        var end = trace.height() - 1
+        assert_equal(trace.item(end, "result_device").string(), "metal")
+        assert_true(trace.item(end, "peak_reserved_bytes").int64() <= 57)
+        assert_true(trace.item(end, "gpu_completed_launches").int64() > 1)
+        var empty = data.clear().lazy().rolling("t", "2ms").agg(fields)
+        assert_true(
+            execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
+        )
+    var v = col("v")
+    var mixed: List[Expr] = [
+        v.count().alias("observed"),
+        v.sum().alias("total"),
+        v.null_count().alias("missing"),
+        col("event").len().alias("n"),
+        col("x").count().alias("float_count"),
+    ]
+    var roll = data.lazy().rolling("t", "2ms", group_by="g").agg(mixed)
+    for mapped in [True, False]:
+        assert_true(
+            execute_time_aggregate(roll, mapped)[0].equals(
+                roll.collect(engine="cpu")
+            )
+        )
+    var expr = data.lazy().select(col("label").null_count().rolling("t", "2ms"))
+    assert_true(
+        execute_time_aggregate(expr)[0].equals(expr.collect(engine="cpu"))
+    )
