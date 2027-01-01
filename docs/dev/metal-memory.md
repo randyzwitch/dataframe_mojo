@@ -730,8 +730,25 @@ input frames, the final results and their ordering, and disk space for
 temporary tickets. Partitioning can repeat I/O and GPU uploads. While
 splitting, the old files can coexist with both new ones. The budget
 must still hold one table slot, one input page and dispatch metadata.
-These limits apply to grouped inner joins. Standalone grouping has its
-own limits.
+
+## Standalone grouping
+
+When a finite budget blocks the ordinary group table or a full-table
+retry, a direct numeric scan can reuse the paged reducer. It also retries
+a table with more than 65,536 groups. The initial scan generates row
+positions on demand. A split stores only the input row position, which
+also determines first-seen order. Temporary files use four bytes per
+row per spilled partition level. The internal `group_spill_bytes` timing
+counter tracks those writes separately from join files.
+
+This retry requires an accepted unfiltered group plan, one or two
+Int32 or Int64 keys, and up to four direct Int32, Int64 or Float32
+measurements in supported single-chunk host columns. It supports the
+same summaries as the paged reducer when the ordinary planner accepts
+them. The host holds the source and the final result. The device still
+needs room for one page, one slot and dispatch metadata. Other layouts,
+arithmetic errors and unsupported expressions retain their existing
+behavior.
 
 ## Diagnosing a rejected readback
 
