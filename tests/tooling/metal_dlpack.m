@@ -180,6 +180,8 @@ int main(int argc, char **argv) {
         }
         Producer entry = (Producer)dlsym(library, "example_metal_tensor");
         assert(entry);
+        Producer resident = (Producer)dlsym(library, "example_resident_tensor");
+        assert(resident);
         Reader read_tensor = (Reader)dlsym(library, "example_read_metal_tensor");
         assert(read_tensor);
         if (strcmp(argv[2], "verify") != 0) {
@@ -187,6 +189,7 @@ int main(int argc, char **argv) {
                 check_import(read_tensor, entry, true);
             }
             assert(!produce(entry, 0, -1));
+            assert(!produce(resident, 0, -1));
             puts("Rejected unavailable Metal target, device or budget");
             return 0;
         }
@@ -220,6 +223,26 @@ int main(int argc, char **argv) {
         DLManagedTensorVersioned *one = produce(entry, 3, 12);
         check(one, 3, 1, 32, false, slice);
         one->deleter(one);
+        // The snapshot and its mapped or copied backing have already gone
+        // out of scope when the independent consumer submits its GPU work.
+        assert(!produce(resident, 0, 47));
+        const float columns[] = {1, 2, 3, 4, 5, 6};
+        for (int mode = 0; mode <= 8; ++mode) {
+            DLManagedTensorVersioned *tensor;
+            @autoreleasepool {
+                tensor = produce(resident, mode, mode == 0 || mode == 8 ? 48 : -1);
+            }
+            if (mode >= 3 && mode <= 7) {
+                assert(!tensor);
+                continue;
+            }
+            if (mode == 1) {
+                check(tensor, 3, 2, 64, true, column_major);
+            } else {
+                check(tensor, mode == 2 ? 0 : 3, 2, 32, true, columns);
+            }
+            tensor->deleter(tensor);
+        }
         // A rejecting consumer releases immediately, without submitting work.
         for (int i = 0; i < 32; ++i) {
             __weak id<MTLBuffer> observed;
