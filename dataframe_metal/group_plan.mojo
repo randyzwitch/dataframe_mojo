@@ -1,6 +1,6 @@
 """Schema-only matching for bounded native tuple-key grouped reductions."""
 from dataframe import DataType, Expr, LazyFrame, col
-from dataframe.expr import COL, LEN, COUNT
+from dataframe.expr import COL, LEN, COUNT, NULL_COUNT
 from dataframe.lazy import AGG, SCAN_FRAME, FILTER
 from .multi_plan import ReductionOutput
 from .group_keys import GroupKeys, compile_group_keys, MAX_GROUP_KEYS
@@ -18,7 +18,10 @@ struct GroupedComposition(Copyable, Movable):
 
 
 def plan_grouped(
-    region: LazyFrame, max_keys: Int = MAX_GROUP_KEYS
+    region: LazyFrame,
+    max_keys: Int = MAX_GROUP_KEYS,
+    *,
+    resident_keys: Bool = False,
 ) raises -> Optional[GroupedComposition]:
     var n = len(region._plan._nodes)
     if n < 2 or region._plan._nodes[0].kind != SCAN_FRAME:
@@ -35,7 +38,9 @@ def plan_grouped(
     var frame = region._plan._frames[
         region._plan._nodes[0].source_slot()
     ].copy()
-    var compiled_keys = compile_group_keys(root.group_keys(), frame)
+    var compiled_keys = compile_group_keys(
+        root.group_keys(), frame, resident=resident_keys
+    )
     if not compiled_keys:
         return None
     var dtype = compiled_keys.value().dtypes[0]
@@ -47,6 +52,7 @@ def plan_grouped(
         offered = offered.filter(node.exprs[0])
     var expressions = List[Expr]()
     var counts = List[String]()
+    var missing = List[String]()
     var names = List[String]()
     for expression in root.exprs:
         if (
@@ -67,6 +73,12 @@ def plan_grouped(
             # an additional aggregate value nor a predicate/value input binding.
             counts.append(expression._name.copy())
             continue
+        var last = len(transformed._nodes) - 1
+        if last > 0 and transformed._nodes[last].op == NULL_COUNT:
+            # Share the validity reduction with COUNT and any other
+            # measures of this expression. Rows are counted after filters.
+            missing.append(expression._name.copy())
+            transformed._nodes[last].op = COUNT
         expressions.append(transformed^)
     if not names:
         return None
@@ -89,7 +101,14 @@ def plan_grouped(
             var found = False
             for output in matched.value().bundle.outputs:
                 if output.name == name:
-                    outputs.append(output.copy())
+                    if name in missing:
+                        outputs.append(
+                            ReductionOutput(
+                                output.field, name.copy(), NULL_COUNT, 0
+                            )
+                        )
+                    else:
+                        outputs.append(output.copy())
                     found = True
                     break
             if not found:
@@ -109,5 +128,8 @@ def grouped_key(plan: GroupedComposition) -> String:
         identity += ":" + plan.keys.dtypes[i].name() + ":input" + String(slot)
     identity += ":limit65536:hybrid_v1:" + predicate_key(plan.selected)
     for output in plan.outputs:
-        identity += ":rows" if output.name in plan.row_counts else ":values"
+        if output.op == NULL_COUNT:
+            identity += ":null_count"
+        else:
+            identity += ":rows" if output.name in plan.row_counts else ":values"
     return identity

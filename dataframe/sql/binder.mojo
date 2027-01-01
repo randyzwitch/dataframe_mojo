@@ -109,6 +109,8 @@ from dataframe.sql.windows import (
     keyed_extreme,
     keyed_from,
     keyed_mean,
+    keyed_moment,
+    keyed_quantile,
     keyed_sum,
     keyed_value,
     no_rows,
@@ -144,6 +146,18 @@ INTERVAL 1 MONTH is. Compared with dates it is that day."""
 
 comptime _NULL_IF_EITHER = " + - * / // % = != < <= > >= "
 """The operators whose result is null whenever either operand is."""
+
+comptime _FRAME_STATISTICS = (
+    " median quantile quantile_cont quantile_disc stddev stddev_samp"
+    " stddev_pop variance var_samp var_pop "
+)
+
+
+def _is_frame_statistic(name: String) -> Bool:
+    """Whether `name` is a quantile or a moment, which a window computes
+    over each row's frame as a run of rows."""
+    return (" " + name + " ") in _FRAME_STATISTICS
+
 
 comptime _USING = "USING"
 """The clause of a condition whose columns are positions, not names."""
@@ -2105,7 +2119,7 @@ struct _Binder(Movable):
         var what = String()
         if scope.clause == "":
             what = "after GROUP BY"
-        elif grouped and (query.group_by_all or query.grouping_sets):
+        elif query.group_by_all or query.grouping_sets:
             what = "with GROUP BY ALL or grouping sets"
         elif not grouped and (query.limit >= 0 or query.offset > 0):
             what = "with LIMIT"
@@ -3168,6 +3182,9 @@ struct _Binder(Movable):
         var query = self.tree.queries[node.query].copy()
         if query.kind != SELECT_QUERY:
             return -1
+        var ranked = self.ranked_subquery(node, query, scope)
+        if ranked >= 0:
+            return ranked
         if (
             query.qualify >= 0
             or len(query.windows) > 0
@@ -3186,6 +3203,305 @@ struct _Binder(Movable):
         if node.kind == IN_QUERY or node.kind == COMPARE_QUERY:
             return self.as_comparison(node, query)
         return -1
+
+    def ranked_subquery(
+        mut self, node: SqlExpr, query: SqlQuery, scope: _Scope
+    ) raises -> Int:
+        """A subquery tied to the outer query by equalities alone, whose
+        LIMIT, OFFSET, window functions, QUALIFY or DISTINCT ON, or for IN,
+        ANY and ALL whose GROUP BY or HAVING, apply to the rows of each outer
+        row apart. Those rows are the rows whose compared columns hold the
+        outer row's values. So the subquery computed once over all rows, with
+        the compared columns added to its windows' partitions, its groups and
+        its DISTINCT ON, and the first rows taken for each of their values,
+        is a table of every outer row's rows at once, marked by those
+        columns. The subquery then reads that table, tied to the outer row by
+        the equalities alone. -1 if that is not its form."""
+        if query.table < 0 or query.group_by_all or query.grouping_sets:
+            return -1
+        var windowed = query.qualify >= 0 or len(query.windows) > 0
+        for item in query.items:
+            windowed = windowed or self.has_window(item.expr)
+        var limited = query.limit >= 0 or query.offset > 0
+        var grouped = len(query.group_by) > 0
+        var folds = query.having >= 0 and not grouped
+        for item in query.items:
+            folds = folds or (not grouped and self.has_aggregate(item.expr))
+        var needed = windowed or len(query.distinct_on) > 0
+        if node.kind == EXISTS:
+            needed = needed or query.offset > 0
+        elif node.kind == SCALAR_QUERY:
+            needed = needed or (
+                limited and (query.limit != 1 or query.offset != 0)
+            )
+        else:
+            needed = needed or limited or grouped or query.having >= 0
+        if not needed:
+            return -1
+        var at = node.start
+        var own = self.own_scope(query)
+        var parts = List[Int]()
+        if query.where_ >= 0:
+            self.split(query.where_, "and", parts)
+        var local = -1
+        var keys = List[Int]()
+        var sides = List[Int]()
+        for part in parts:
+            var reads = List[Int]()
+            self.outer_columns(part, own, scope, reads)
+            if len(reads) == 0:
+                local = part if local < 0 else self.both("and", local, part)
+                continue
+            var equal = self.tree.exprs[part].copy()
+            if (
+                equal.kind != BINARY
+                or equal.text != "="
+                or self.has_subquery(part)
+            ):
+                return -1
+            var side = -1
+            for i in range(2):
+                var here = List[Int]()
+                self.outer_columns(equal.args[i], own, scope, here)
+                var there = List[Int]()
+                self.outer_columns(equal.args[1 - i], own, scope, there)
+                var mine = self.reads_own(equal.args[i], own)
+                if len(here) > 0 and not mine and len(there) == 0:
+                    side = i
+            if side < 0:
+                return -1
+            sides.append(equal.args[side])
+            keys.append(equal.args[1 - side])
+        if len(keys) == 0:
+            return -1
+        # Nothing but those equalities may read the outer row.
+        var rest = List[Int]()
+        for item in query.items:
+            rest.append(item.expr)
+        for expr in [query.having, query.qualify]:
+            if expr >= 0:
+                rest.append(expr)
+        for one in query.group_by:
+            rest.extend(one.copy())
+        for key in query.order_by:
+            rest.append(key.expr)
+        rest.extend(query.distinct_on.copy())
+        var around = self.windows.copy()
+        self.windows = query.windows.copy()
+        var found = List[Int]()
+        for expr in rest.copy():
+            self.find_windows(expr, found)
+        for window in found:
+            var spec = self.window(self.tree.exprs[window].window)
+            rest.extend(spec.partition_by.copy())
+            for key in spec.order_by:
+                rest.append(key.expr)
+        self.windows = around^
+        var outer_reads = List[Int]()
+        for expr in rest:
+            self.outer_columns(expr, own, scope, outer_reads)
+        if len(outer_reads) > 0:
+            return -1
+        if folds:
+            # An aggregate without GROUP BY makes one row (HAVING may drop
+            # it), which a LIMIT above 0 keeps and OFFSET or LIMIT 0 drop.
+            if windowed or len(query.distinct_on) > 0 or not limited:
+                return -1
+            var one = query.copy()
+            one.limit = -1
+            one.offset = 0
+            one.order_by = List[OrderKey]()
+            if query.offset > 0 or query.limit == 0:
+                one.where_ = self.truth_literal(False, at)
+                one.limit = 0
+            self.tree.queries.append(one^)
+            var out = node.copy()
+            out.query = len(self.tree.queries) - 1
+            self.tree.exprs.append(out^)
+            return len(self.tree.exprs) - 1
+        var items = query.items.copy()
+        for item in items:
+            if self.tree.exprs[item.expr].kind == STAR:
+                if node.kind != EXISTS or query.distinct:
+                    return -1
+                items = [SelectItem(self.truth_literal(True, at), "")]
+                break
+        # The item each ORDER BY key names by position or alias, or -1.
+        var named_items = List[Int]()
+        if limited:
+            for key in query.order_by:
+                self.refuse_parameter_key(key.expr, "ORDER BY")
+                var written = self.tree.exprs[key.expr].copy()
+                var named = -1
+                if written.kind == NUMBER_LITERAL:
+                    named = Int(written.text) - 1
+                    if named < 0 or named >= len(query.items):
+                        return -1
+                elif self.names_item(key.expr, query):
+                    for i in range(len(query.items)):
+                        if query.items[i].alias.lower() == written.text.lower():
+                            named = i
+                if len(items) != len(query.items):
+                    named = -1
+                # Another column would change which rows DISTINCT keeps.
+                if named < 0 and query.distinct:
+                    return -1
+                named_items.append(named)
+        var table = SqlQuery(SELECT_QUERY, query.start)
+        table.table = query.table
+        table.where_ = local
+        table.windows = query.windows.copy()
+        table.having = query.having
+        table.distinct = query.distinct
+        var columns = List[String]()
+        var around_windows = self.windows.copy()
+        self.windows = query.windows.copy()
+        for item in items:
+            var alias = item.alias.copy()
+            if alias == "":
+                alias = self.fresh("item")
+            table.items.append(
+                SelectItem(self.partitioned(item.expr, keys), alias^)
+            )
+            columns.append(self.fresh("value"))
+        var key_names = List[String]()
+        for key in keys:
+            table.items.append(SelectItem(key, self.fresh("key")))
+            key_names.append(self.fresh("key"))
+            columns.append(key_names[len(key_names) - 1])
+        if grouped:
+            var by = keys.copy()
+            by.extend(query.group_by[0].copy())
+            table.group_by.append(by^)
+        if query.qualify >= 0:
+            table.qualify = self.partitioned(query.qualify, keys)
+        if len(query.distinct_on) > 0:
+            var on = keys.copy()
+            on.extend(query.distinct_on.copy())
+            table.distinct_on = on^
+            for key in query.order_by:
+                var moved = key.copy()
+                moved.expr = self.partitioned(key.expr, keys)
+                table.order_by.append(moved^)
+        # The order that decides which rows are first, as columns: a
+        # position or an alias names an item's column.
+        var order = List[OrderKey]()
+        if limited:
+            for i in range(len(query.order_by)):
+                var key = query.order_by[i].copy()
+                var named = named_items[i]
+                var column: String
+                if named >= 0:
+                    column = columns[named].copy()
+                else:
+                    table.items.append(
+                        SelectItem(
+                            self.partitioned(key.expr, keys), self.fresh("by")
+                        )
+                    )
+                    column = self.fresh("order")
+                    columns.append(column.copy())
+                order.append(
+                    OrderKey(
+                        self.made(COLUMN, at, column, List[Int]()),
+                        key.descending,
+                        key.nulls_first,
+                    )
+                )
+        self.windows = around_windows^
+        var source = self.derived(table^, columns, at)
+        if limited:
+            # Number the rows of each key in order, and keep those past
+            # OFFSET, up to LIMIT of them.
+            var first = SqlQuery(SELECT_QUERY, query.start)
+            first.table = source
+            first.items = [SelectItem(self.made(STAR, at, "", List[Int]()), "")]
+            var window = SqlWindow(at)
+            for name in key_names:
+                window.partition_by.append(
+                    self.made(COLUMN, at, name, List[Int]())
+                )
+            window.order_by = order^
+            self.tree.windows.append(window^)
+            var number = SqlExpr(CALL, at, at, "row_number")
+            number.window = len(self.tree.windows) - 1
+            self.tree.exprs.append(number^)
+            var rank = len(self.tree.exprs) - 1
+            var past: List[Int] = [
+                rank,
+                self.made(
+                    NUMBER_LITERAL, at, String(query.offset), List[Int]()
+                ),
+            ]
+            var keep = self.made(BINARY, at, ">", past^)
+            if query.limit >= 0:
+                var upto: List[Int] = [
+                    rank,
+                    self.made(
+                        NUMBER_LITERAL,
+                        at,
+                        String(query.offset + query.limit),
+                        List[Int](),
+                    ),
+                ]
+                keep = self.both(
+                    "and", keep, self.made(BINARY, at, "<=", upto^)
+                )
+            first.qualify = keep
+            source = self.derived(first^, columns, at)
+        var name = self.tree.tables[source].alias.copy()
+        var reads = SqlQuery(SELECT_QUERY, query.start)
+        reads.table = source
+        for i in range(len(items)):
+            var column = SqlExpr(COLUMN, at, at, columns[i])
+            column.qualifier = name.copy()
+            self.tree.exprs.append(column^)
+            reads.items.append(SelectItem(len(self.tree.exprs) - 1, ""))
+        for i in range(len(keys)):
+            var column = SqlExpr(COLUMN, at, at, key_names[i])
+            column.qualifier = name.copy()
+            self.tree.exprs.append(column^)
+            var pair: List[Int] = [sides[i], len(self.tree.exprs) - 1]
+            var equal = self.made(BINARY, at, "=", pair^)
+            reads.where_ = equal if reads.where_ < 0 else self.both(
+                "and", reads.where_, equal
+            )
+        self.tree.queries.append(reads^)
+        var out = node.copy()
+        out.query = len(self.tree.queries) - 1
+        self.tree.exprs.append(out^)
+        return len(self.tree.exprs) - 1
+
+    def derived(
+        mut self, var query: SqlQuery, columns: List[String], at: Int
+    ) raises -> Int:
+        """A table in FROM that is `query`, its columns named `columns`."""
+        self.tree.queries.append(query^)
+        var table = SqlTable(TABLE_QUERY, at, query=len(self.tree.queries) - 1)
+        table.alias = self.fresh("rows")
+        table.column_aliases = columns.copy()
+        self.tree.tables.append(table^)
+        return len(self.tree.tables) - 1
+
+    def partitioned(mut self, expr: Int, keys: List[Int]) raises -> Int:
+        """`expr` with `keys` leading the partition of each window in it.
+        The windows of the current query's WINDOW clause must be in view."""
+        if not self.has_window(expr):
+            return expr
+        var node = self.tree.exprs[expr].copy()
+        if node.window >= 0:
+            var window = self.window(node.window)
+            window.base = ""
+            window.name = ""
+            var by = keys.copy()
+            by.extend(window.partition_by.copy())
+            window.partition_by = by^
+            self.tree.windows.append(window^)
+            node.window = len(self.tree.windows) - 1
+        for ref arg in node.args:
+            arg = self.partitioned(arg, keys)
+        self.tree.exprs.append(node^)
+        return len(self.tree.exprs) - 1
 
     def without_from(
         mut self, node: SqlExpr, query: SqlQuery, scope: _Scope
@@ -3247,7 +3563,6 @@ struct _Binder(Movable):
             len(query.group_by) > 0
             or query.group_by_all
             or query.grouping_sets
-            or query.having >= 0
             or query.offset > 0
             or query.limit == 0
             or len(query.items) != 1
@@ -3255,11 +3570,22 @@ struct _Binder(Movable):
             return -1
         if not self.has_aggregate(query.items[0].expr):
             return -1
+        if query.having >= 0 and self.names_item(query.having, query):
+            return -1
         var at = node.start
         var value = self.scalar_of(query, query.items[0].expr, at)
         var op = String("=") if node.kind == IN_QUERY else node.text.copy()
         var sides: List[Int] = [node.args[0], value]
         var out = self.made(BINARY, at, op, sides^)
+        if query.having >= 0:
+            # HAVING keeps the one row or none. Without it, ALL is true and
+            # IN and ANY false; a null HAVING keeps no row either.
+            var holds = self.scalar_of(query, query.having, at)
+            var empty = self.truth_literal(
+                node.kind == COMPARE_QUERY and node.flag, at
+            )
+            var branches: List[Int] = [holds, out, empty]
+            out = self.made(CASE, at, "", branches^)
         return self.negated(out) if node.negated else out
 
     def lifted_scalar(
@@ -5110,18 +5436,24 @@ struct _Binder(Movable):
         var what = name.upper()
         if node.flag:
             what += "(DISTINCT ...)"
-        if node.flag or name not in [
-            "count",
-            "sum",
-            "avg",
-            "mean",
-            "min",
-            "max",
-            "bool_and",
-            "bool_or",
-            "first",
-            "last",
-        ]:
+        var statistic = _is_frame_statistic(name)
+        if (
+            node.flag
+            or not statistic
+            and name
+            not in [
+                "count",
+                "sum",
+                "avg",
+                "mean",
+                "min",
+                "max",
+                "bool_and",
+                "bool_or",
+                "first",
+                "last",
+            ]
+        ):
             raise self.unsupported(
                 node.start,
                 what + " over a frame that is part of the partition is",
@@ -5141,10 +5473,25 @@ struct _Binder(Movable):
                 if keyed:
                     return keyed_count(counted, keyed.value(), columns)
                 return window_count(counted, frame, columns, steps)
-        self.argument_count(node, 1)
+        var quantile = Float64(0.5)
+        if name.startswith("quantile"):
+            self.argument_count(node, 2)
+            quantile = self.quantile_fraction(node, scope)
+        else:
+            self.argument_count(node, 1)
         var bound = self.bind(node.args[0], scope)
         self.check(bound.expr, node.args[0], scope)
         var dtype = self.dtype(bound, scope)
+        if statistic and name != "quantile" and name != "quantile_disc":
+            if not (dtype.is_numeric() or dtype == DataType.NULL):
+                raise self.unsupported(
+                    node.start,
+                    what
+                    + " of "
+                    + dtype.name()
+                    + " values over a frame that is part of the partition"
+                    " is",
+                )
         var value = bound.expr.copy()
         if reads_no_rows(value)[len(value._nodes) - 1]:
             # A constant has a value at every row of the frame, so SUM(1)
@@ -5158,9 +5505,16 @@ struct _Binder(Movable):
             value = self.at_every_row(value, node, scope)
         if keep:
             value = when(keep.value()).then(value).end()
+        if statistic and not keyed:
+            # Read over each row's frame as a run of rows: by row number
+            # for a frame with a row offset, else by group of peers.
+            var runs = keyed_from(frame, columns, steps)
+            return self.keyed_aggregate(
+                name, value, dtype, runs, columns, quantile
+            )
         if keyed:
             return self.keyed_aggregate(
-                name, value, dtype, keyed.value(), columns
+                name, value, dtype, keyed.value(), columns, quantile
             )
         if name == "first":
             return window_first(value, frame, columns)
@@ -5201,9 +5555,25 @@ struct _Binder(Movable):
         dtype: DataType,
         frame: KeyedFrame,
         columns: WindowColumns,
+        quantile: Float64 = 0.5,
     ) raises -> Expr:
         """An aggregate over a frame measured in key values or peer
-        groups."""
+        groups. `quantile` is the fraction of a quantile function."""
+        if name == "median" or name == "quantile_cont":
+            return keyed_quantile(
+                value, "quantile_cont", quantile, frame, columns
+            )
+        if name == "quantile" or name == "quantile_disc":
+            return keyed_quantile(
+                value, "quantile_disc", quantile, frame, columns
+            )
+        if name.startswith("stddev") or name.startswith("var"):
+            # The sample forms divide by one less than the count.
+            var ddof = 0 if name.endswith("_pop") else 1
+            var function = String("std") if name.startswith(
+                "stddev"
+            ) else String("var")
+            return keyed_moment(value, function, ddof, frame, columns)
         if name == "first":
             return keyed_value(value, "first", frame, columns)
         if name == "last":
@@ -5578,7 +5948,7 @@ struct _Binder(Movable):
                 return row_count()
         var two = name == "arg_max" or name == "arg_min"
         two = two or name == "max_by" or name == "min_by"
-        two = two or name == "quantile" or name == "quantile_cont"
+        two = two or name.startswith("quantile")
         self.argument_count(node, 2 if two else 1)
         var bound = self.bind(node.args[0], rows)
         var value = bound.expr.copy()
@@ -5631,28 +6001,23 @@ struct _Binder(Movable):
             return value.max()
         if name == "median":
             return value.median()
-        if name == "quantile" or name == "quantile_cont":
-            var at = self.bind(node.args[1], rows)
-            var fraction = Float64(0)
-            ref written = self.tree.exprs[node.args[1]]
-            if at.kind == _INTEGER or at.kind == _DECIMAL:
-                fraction = Float64(at.text)
-            elif written.kind == FLOAT_LITERAL:
-                # A float passed as a parameter: the same number as the
-                # digits that write it.
-                fraction = _float_value(written.text)
-            if (
-                at.kind != _INTEGER
-                and at.kind != _DECIMAL
-                and written.kind != FLOAT_LITERAL
-            ) or not (fraction >= 0 and fraction <= 1):
-                raise self.error(
-                    self.start(node.args[1]),
-                    "the quantile must be a number from 0 to 1",
+        if name.startswith("quantile"):
+            var fraction = self.quantile_fraction(node, rows)
+            var dtype = self.dtype(bound, rows)
+            if not (dtype.is_numeric() or dtype == DataType.NULL):
+                raise self.unsupported(
+                    node.start,
+                    name.upper() + " of " + dtype.name() + " values is",
                 )
-            return value.quantile(
-                fraction, "linear" if name == "quantile_cont" else "nearest"
-            )
+            if name == "quantile_cont":
+                return value.quantile(fraction, "linear")
+            # The discrete forms pick the smallest value that at least that
+            # fraction of the values are at or below: one of the values, so
+            # of their type.
+            var found = value.quantile(fraction, "equiprobable")
+            if dtype.is_integer():
+                found = found.cast(dtype)
+            return found^
         if name == "stddev" or name == "stddev_samp":
             return value.std()
         if name == "stddev_pop":
@@ -5682,6 +6047,31 @@ struct _Binder(Movable):
         if name == "arg_max" or name == "max_by":
             return value.max_by(by)
         return value.min_by(by)
+
+    def quantile_fraction(
+        mut self, node: SqlExpr, rows: _Scope
+    ) raises -> Float64:
+        """The fraction a quantile function's second argument writes: a
+        number from 0 to 1."""
+        var at = self.bind(node.args[1], rows)
+        var fraction = Float64(0)
+        ref written = self.tree.exprs[node.args[1]]
+        if at.kind == _INTEGER or at.kind == _DECIMAL:
+            fraction = Float64(at.text)
+        elif written.kind == FLOAT_LITERAL:
+            # A float passed as a parameter: the same number as the digits
+            # that write it.
+            fraction = _float_value(written.text)
+        if (
+            at.kind != _INTEGER
+            and at.kind != _DECIMAL
+            and written.kind != FLOAT_LITERAL
+        ) or not (fraction >= 0 and fraction <= 1):
+            raise self.error(
+                self.start(node.args[1]),
+                "the quantile must be a number from 0 to 1",
+            )
+        return fraction
 
     def at_every_row(
         self, constant: Expr, call: SqlExpr, rows: _Scope

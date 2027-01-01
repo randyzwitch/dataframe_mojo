@@ -71,6 +71,14 @@ class ProfileReportTests(unittest.TestCase):
         """
         self.assertEqual(summarize(source, self.rows), summarize(self.source, self.rows))
 
+    def test_budget_does_not_replace_device_control(self):
+        source = self.source.replace("query)", "query, nonstreaming_budget=8192)")
+        source = source.replace("retag, False", "retag, False, nonstreaming_budget=16384")
+        self.assertEqual(summarize(source, self.rows), summarize(self.source, self.rows))
+        for invalid in ("limit", "0", "-1", "True", "1+2"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "budget"):
+                summarize(source.replace("8192", invalid), self.rows)
+
     def test_rejects_unknown_device_expression(self):
         with self.assertRaisesRegex(ValueError, "device control"):
             summarize(self.source.replace("False", "dynamic"), self.rows)

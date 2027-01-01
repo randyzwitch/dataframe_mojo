@@ -19,12 +19,18 @@ from .group_properties import sample_group_tuples
 from .group_types import group_value_types
 from .group_plan import GroupedComposition
 from .group_partials import GroupedPartials
-from .group_layout import GroupLayout, GROUP_CAPACITY_RETRY, GROUP_MOMENT_WORDS
+from .group_layout import (
+    DROP_NULL_GROUP_KEYS,
+    GroupLayout,
+    GROUP_CAPACITY_RETRY,
+    GROUP_MOMENT_WORDS,
+)
 from .group_metadata import general_group_metadata
 from .accelerator.faults import data_fault
 from .accelerator.gpu.erased_input import (
     NumericView,
     numeric_views,
+    resident_group_view,
     single_native_span,
 )
 from .accelerator.gpu.typed_storage import NativeColumnAny, _NativeReservation
@@ -59,11 +65,17 @@ def _group_scan_segments(
     allow_windows: Bool,
     empty: DeviceBuffer[DType.uint8],
     mut owners: List[NativeColumnAny],
+    resident: Dict[String, NativeColumnAny],
 ) raises -> List[List[NumericView]]:
     var columns = List[List[NumericView]]()
     var first = List[NumericView]()
     var segmented = False
     for name in names:
+        if resident:
+            if name not in resident:
+                raise Error("Missing resident group input")
+            first.append(resident_group_view(resident[name], empty))
+            continue
         var mapped = numeric_views(
             frame,
             name,
@@ -105,6 +117,9 @@ def scan_general_groups[
     mappings: List[ArcPointer[DictionaryCodeMap]] = List[
         ArcPointer[DictionaryCodeMap]
     ](),
+    *,
+    resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
+    drop_null_keys: Bool = False,
 ) raises -> GroupedPartials:
     comptime if not METAL_TARGET:
         raise Error(
@@ -152,8 +167,11 @@ def scan_general_groups[
             not translated_keys and not needs_resolver,
             empty,
             owners,
+            resident,
         )
-        var blocks = min(128, max(1, (frame.height() + 255) // 256))
+        # A snapshot binds an empty schema and one retained device span.
+        var height = segments[0][0].rows if resident else frame.height()
+        var blocks = min(128, max(1, (height + 255) // 256))
         var layout = GroupLayout(
             capacity,
             len(bundle.fields),
@@ -179,6 +197,10 @@ def scan_general_groups[
             for i in key_inputs:
                 keys.append(seg[i].copy())
             var meta = general_group_metadata(plan, inputs, keys, layout)
+            if drop_null_keys:
+                if not resident or cached:
+                    raise Error("Expected a direct resident group scan")
+                meta[9] |= DROP_NULL_GROUP_KEYS
             var rows = seg[0].rows
             var grid = min(blocks, (rows + 255) // 256)
             if len(segments) > 1:
@@ -209,18 +231,27 @@ def scan_general_groups[
             windows.append(_ScanWindow(inputs^, keys^, grid, at, width))
             completed_blocks += grid
             base += rows
-        if base != frame.height():
+        if base != height:
             raise Error("Metal grouped windows do not cover the input")
         var entries = layout.entries()
         var state_words = entries * layout.value_words
         var count_words = capacity * layout.state_blocks()
         var resolved_values = entries * 2 if needs_resolver else 0
-        var reservation = _NativeReservation(
-            scope,
+        var device = (
             checked_mul(scratch_words, 4)
             + max(1, resolved_values) * 8
             + len(words) * 8
-            + additional * 16,
+            + additional * 16
+        )
+        var readback = (
+            4 * (capacity + count_words + state_words + 4) + 8 * resolved_values
+        )
+        var staging = readback + len(words) * 8 if resident else 0
+        var reservation = _NativeReservation(
+            scope,
+            checked_add(device, staging),
+            owned=device if resident else 0,
+            staging=staging,
         )
         comptime if translated_keys:
             pack_dictionary_maps(words, mappings)
@@ -239,6 +270,8 @@ def scan_general_groups[
         started = Int(perf_counter_ns())
         try:
             ctx.enqueue_copy(metadata, words.unsafe_ptr())
+            if resident:
+                scope.record_upload(len(words) * 8)
             if record_words:
                 ctx.enqueue_memset(
                     scratch.create_sub_buffer[DType.uint32](
@@ -385,6 +418,8 @@ def scan_general_groups[
             ctx.enqueue_copy(
                 cp.unsafe_ptr(), scratch.create_sub_buffer[DType.uint32](0, 4)
             )
+            if resident:
+                scope.record_download(readback)
             scope.synchronize()
         except error:
             try:
