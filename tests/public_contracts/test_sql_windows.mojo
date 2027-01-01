@@ -814,6 +814,22 @@ def test_groups_frames() raises:
     )
 
 
+def test_quantiles_and_moments_of_frames() raises:
+    # Sample moments of one value are null, population moments 0; the
+    # discrete quantile is one of the frame's values.
+    _gives(
+        "SELECT id, median(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"
+        " 1 FOLLOWING) AS m, quantile_disc(f, 0.5) OVER (PARTITION BY g ORDER"
+        " BY id) AS q, round(stddev(v) OVER (ORDER BY v RANGE BETWEEN 10"
+        " PRECEDING AND CURRENT ROW), 4) AS s, round(var_pop(f) OVER (ORDER BY"
+        " g GROUPS BETWEEN CURRENT ROW AND 1 FOLLOWING), 4) AS p FROM t ORDER"
+        " BY id",
+        "id,m,q,s,p / 1,15.0,1.5,2.5166,1.6719 / 2,20.0,1.5,5.7735,1.6719 /"
+        " 3,20.0,1.5,5.7735,1.6719 / 4,12.5,4.0,,2.1667 / 5,6.0,0.5,,2.1667 /"
+        " 6,6.0,3.0,1.4142,0.0",
+    )
+
+
 def test_window_forms_not_supported_yet_are_named() raises:
     _fails(
         "SELECT sum(v) OVER (ORDER BY id, v RANGE BETWEEN 1 PRECEDING AND"
@@ -853,20 +869,25 @@ def test_window_forms_not_supported_yet_are_named() raises:
         "a frame's offset must be a whole number",
     )
     _fails(
-        "SELECT median(v) OVER (ORDER BY id) FROM t",
+        "SELECT product(v) OVER (ORDER BY id) FROM t",
         8,
-        "MEDIAN over a frame that is part of the partition is not supported",
+        "PRODUCT over a frame that is part of the partition is not supported",
+    )
+    _fails(
+        "SELECT quantile_disc(g, 0.5) FROM t",
+        8,
+        "QUANTILE_DISC of string values is not supported yet",
+    )
+    _fails(
+        "SELECT median(d) OVER (ORDER BY id) FROM e",
+        8,
+        "MEDIAN of date values over a frame that is part of the partition is"
+        " not supported yet",
     )
     _fails(
         "SELECT count(DISTINCT v) OVER (ORDER BY id) FROM t",
         8,
         "COUNT(DISTINCT ...) over a frame that is part of the partition",
-    )
-    _fails(
-        "SELECT median(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 3"
-        " PRECEDING) FROM t",
-        8,
-        "MEDIAN over a frame that is part of the partition is not supported",
     )
     _fails(
         "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND"

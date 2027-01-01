@@ -683,6 +683,7 @@ def _over_keyed(
     frame: KeyedFrame,
     columns: WindowColumns,
     position: Int = 0,
+    quantile: Float64 = 0.5,
 ) -> Expr:
     return value._range_frame(
         frame.key,
@@ -691,6 +692,7 @@ def _over_keyed(
         frame.last,
         frame.descending,
         position,
+        quantile,
     ).over(columns.partition)
 
 
@@ -749,6 +751,32 @@ def keyed_value(
     the frame's values that are not null. Null where there is no such
     row."""
     return _over_keyed(value, function, frame, columns, position)
+
+
+def keyed_moment(
+    value: Expr,
+    function: String,
+    ddof: Int,
+    frame: KeyedFrame,
+    columns: WindowColumns,
+) -> Expr:
+    """The frame's standard deviation ("std") or variance ("var") of the
+    values that are not null, as Float64, dividing by their count less
+    `ddof`; null where that leaves no more than zero."""
+    return _over_keyed(value, function, frame, columns, ddof)
+
+
+def keyed_quantile(
+    value: Expr,
+    function: String,
+    quantile: Float64,
+    frame: KeyedFrame,
+    columns: WindowColumns,
+) -> Expr:
+    """The frame's `quantile` of the values that are not null, interpolated
+    between the two nearest ("quantile_cont") or the frame's value at that
+    place ("quantile_disc"); null for a frame without values."""
+    return _over_keyed(value, function, frame, columns, 0, quantile)
 
 
 def peer_groups(columns: WindowColumns, mut steps: WindowSteps) raises -> Expr:
