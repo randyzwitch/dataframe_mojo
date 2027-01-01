@@ -394,17 +394,21 @@ def frame_quantiles(
         for p in range(parts):
             for slot in range(starts[p], fill[p]):
                 sorted[slot] = from_wide[unsafe_offset=row_at[slot]]
-        return _frame_quantiles[DType.int128](
-            sorted,
-            rank,
-            begins,
-            ends,
-            starts,
-            frame_starts,
-            needed,
-            quantile,
-            code,
-        ).with_dtype(column.dtype())
+        return (
+            _frame_quantiles[DType.int128](
+                sorted,
+                rank,
+                begins,
+                ends,
+                starts,
+                frame_starts,
+                needed,
+                quantile,
+                code,
+            )
+            .with_dtype(wide.dtype())
+            .cast(column.dtype())
+        )
     var floats = column.cast(DataType.FLOAT64)
     ref stored = floats._data[Column[Float64]]
     var sorted = List[Float64](unsafe_uninit_length=n)
@@ -800,9 +804,13 @@ def fixed_quantiles(
     if column.dtype().is_decimal():
         var wide = column._decimal128()
         var values = wide._data[Column[Int128]].to_list()
-        return _fixed_quantiles[DType.int128](
-            values, ranked, starts, window, center, needed, quantile, code
-        ).with_dtype(column.dtype())
+        return (
+            _fixed_quantiles[DType.int128](
+                values, ranked, starts, window, center, needed, quantile, code
+            )
+            .with_dtype(wide.dtype())
+            .cast(column.dtype())
+        )
     var floats = column.cast(DataType.FLOAT64)
     var values = floats._data[Column[Float64]].to_list()
     if column.dtype() == DataType.FLOAT32:
