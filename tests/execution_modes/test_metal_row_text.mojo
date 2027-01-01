@@ -258,6 +258,11 @@ def test_metal_row_regex_patterns() raises:
                                 String("abcd") * 20,
                                 String("cd") * 39,
                                 String("é") * 128,
+                                String("a") * 256,
+                                String("a") * 257,
+                                String("cd") * 257,
+                                String("cd") * 256,
+                                String("a") * 256,
                             ]
                         ),
                     ),
@@ -270,6 +275,11 @@ def test_metal_row_regex_patterns() raises:
                                 "(ab|cd){40}",
                                 "(ab|cd){40}",
                                 "é{128}",
+                                "a{257}",
+                                "a{257}",
+                                "(a|cd){257}",
+                                "(ab|cd){257}",
+                                "(aa|a){256}",
                             ]
                         ),
                     ),
