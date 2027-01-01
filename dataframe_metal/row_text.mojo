@@ -13,7 +13,7 @@ from dataframe.expr import COL, NOT, STR_MATCH_ROWS
 from dataframe.lazy import FILTER, SCAN_FRAME, SELECT
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import HandoffTimings
-from .regex_program import regex_program_bytes
+from .regex_program import regex_program_bytes, fixed_regex_bytes
 from .accelerator.gpu.regex_program import row_regex_flags
 from .accelerator.gpu.row_text import row_text_flags
 from .accelerator.gpu.target import METAL_TARGET
@@ -51,9 +51,11 @@ def _compile_patterns(
             continue
         ref patterns = part._data[StringColumn]
         for b in range(len(part)):
-            while a == len(chunks[i]):
+            while i < len(chunks) and a == len(chunks[i]):
                 i += 1
                 a = 0
+            if i == len(chunks):
+                return False
             var valid = chunks[i]._data[StringColumn]._valid(a)
             a += 1
             if not valid or not patterns._valid(b):
@@ -64,6 +66,16 @@ def _compile_patterns(
             if len(slots) >= 128:
                 return False
             var code = regex_program_bytes(pattern)
+            if not code:
+                var choice = False
+                var fixed = fixed_regex_bytes(pattern, choice)
+                if choice:
+                    code = fixed^
+                elif fixed:
+                    # The per-row dispatcher can also represent a single
+                    # exact literal as a one-arm, one-repetition choice.
+                    code = [0, 1, UInt8(len(fixed) - 1), 0]
+                    code.extend(fixed^)
             if not code:
                 if strict:
                     return False

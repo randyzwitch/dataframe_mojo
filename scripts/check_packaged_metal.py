@@ -76,6 +76,8 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_native_precision_and_rank_domains":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_zoned_date_fields_across_transitions":
+            "tests.execution_modes.test_metal_date_parts",
         "test_metal_zoned_calendar_and_elapsed_windows":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_clock_tiles_index_and_budget":
@@ -256,6 +258,8 @@ def contracts():
         "test_metal_regex_capture_budget_and_parent_validity":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_find_trailing_dot":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_regex_repeated_choices":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_fixed_regex_literals":
             "tests.execution_modes.test_metal_utf8_literal_predicate",

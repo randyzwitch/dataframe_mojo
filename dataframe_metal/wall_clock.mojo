@@ -83,7 +83,7 @@ def _ranges(name: String, lo: Int64, hi: Int64) raises -> Optional[ZoneRanges]:
 
 
 def zone_ranges(
-    source: Series, name: String, options: String
+    source: Series, name: String, options: String, *, source_only: Bool = False
 ) raises -> Optional[ZoneRanges]:
     var rate = source.dtype().per_second()
     var margin = rate * 172800
@@ -107,6 +107,8 @@ def zone_ranges(
     var pad = Int64(172800 if original else 86400)
     lo = lo // rate - pad
     hi = hi // rate + pad
+    if source_only:
+        return _ranges(original, lo, hi)
     var target = _ranges(name if name else String("UTC"), lo, hi)
     if not target:
         return None

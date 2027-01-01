@@ -79,7 +79,8 @@ has no cost estimate.
 With `contains(col("part"))`, each row chooses a regular expression.
 The host compiles a table of up to 128 distinct live patterns per plan,
 with up to 4 MiB of bytecode in total. The existing 64-instruction
-limit applies to each program. Metal selects the program for each row
+limit applies to each compiled program. [Fixed repetitions and choices](#compiled-regex-programs)
+can use a compact table instead. Metal selects the program for each row
 and returns one byte per result. Invalid syntax gives a null when
 `strict=False`. Strict errors, valid programs outside the supported
 subset and tables over either limit go to the CPU before any launch.
@@ -138,7 +139,9 @@ allocations between libraries. To send a CPU feature matrix to a Metal
 consumer, [export a DLPack copy](feature-matrix.md#metal-dlpack-export).
 The provider allocates a new buffer. In the reverse direction,
 [import a synchronized Metal buffer](feature-matrix.md#metal-dlpack-import)
-into owned dataframe columns. Direct resident exchange remains unsupported.
+into owned dataframe columns. A snapshot can also
+[export selected float columns](feature-matrix.md#exporting-resident-columns)
+as a column-major copy. These interfaces do not share existing allocations.
 
 | Workload | Candidate shape | Common boundary | Planner and test |
 |---|---|---|---|
@@ -155,7 +158,7 @@ into owned dataframe columns. Direct resident exchange remains unsupported.
 | Joins | Matching supported equality keys on two frame scans for inner, left, right, full and [membership joins](metal-memory.md#semi-and-anti-joins) | Nested as-of grouping keys, oversized cross joins and unsupported expression keys. Output size can dominate memory | [Equijoin](../../dataframe_metal/equijoin_plan.mojo) · [tests](../../tests/execution_modes/test_metal_equijoin.mojo) |
 | Sequential features | Integer fixed-row sums and means, plus [Float16, Float32 and Float64](metal-memory.md#floating-point-rolling-sums-and-means) including multi-level windows. [Native rolling extrema](#rolling-minimum-and-maximum). [Native rolling order statistics](#rolling-medians-quantiles-and-ranks) on fixed rows or sorted clocks. | General partitioning, arbitrary calendar windows and weights | [Rolling](../../dataframe_metal/row_rolling_plan.mojo) · [fixed tests](../../tests/execution_modes/test_metal_row_rolling.mojo) · [time tests](../../tests/execution_modes/test_metal_rolling_by.mojo) |
 | Reusing data | Eligible UTF-8, binary, numeric and null tests can share a selection for [numeric summaries](metal-memory.md#text-filtered-summaries) directly. Compatible filters and projections can also feed retained reductions. Explicit snapshots also support repeated queries | Arbitrary chains, incompatible layouts and general reuse across separate collections | [Retention](../../dataframe_metal/retained_placement.mojo) · [tests](../../tests/execution_modes/test_metal_retained_groups.mojo) |
-| Text, temporal and nested data | Plain and dictionary-backed string grouping, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, zoned datetime extraction, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
+| Text, temporal and nested data | Plain and dictionary-backed string grouping, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, zoned month-boundary shifts, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
 | Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers, bounded device allocations, [disk-backed sort merges](metal-memory.md#device-limited-ordering) and [join ranges](metal-memory.md#duplicate-key-joins) | Device tensor exchange, spilling standalone group tables and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
 
 For equality joins on ordinary String columns, the host assigns IDs by
@@ -210,7 +213,7 @@ decoding occur on the CPU.
 | Public operation | What runs where | Boundary |
 |---|---|---|
 | Numeric filters and projections | Float32 classification predicates [#1979](https://github.com/randyzwitch/dataframe_mojo/pull/1979) and a standalone single-source Float32 feature [#1984](https://github.com/randyzwitch/dataframe_mojo/pull/1984) execute on Metal | Fused operations have different acceptance rules. The classification measurements in [#1983](https://github.com/randyzwitch/dataframe_mojo/pull/1983) favor CPU at the measured size. |
-| Dates and timestamps | Metal compares typed ticks [#1972](https://github.com/randyzwitch/dataframe_mojo/pull/1972), sorts temporal keys [#1981](https://github.com/randyzwitch/dataframe_mojo/pull/1981) and extracts one calendar or clock field [#1986](https://github.com/randyzwitch/dataframe_mojo/pull/1986) | Match units and zones for predicates. Extraction accepts one native span and excludes zoned timestamps. |
+| Dates and timestamps | Metal compares typed ticks [#1972](https://github.com/randyzwitch/dataframe_mojo/pull/1972), sorts temporal keys [#1981](https://github.com/randyzwitch/dataframe_mojo/pull/1981) and extracts one calendar or clock field [#1986](https://github.com/randyzwitch/dataframe_mojo/pull/1986) | Match units and zones for predicates. Extraction accepts one native span and [bounded timezone tables](#named-time-zones). |
 | Text filters | Raw UTF-8 literal prefix, suffix and containment use device byte comparisons [#1975](https://github.com/randyzwitch/dataframe_mojo/pull/1975). Dictionary predicates [#1976](https://github.com/randyzwitch/dataframe_mojo/pull/1976) evaluate labels on CPU and match codes on Metal. | Raw patterns have a 256-byte limit. The dictionary path caps labels at 4,096 and label bytes at 1 MiB. Categorical predicates only support prefix and suffix. |
 | Global median and quantile | Metal identifies one or two positions and CPU interpolates [#1973](https://github.com/randyzwitch/dataframe_mojo/pull/1973) | The initial version accepts one Int32, Int64, Float32 or Float64 column. See the multi-column extension below. |
 | Full join | The device produces left-outer matches. The host appends unused right rows and gathers payloads [#1980](https://github.com/randyzwitch/dataframe_mojo/pull/1980). | The default coalesced form [#1988](https://github.com/randyzwitch/dataframe_mojo/pull/1988) takes the unmatched suffix from the right key. Match fan-out and host tickets can dominate memory. Calibration can count both matched pairs and unmatched rows exactly for one to four fixed-width keys with at most 4,096 rows per input. Larger full joins have no automatic price. |
@@ -249,7 +252,7 @@ decoding occur on the CPU.
 | Ordered payloads | Stable GPU ordering with host gather for sort, top or bottom K, ordered first or last, and single-key min_by or max_by [#2024](https://github.com/randyzwitch/dataframe_mojo/pull/2024). | One projected payload and direct sortable keys. Skipping null payloads can require all tickets. Packed min_by and max_by keys decline. |
 | Directional fills | Forward or backward runs use a Metal prefix scan of valid positions and host gather [#2028](https://github.com/randyzwitch/dataframe_mojo/pull/2028). | Direct non-nested fields with ordinary validity buffers. Each column needs a packed bitmap, a UInt32 ticket per row, tile totals and host staging. Other frame strategies have no dedicated route. Public frame fills also require [#2042](https://github.com/randyzwitch/dataframe_mojo/pull/2042). |
 | Deduplication | Stable sorted tickets and host equality implement first, last, any or none for frame unique, and direct unique, unique_counts and mode [#2029](https://github.com/randyzwitch/dataframe_mojo/pull/2029). | Direct sortable keys without separate order_by. Counts follow first appearance. All modes are sorted with null last. Host winner storage grows with input size. Public frame unique also requires [#2042](https://github.com/randyzwitch/dataframe_mojo/pull/2042). |
-| Calendar and clock fields | ISO week and year, ordinal day, days in month, leap-year flag, century, millennium, subseconds, date and time [#2032](https://github.com/randyzwitch/dataframe_mojo/pull/2032). | Direct single-field projection on a native column. Date and Time results retain their logical dtype. Zoned timestamps decline. |
+| Calendar and clock fields | ISO week and year, ordinal day, days in month, leap-year flag, century, millennium, subseconds, date and time [#2032](https://github.com/randyzwitch/dataframe_mojo/pull/2032). | Direct single-field projection on a native column. Date and Time results retain their logical dtype. Zoned timestamps support field extraction. Month boundaries require a Date or naive Datetime. |
 | Binary predicates | The device compares bytes for starts_with, ends_with and contains [#2033](https://github.com/randyzwitch/dataframe_mojo/pull/2033). | Byte lists and UTF-8 literals up to 256 decoded bytes. Matches never require valid UTF-8 in the input. |
 | Lists and arrays | Metal reads bounded offset windows for len, get, first or last [#2034](https://github.com/randyzwitch/dataframe_mojo/pull/2034). | Child gather and parent validity remain on CPU. Null parents and out-of-range list indices return null. Strict array bounds errors go to the binder. |
 | Category lengths | The CPU measures each dictionary label once. Metal looks up byte or scalar length from the codes [#2035](https://github.com/randyzwitch/dataframe_mojo/pull/2035). | Fixed dictionaries up to 4,096 labels and 1 MiB per chunk. Transfers include the code column and length table. |
@@ -428,6 +431,17 @@ empty periods. Noncontiguous boundaries, overlapping windows and fixed
 elapsed intervals on zoned clocks such as `24h` stay on CPU.
 
 ### Named time zones
+
+To get a local hour or calendar date from a zoned Datetime, use
+`col("time").dt().hour()` or `col("time").dt().date()`. The GPU looks up
+the offset at each UTC instant and extracts the requested field in one
+launch. Both occurrences of a repeated hour have the same local hour.
+The epoch and timestamp operations continue to use the original instant.
+
+The same path supports ISO week and year, weekday, ordinal day, leap
+years, the time of day and subsecond fields. Nulls remain null. The
+provider uses the transition limits below and requires one native input
+span. Shifting to a month boundary needs separate gap and fold handling.
 
 For a single native Datetime column, `replace_time_zone` accepts
 named region/city zones and fixed offsets. For an already zoned input,
@@ -669,8 +683,17 @@ loop in `(?:a?)*`, goes to the CPU. Oversized programs and invalid
 patterns generally retain CPU behavior. For whole-match predicates,
 the planner can also reduce fixed repetitions such as `(ab){40}` to
 a single literal when the program exceeds the instruction limit.
-Only literal scalars, groups, concatenation and positive exact repeats
-qualify. Every intermediate result must fit in 256 UTF-8 bytes.
+Literal scalars, groups, concatenation and positive exact repeats qualify.
+Every intermediate result must fit in 256 UTF-8 bytes.
+
+For a pattern such as `(ab|cd){40}`, Metal stores the alternatives once
+and matches exactly 40 consecutive choices. Every branch must be a nonempty
+literal of the same UTF-8 byte width. The matcher accepts 2 to 16 branches,
+a table of at most 256 bytes including its four-byte header, and a complete
+match of at most 256 bytes. It returns the earliest byte position for
+`find` and counts non-overlapping matches. The same shortcut supports
+per-row containment, including a single fixed literal. An oversized
+program such as `(a|cd){40}` has different branch widths and stays on CPU.
 Capture extraction uses the original program with byte offsets.
 Splitting and replacement have separate eligibility rules. There is no new
 automatic cost estimate. See [storage](metal-memory.md#regex-program-storage).
