@@ -12,7 +12,9 @@ from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_filter_plan import _physical_predicate_buffers
 from .row_selection_layout import row_scan_frame
 from .accelerator.faults import data_fault
-from .accelerator.gpu.time_buckets import temporal_bucket
+from .accelerator.gpu.time_buckets import temporal_bucket, zoned_temporal_bucket
+from .wall_clock import ZoneRanges, zone_ranges
+from max.gpu.host import DeviceBuffer
 
 
 @fieldwise_init
@@ -23,6 +25,8 @@ struct TimeBucketPlan(Copyable, Movable):
     var step: Int64
     var origin: Int64
     var dtype: DataType
+    var zone: Optional[ZoneRanges]
+    var margin: Int64
 
 
 def plan_time_bucket(region: LazyFrame) raises -> Optional[TimeBucketPlan]:
@@ -56,9 +60,7 @@ def plan_time_bucket(region: LazyFrame) raises -> Optional[TimeBucketPlan]:
         return None
     var source = frame.column(source_node.text)
     var dtype = source.dtype()
-    if not dtype.is_date() and not (
-        dtype.is_datetime() and not dtype.time_zone().byte_length()
-    ):
+    if not dtype.is_date() and not dtype.is_datetime():
         return None
     var truncation: Truncation
     try:
@@ -80,6 +82,23 @@ def plan_time_bucket(region: LazyFrame) raises -> Optional[TimeBucketPlan]:
             or not _physical_predicate_buffers(part)
         ):
             return None
+    var zone = Optional[ZoneRanges]()
+    var margin = Int64(0)
+    if dtype.time_zone():
+        var day = dtype.per_second() * 86400
+        var shift = Int64(0)
+        if truncation.months > 0:
+            if truncation.months > 12:
+                return None
+            shift = 31 * truncation.months
+        else:
+            if truncation.step > 366 * day:
+                return None
+            shift = (truncation.step + day - 1) // day
+        zone = zone_ranges(source, "", "", source_only=True, shift_days=shift)
+        if not zone:
+            return None
+        margin = (shift + 4) * day
     return TimeBucketPlan(
         source_node.text.copy(),
         expression._name.copy(),
@@ -87,6 +106,8 @@ def plan_time_bucket(region: LazyFrame) raises -> Optional[TimeBucketPlan]:
         truncation.step,
         truncation.origin,
         dtype,
+        zone^,
+        margin,
     )
 
 
@@ -131,6 +152,13 @@ def execute_time_bucket(
         _ = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
         var pieces = List[Series]()
+        # Upload the bounded transition and saving table only once.
+        var table = Optional[DeviceBuffer[DType.int64]]()
+        var entries = len(plan.zone.value().table) if plan.zone else 0
+        var size = checked_mul(entries, 8)
+        var hold = _NativeReservation(
+            scope, checked_mul(size, 2), owned=size, staging=size
+        )
         var info = scope.info()
         var window = 65536
         # The bounded window reserves logical values and validity bytes.
@@ -142,8 +170,11 @@ def execute_time_bucket(
             for start in range(0, len(part), window):
                 var rows = min(window, len(part) - start)
                 var ticks = part.slice(start, rows).with_dtype(DataType.INT64)
-                pieces.append(_bucket_window(scope, ticks, plan, times, mapped))
+                pieces.append(
+                    _bucket_window(scope, ticks, plan, times, mapped, table)
+                )
         var result = DataFrame([Series._from_chunks(pieces)])
+        _ = (table^, hold^)
         scope.mark_success()
         return (result^, times^)
 
@@ -154,6 +185,7 @@ def _bucket_window(
     plan: TimeBucketPlan,
     mut times: HandoffTimings,
     zero_copy: Bool,
+    mut table: Optional[DeviceBuffer[DType.int64]],
 ) raises -> Series:
     comptime if not METAL_TARGET:
         raise Error("Metal temporal buckets require Metal")
@@ -173,19 +205,46 @@ def _bucket_window(
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            ctx.enqueue_function[temporal_bucket](
-                input.values().create_sub_buffer[DType.int64](
-                    input.value_offset, rows
-                ),
-                UInt32(rows),
-                plan.step,
-                plan.origin,
-                UInt32(plan.op == DT_ROUND),
-                output,
-                faults,
-                grid_dim=(rows + 255) // 256,
-                block_dim=256,
-            )
+            if plan.zone:
+                ref zone = plan.zone.value()
+                var entries = len(zone.table)
+                if not table:
+                    table = ctx.enqueue_create_buffer[DType.int64](entries)
+                    scope.enqueue_upload(
+                        ctx, table.value(), zone.table.unsafe_ptr()
+                    )
+                ctx.enqueue_function[zoned_temporal_bucket](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    table.value(),
+                    UInt32(rows),
+                    plan.step,
+                    plan.origin,
+                    UInt32(plan.op == DT_ROUND),
+                    plan.dtype.per_second(),
+                    plan.margin,
+                    UInt32(zone.candidates),
+                    UInt32((entries - zone.candidates) // 4),
+                    output,
+                    faults,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            else:
+                ctx.enqueue_function[temporal_bucket](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    UInt32(rows),
+                    plan.step,
+                    plan.origin,
+                    UInt32(plan.op == DT_ROUND),
+                    output,
+                    faults,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
             scope.record_launches()
             scope.enqueue_download(ctx, output, values.unsafe_ptr())
             scope.enqueue_download(ctx, faults, errors.unsafe_ptr())
@@ -202,6 +261,8 @@ def _bucket_window(
         ref c = ticks._data[Column[Int64]]
         for i in range(rows):
             if c._valid(i) and errors[i] != 0:
+                if plan.zone:
+                    raise data_fault("could not localize a bucket boundary")
                 if plan.op == DT_ROUND:
                     raise data_fault("temporal value overflows Int64")
                 raise Error("Replay out-of-range truncation on CPU")
