@@ -55,7 +55,7 @@ from .equijoin_cost import equijoin_layout_keys
 from .selection_group_plan import SelectionGroupPlan, plan_selection_group
 from .selection_group_reduce import (
     execute_selection_group,
-    execute_join_group,
+    execute_paged_group,
     grouped_selection_column_supported,
 )
 
@@ -1888,7 +1888,7 @@ def execute_equijoin_group(
         timings.join_spill_bytes += pages.value()[].finish()
         timings.finish_ns += Int(perf_counter_ns()) - begin
         _ = pairs^
-        var grouped, extra = execute_join_group(
+        var grouped, extra = execute_paged_group(
             planned.group,
             planned.schema,
             pages.value(),

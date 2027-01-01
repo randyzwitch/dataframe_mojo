@@ -249,14 +249,73 @@ def test_metal_row_regex_patterns() raises:
         var large = (
             DataFrame(
                 [
-                    Series("s", StringColumn(["ab", String("ab") * 40])),
-                    Series("p", StringColumn(["a", "(ab){40}"])),
+                    Series(
+                        "s",
+                        StringColumn(
+                            [
+                                "ab",
+                                String("ab") * 40,
+                                String("abcd") * 20,
+                                String("cd") * 39,
+                                String("é") * 128,
+                            ]
+                        ),
+                    ),
+                    Series(
+                        "p",
+                        StringColumn(
+                            [
+                                "a",
+                                "(ab){40}",
+                                "(ab|cd){40}",
+                                "(ab|cd){40}",
+                                "é{128}",
+                            ]
+                        ),
+                    ),
                 ]
             )
             .lazy()
             .select(body.contains(col("p"), strict=strict_mode))
         )
-        assert_false(Bool(plan_row_text(large)))
+        assert_true(Bool(plan_row_text(large)))
+        assert_true(
+            execute_row_text(large)[0].equals(large.collect(engine="cpu"))
+        )
+        var variable = (
+            DataFrame(
+                [
+                    Series(
+                        "s",
+                        StringColumn(
+                            [
+                                String("acd") * 20,
+                                "ab",
+                                String("a") * 41,
+                                String("猫") * 39,
+                            ]
+                        ),
+                    ),
+                    Series(
+                        "p",
+                        StringColumn(
+                            [
+                                "(a|cd){40}",
+                                "(a|cd){40}",
+                                "(aa|a){40}",
+                                "(猫|a){40}",
+                            ]
+                        ),
+                    ),
+                ]
+            )
+            .lazy()
+            .select(body.contains(col("p"), strict=strict_mode))
+        )
+        assert_true(Bool(plan_row_text(variable)))
+        assert_true(
+            execute_row_text(variable)[0].equals(variable.collect(engine="cpu"))
+        )
         assert_true(
             large.collect(accelerator=runtime).equals(
                 large.collect(engine="cpu")

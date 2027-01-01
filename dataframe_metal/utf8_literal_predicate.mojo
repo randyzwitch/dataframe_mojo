@@ -66,7 +66,8 @@ from .accelerator.gpu.regex_program import (
     regex_captures,
     regex_matches,
 )
-from .regex_program import regex_program_bytes
+from .regex_program import regex_program_bytes, fixed_regex_bytes
+from .accelerator.gpu.regex_program import VARIABLE_ARMS, PREFIX_ARMS, ARM_COUNT
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .row_selection import compact_row_flags, gather_row_tickets
@@ -492,9 +493,16 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
             var kind = _simple_regex(literal, needle)
             if kind < 0:
                 needle = regex_program_bytes(literal)
-                if not needle:
-                    return None
-                regex_program = True
+                if needle:
+                    regex_program = True
+                else:
+                    # A fixed repeat can exceed the program limit yet
+                    # still fit the literal kernel. Never fold captures.
+                    needle = fixed_regex_bytes(literal, regex_program)
+                    if not needle:
+                        return None
+                    if not regex_program and op.op == STR_CONTAINS:
+                        mode = 2
             elif op.op == STR_CONTAINS and kind == 0:
                 mode = 2
             else:
@@ -660,6 +668,37 @@ def literal_key(plan: LiteralFilter) -> String:
             + String(len(plan.literal))
         )
     if plan.regex_program:
+        if not plan.literal[0]:
+            var mode = Int(plan.literal[1])
+            if mode & VARIABLE_ARMS:
+                return (
+                    String("utf8_variable_choice:v1:")
+                    + String(plan.options)
+                    + ":arms="
+                    + String(mode & ARM_COUNT)
+                    + ":min="
+                    + String(Int(plan.literal[4]) + 1)
+                    + ":max="
+                    + String(Int(plan.literal[2]) + 1)
+                    + ":repeat="
+                    + String(Int(plan.literal[3]) + 1)
+                    + ":prefix="
+                    + String(Int(Bool(mode & PREFIX_ARMS)))
+                    + ":bytes="
+                    + String(len(plan.literal))
+                    + (":select" if plan.project else ":filter")
+                )
+            return (
+                String("utf8_repeat_choice:v1:")
+                + String(plan.options)
+                + ":arms="
+                + String(Int(plan.literal[1]))
+                + ":width="
+                + String(1 + Int(plan.literal[2]))
+                + ":repeat="
+                + String(Int(plan.literal[3]) + 1)
+                + (":select" if plan.project else ":filter")
+            )
         return (
             (
                 String("utf8_matches:v1:") if plan.all_matches() else String(

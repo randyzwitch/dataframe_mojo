@@ -430,6 +430,47 @@ Positions refer to the original snapshot, even after several windows or
 filters. The final host list can still contain one index per source row.
 Calling this method without predicates returns all positions on the host.
 
+## Grouping retained columns
+
+Use `group_by` followed by `agg` to summarize a snapshot without collecting
+the filtered rows. For example, with Int32 columns named `store` and
+`units` and an Int64 column named `sales`, run
+
+```mojo
+var by_store = snapshot.filter(col("units") > 0).group_by(
+    "store", maintain_order=True
+)
+var result = by_store.agg([
+    col("sales").sum().alias("total"),
+    col("sales").null_count().alias("missing"),
+    col("units").len().alias("rows"),
+])
+```
+
+A grouped view retains the original device columns and any mapped input
+owners. Group on one to four Boolean, integer, Float16, Float32, Float64,
+temporal, Decimal32, Decimal64, categorical or enum columns. Each key keeps
+its logical dtype, including the time zone, decimal scale or dictionary.
+The grouping kernel treats both signs of zero as equal and emits one
+canonical NaN key. Only settled dictionaries with unique labels qualify.
+An out-of-range code in a selected group raises an error.
+
+Key equality uses the physical storage of the column. This does not
+enable arithmetic on categorical codes or temporal ticks. The numeric
+group planner accepts up to four distinct Int32, Int64 or Float32 measures.
+Use supported numeric filters, sums, means, extrema, counts, null counts
+and lengths. Null keys form groups unless `drop_null_keys=True`. The
+result follows first occurrence when `maintain_order=True`.
+
+Metal scans the retained buffers, starting with room for 256 groups.
+On capacity exhaustion it doubles the table and retries up to 65,536
+groups. The query uploads program metadata, reads table partials for host
+finishing and sends the ordered first-row positions back for key gathering.
+It never uploads the input columns again. Budget for the hash table and its
+readback as well as the snapshot. Insufficient space, unsupported plans,
+excess cardinality and uncertain floating-point accumulation raise errors.
+The snapshot cannot replay input rows on CPU.
+
 ## Correlation and covariance
 
 For resident Int32 columns, request Pearson correlation and covariance

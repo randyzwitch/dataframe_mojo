@@ -2,7 +2,7 @@
 from std.memory import ArcPointer
 from std.time import perf_counter_ns
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
-from dataframe.expr import COL, COUNT, LEN, MEAN, SUM
+from dataframe.expr import COL, COUNT, LEN, MEAN, SUM, NULL_COUNT
 from dataframe.storage.dictionary_domain import DictionaryCodeMap
 from .accelerator.faults import data_fault
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -89,10 +89,10 @@ def plan_dictionary_numeric(
             n == 2
             and first.op == COL
             and aggregate.left == 0
-            and aggregate.op in [COUNT, LEN]
+            and aggregate.op in [COUNT, LEN, NULL_COUNT]
         ):
             return None
-        if n > 2:
+        if n > 2 or aggregate.op == NULL_COUNT:
             extended = True
         elif (
             first.op == COL

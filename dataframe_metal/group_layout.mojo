@@ -3,6 +3,8 @@ comptime GROUP_CAPACITY_FAULT = UInt32(0x8000_0000)
 comptime GROUP_CAPACITY_RETRY = "Metal grouped capacity retry required"
 comptime GENERAL_GROUP_LIMIT = 65536
 comptime GENERAL_TABLE_LIMIT = GENERAL_GROUP_LIMIT * 2
+# Word 9 uses its low 32 bits for field and moment flags.
+comptime DROP_NULL_GROUP_KEYS = UInt64(1) << 32
 comptime GROUP_CONTROL_WORDS = 4
 comptime GROUP_VALUE_WORDS = 32
 comptime GROUP_MOMENT_WORDS = 80

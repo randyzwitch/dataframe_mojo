@@ -106,9 +106,8 @@ buffer to finish before releasing the tensor.
 - The smaller of the explicit and configured device limits applies to
   each export. The reservation lives until release. Simultaneous exports
   have separate budgets. The CPU matrix and packing costs are additional.
-- This interface exports a dense matrix. It does not transfer a validity
-  bitmap or expose an existing resident frame.
-  Choose the matrix's null policy before exporting.
+- Choose the matrix's null policy before exporting. A dense DLPack
+  tensor has no validity bitmap.
 
 Run the [native consumer](../../tests/tooling/metal_dlpack.m) on a Mac
 with the Apple command line tools installed. The check reads the buffer
@@ -120,6 +119,48 @@ containing `dataframe_metal.mojoc` as the script's first argument.
 ```sh
 pixi run --locked bash scripts/check_metal_dlpack.sh
 ```
+
+## Exporting resident columns
+
+For an existing [snapshot](metal-resident.md), select non-null Float32
+or Float64 columns of the same type in the desired order. For example,
+
+```mojo
+from dataframe_metal.dlpack import export_resident_dlpack
+
+var handle = export_resident_dlpack(snapshot, ["height", "weight"])
+```
+
+The result uses the same ownership and device contract as the matrix
+export above. It is a dense, column-major copy. The provider copies each
+column into the shared Metal buffer and waits before returning. These
+copies count as downloads because the destination is accessible to the
+host. No intermediate CPU dataframe or feature matrix is created.
+
+The snapshot's memory limit covers all outstanding exports together
+with the original columns. Each copy counts as retained output until
+the consumer calls its deleter. The consumer may outlive the snapshot.
+A missing column, mixed types or an empty name list raises an error.
+A selection with no matches is a valid zero-row tensor.
+
+To remove incomplete observations before exporting, filter the snapshot
+using its [supported predicates](metal-resident.md).
+
+```mojo
+from dataframe import col
+
+var complete = snapshot.filter(
+    col("height").is_not_null() & col("weight").is_not_null()
+)
+var handle = export_resident_dlpack(complete, ["height", "weight"])
+```
+
+The first pass counts matching rows so the output allocation has exactly
+the required shape. The second pass retains positions on the GPU and
+gathers columns in input order. Both passes use pages of up to 65,536
+rows. The snapshot budget must fit the output and a working page.
+A selected null causes an error because the tensor carries no validity
+bitmap. Nulls on excluded rows are harmless.
 
 ## Metal DLPack import
 

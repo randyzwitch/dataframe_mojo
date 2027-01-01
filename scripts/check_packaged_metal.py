@@ -76,14 +76,40 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_native_precision_and_rank_domains":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_zoned_buckets_match_local_time_across_windows":
+            "tests.execution_modes.test_metal_time_buckets",
+        "test_metal_zoned_month_boundaries_resolve_gaps_and_folds":
+            "tests.execution_modes.test_metal_date_parts",
+        "test_metal_zoned_date_fields_across_transitions":
+            "tests.execution_modes.test_metal_date_parts",
         "test_metal_zoned_calendar_and_elapsed_windows":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_clock_tiles_index_and_budget":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_ranges_variable_days_and_clamped_offsets":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_int64_time_windows":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_boolean_time_ranges":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_rolling_window_ranges":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_window_pages":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_temporal_extrema":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_overlapping_ranges_and_boundary_rules":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_elapsed_sparse_and_repeated_hours":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_calendar_dynamic_daylight_and_month_groups":
+            "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_rolling_repeated_hour_and_clamped_timestamps":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_window_clamping_and_statistics":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_round_cutoffs_limits_and_nulls":
+            "tests.execution_modes.test_metal_time_buckets",
         "test_metal_calendar_window_index_and_extremes":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_window_order_sorted_clock_mixed_values":
@@ -251,6 +277,14 @@ def contracts():
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_capture_budget_and_parent_validity":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_find_trailing_dot":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_regex_variable_choices":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_regex_repeated_choices":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_fixed_regex_literals":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_program_priorities_and_empty_matches":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_program_budget_and_declines":
@@ -281,6 +315,20 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_group_partitions_nullable_wide_keys":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_resident_grouped_logical_keys":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_resident_grouped_dictionary_boundaries":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_resident_grouped_filters_and_tuples":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_resident_grouped_capacity_and_preflight":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_grouped_null_counts_share_selected_validity":
+            "tests.execution_modes.test_metal_grouped_reductions",
+        "test_metal_direct_group_spills_source_positions_under_budget":
+            "tests.execution_modes.test_metal_grouped_reductions",
+        "test_metal_direct_group_beyond_one_table_in_input_order":
+            "tests.execution_modes.test_metal_grouped_reductions",
         "test_metal_join_selected_mixed_group_statistics":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_group_surpasses_one_table":

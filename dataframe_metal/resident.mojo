@@ -73,6 +73,7 @@ from .resident_rank import RankBuffers
 from .topk_plan import MAX_TOPK, TOPK_TYPES, ranking_type
 from .resident_payload import read_selected
 from .resident_plan import resident_region
+from .resident_group import ResidentGroupBy
 from .accelerator.gpu.topk import CLASS_BIT, NO_TICKET
 
 
@@ -215,6 +216,37 @@ struct ResidentFrame(Movable):
             region = region.filter(predicate)
         return region^
 
+    def group_by(
+        self,
+        keys: List[String],
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
+    ) -> ResidentGroupBy:
+        """Group retained columns and apply summaries with agg()."""
+        return ResidentGroupBy(
+            self._scope.copy(),
+            self._schema.copy(),
+            self._columns.copy(),
+            self._backing.copy(),
+            self._rows,
+            self._region(),
+            keys.copy(),
+            maintain_order,
+            drop_null_keys,
+        )
+
+    def group_by(
+        self,
+        key: String,
+        *,
+        maintain_order: Bool = False,
+        drop_null_keys: Bool = False,
+    ) -> ResidentGroupBy:
+        return self.group_by(
+            [key], maintain_order=maintain_order, drop_null_keys=drop_null_keys
+        )
+
     def selected_indices(self) raises -> List[Int]:
         """Return original positions in input order, for use with DataFrame.take.
 
@@ -328,19 +360,21 @@ struct ResidentFrame(Movable):
         var fixed = 1 + metadata + 4 * (words * plan.masks + blocks + 2) + 8
         return fixed + 22 * min(rows, limit) <= budget - live
 
-    def _filtered_page(
+    def _page_tickets(
         self,
         plan: ResidentPredicate,
         start: Int,
         rows: Int,
         skip: Int,
         limit: Int,
-        schema: DataFrame,
-        mut pieces: List[List[Series]],
-    ) raises -> Int:
-        """Keep stable positions on the device. Return the entire match count."""
+    ) raises -> Tuple[DeviceBuffer[DType.uint32], _NativeReservation, Int]:
+        """Return stable device positions and the untrimmed match count.
+
+        A zero limit only counts. It binds a one-word placeholder instead
+        of allocating or scattering a position for every matching row.
+        """
         var blocks = (rows + TICKET_BLOCK - 1) // TICKET_BLOCK
-        var capacity = min(rows, limit)
+        var capacity = max(1, min(rows, limit))
         var size = 1 + 4 * (blocks + 2 + capacity)
         var reservation = _NativeReservation(
             self._scope, size + 8, owned=size, staging=8
@@ -357,7 +391,7 @@ struct ResidentFrame(Movable):
         var mask = Optional[ResidentMask]()
         var status = List[UInt32](length=2, fill=UInt32.max)
         try:
-            mask = enqueue_resident_mask[True](
+            mask = enqueue_resident_mask[METAL_SIMD32](
                 ctx,
                 self._scope,
                 plan,
@@ -368,7 +402,7 @@ struct ResidentFrame(Movable):
                 start,
                 rows,
             )
-            ctx.enqueue_function[row_flag_counts[True]](
+            ctx.enqueue_function[row_flag_counts[METAL_SIMD32]](
                 mask.value().flags,
                 counts,
                 UInt32(rows),
@@ -383,18 +417,19 @@ struct ResidentFrame(Movable):
                 block_dim=TICKET_BLOCK,
             )
             self._scope.record_launches()
-            ctx.enqueue_memset(tickets, NO_TICKET)
-            ctx.enqueue_function[scatter_row_flags[True]](
-                mask.value().flags,
-                counts,
-                tickets,
-                UInt32(rows),
-                UInt32(skip),
-                UInt32(capacity),
-                grid_dim=blocks,
-                block_dim=TICKET_BLOCK,
-            )
-            self._scope.record_launches()
+            if limit:
+                ctx.enqueue_memset(tickets, NO_TICKET)
+                ctx.enqueue_function[scatter_row_flags[METAL_SIMD32]](
+                    mask.value().flags,
+                    counts,
+                    tickets,
+                    UInt32(rows),
+                    UInt32(skip),
+                    UInt32(capacity),
+                    grid_dim=blocks,
+                    block_dim=TICKET_BLOCK,
+                )
+                self._scope.record_launches()
             self._scope.enqueue_download(
                 ctx,
                 counts.create_sub_buffer[DType.uint32](blocks, 2),
@@ -420,6 +455,23 @@ struct ResidentFrame(Movable):
         var total = Int(status[0])
         if status[1] or total > rows:
             raise Error("Invalid resident page count")
+        return (tickets^, reservation^, total)
+
+    def _filtered_page(
+        self,
+        plan: ResidentPredicate,
+        start: Int,
+        rows: Int,
+        skip: Int,
+        limit: Int,
+        schema: DataFrame,
+        mut pieces: List[List[Series]],
+    ) raises -> Int:
+        """Keep stable positions on the device. Return the entire match count."""
+        var tickets, reservation, total = self._page_tickets(
+            plan, start, rows, skip, limit
+        )
+        var capacity = min(rows, limit)
         var take = min(total - skip, capacity)
         if take > 0:
             for i in range(schema.width()):
