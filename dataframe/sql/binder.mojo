@@ -10,6 +10,7 @@ BY are then bound over those results: a subexpression equal to a key or an
 aggregate reads its column.
 """
 from std.collections import Dict
+from std.math import floor
 from std.memory import bitcast
 
 from dataframe.binding import bind as bind_types
@@ -5233,15 +5234,63 @@ struct _Binder(Movable):
         self.tree.exprs.append(node^)
         return len(self.tree.exprs) - 1
 
-    def frame_offset(self, expr: Int) raises -> Int:
+    def frame_offset(mut self, expr: Int, scope: _Scope) raises -> Int:
+        """A ROWS or GROUPS frame's offset: a number of rows or of groups,
+        from an expression that reads no column. A number with a fraction
+        is rounded to the nearest whole one, halves away from zero, as
+        casting it to an integer rounds."""
         if expr < 0:
             return 0
-        var offset = self.integer_of(expr, "a frame's offset")
-        if offset < 0:
+        ref node = self.tree.exprs[expr]
+        if node.kind == NUMBER_LITERAL:
+            var whole = Optional[Int]()
+            try:
+                whole = Int(node.text)
+            except:
+                pass
+            if whole:
+                return whole.value()
+        var value = self.constant_offset(expr, scope)
+        var dtype = value.dtype()
+        if not dtype.is_numeric():
             raise self.error(
-                self.start(expr), "a frame's offset cannot be negative"
+                self.start(expr),
+                "a frame's offset must be a number, not " + dtype.name(),
             )
-        return offset
+        if dtype.is_integer():
+            return Int(value.cast(DataType.INT64).get(0).int64())
+        var number = value.cast(DataType.FLOAT64).get(0).float64()
+        return Int(floor(number + 0.5))
+
+    def constant_offset(mut self, expr: Int, scope: _Scope) raises -> Series:
+        """The value of a frame offset written as an expression that reads
+        no column, as a column of one row; an error if it is null or below
+        zero."""
+        var bound = self.bind(expr, scope)
+        var at = self.start(expr)
+        if bound.kind == _NULL:
+            raise self.error(at, "a frame's offset cannot be NULL")
+        if not reads_no_rows(bound.expr)[len(bound.expr._nodes) - 1]:
+            raise self.unsupported(
+                at,
+                "a frame offset that reads a column (a different offset"
+                " for each row) is",
+            )
+        var row = DataFrame([Series(_ROW, Column[Bool]([True]))])
+        var value: Series
+        try:
+            value = row.select(bound.expr.alias("offset")).get_column("offset")
+        except error:
+            raise self.error(at, String(error))
+        if value.null_count() > 0:
+            raise self.error(at, "a frame's offset cannot be NULL")
+        var dtype = value.dtype()
+        if (
+            dtype.is_numeric()
+            and value.cast(DataType.FLOAT64).get(0).float64() < 0
+        ):
+            raise self.error(at, "a frame's offset cannot be negative")
+        return value^
 
     def window_call(
         mut self,
@@ -5280,9 +5329,9 @@ struct _Binder(Movable):
                 frame = window_frame(
                     window.frame,
                     window.from_bound,
-                    self.frame_offset(window.from_offset),
+                    self.frame_offset(window.from_offset, scope),
                     window.to_bound,
-                    self.frame_offset(window.to_offset),
+                    self.frame_offset(window.to_offset, scope),
                     len(window.order_by) > 0,
                 )
         except error:
@@ -5617,8 +5666,8 @@ struct _Binder(Movable):
             var key = peer_groups(columns, steps)
             return KeyedFrame(
                 key^,
-                self.group_edge(window.from_bound, window.from_offset),
-                self.group_edge(window.to_bound, window.to_offset),
+                self.group_edge(window.from_bound, window.from_offset, scope),
+                self.group_edge(window.to_bound, window.to_offset, scope),
                 False,
             )
         if len(window.order_by) != 1 or len(columns.order) != 1:
@@ -5637,21 +5686,25 @@ struct _Binder(Movable):
             )
         return KeyedFrame(
             col(columns.order[0]),
-            self.range_edge(window.from_bound, window.from_offset, dtype),
-            self.range_edge(window.to_bound, window.to_offset, dtype),
+            self.range_edge(
+                window.from_bound, window.from_offset, dtype, scope
+            ),
+            self.range_edge(window.to_bound, window.to_offset, dtype, scope),
             columns.descending[0],
         )
 
-    def group_edge(self, bound: String, offset: Int) raises -> String:
+    def group_edge(
+        mut self, bound: String, offset: Int, scope: _Scope
+    ) raises -> String:
         if bound.startswith("unbounded"):
             return "u"
         if bound == "current row":
             return "+0"
-        var count = self.frame_offset(offset)
+        var count = self.frame_offset(offset, scope)
         return ("-" if bound == "preceding" else "+") + String(count)
 
     def range_edge(
-        self, bound: String, offset: Int, dtype: DataType
+        mut self, bound: String, offset: Int, dtype: DataType, scope: _Scope
     ) raises -> String:
         """One edge of a RANGE frame: an amount of the ORDER BY's own
         kind, a number, or for dates and timestamps an INTERVAL (a number
@@ -5692,11 +5745,31 @@ struct _Binder(Movable):
                     "a RANGE frame over timestamps needs INTERVAL offsets",
                 )
             return sign + node.text
-        raise self.unsupported(
-            node.start,
-            "a RANGE frame offset other than a number or INTERVAL literal"
-            " is",
-        )
+        # An expression that reads no column, as `1 + 1`: its value.
+        var at = node.start
+        var value = self.constant_offset(offset, scope)
+        var kind = value.dtype()
+        if not kind.is_numeric():
+            raise self.unsupported(
+                at,
+                "a RANGE frame offset of type " + kind.name() + " is",
+            )
+        if dtype.is_datetime():
+            raise self.error(
+                at, "a RANGE frame over timestamps needs INTERVAL offsets"
+            )
+        if kind.is_integer():
+            return sign + String(value.cast(DataType.INT128).get(0).int128())
+        if kind.is_decimal():
+            return sign + value.cast(DataType.STRING).get(0).string()
+        var text = String(value.cast(DataType.FLOAT64).get(0).float64())
+        for byte in text.as_bytes():
+            if byte != 46 and (byte < 48 or byte > 57):
+                # An exponent, infinity or NaN.
+                raise self.error(
+                    at, "a frame's offset must be a plain number, got " + text
+                )
+        return sign + text
 
     # Functions ------------------------------------------------------------
 

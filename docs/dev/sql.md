@@ -160,7 +160,7 @@ joins. Two tables are paired row by row only when no equality connects them.
 - Frames: `ROWS` between any of `UNBOUNDED PRECEDING`, `n PRECEDING`,
   `CURRENT ROW`, `n FOLLOWING` and `UNBOUNDED FOLLOWING`; `GROUPS` with the
   same bounds, counted in groups of rows that tie; `RANGE` with the same
-  bounds, where `n` is a number literal measured in the single `ORDER BY`
+  bounds, where `n` is a number measured in the single `ORDER BY`
   value (a number, a date, where it counts days, or a timestamp), or an
   `INTERVAL` literal for dates and timestamps:
   `RANGE BETWEEN INTERVAL 7 DAY PRECEDING AND CURRENT ROW`. A row whose
@@ -171,6 +171,10 @@ joins. Two tables are paired row by row only when no equality connects them.
   default applies: with `ORDER BY`, from the partition's first row through
   the current row and the rows that tie with it; without, the whole
   partition.
+- A frame's offset `n` may be any expression that reads no column, as
+  `1 + 1 PRECEDING`. For `ROWS` and `GROUPS` a fraction rounds to the nearest
+  whole number, halves away from zero (`1.5 PRECEDING` is 2). An offset that
+  is null or below zero is an error.
 - A frame whose offsets leave no rows between them, as in
   `ROWS BETWEEN 2 PRECEDING AND 3 PRECEDING`, is empty for every row: a count
   over it is 0 and every other function null. A frame written to run
@@ -329,8 +333,9 @@ Tracked in [#1896](https://github.com/randyzwitch/dataframe_mojo/issues/1896).
   `median` or `quantile_cont` of dates and timestamps over one;
   `quantile_disc` of strings, dates and other values that are not numbers
   as a plain aggregate or over a whole partition (over a frame it works).
-- Frame offsets that are not literals (`RANGE BETWEEN x PRECEDING ...`,
-  `1 + 1 PRECEDING`), and `EXCLUDE` other than `EXCLUDE NO OTHERS`.
+- Frame offsets that read a column, a different offset for each row
+  (`RANGE BETWEEN x PRECEDING ...`), and `EXCLUDE` other than
+  `EXCLUDE NO OTHERS`.
 
 A window function in `WHERE`, `GROUP BY` or `HAVING`, or inside an aggregate
 or another window, is an error in SQL itself; filter by a window with
