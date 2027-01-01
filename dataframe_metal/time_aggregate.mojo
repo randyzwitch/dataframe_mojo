@@ -1,6 +1,17 @@
 """Lower ungrouped trailing and tumbling frame windows to bounded Metal projections."""
 from dataframe import Column, DataType, DataFrame, LazyFrame, Series, Expr, col
-from dataframe.expr import COL, SUM, MIN, MAX, MEAN
+from dataframe.expr import (
+    COL,
+    SUM,
+    MIN,
+    MAX,
+    MEAN,
+    ANY,
+    ALL,
+    COUNT,
+    NULL_COUNT,
+    LEN,
+)
 from dataframe.planning.model import (
     SCAN_FRAME,
     ROLLING,
@@ -14,6 +25,12 @@ from dataframe.time.windows import negate_period, shift_time, truncate_time
 from dataframe.time.temporal import parse_interval, zone_of
 from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .rolling_by import execute_rolling_by
+from .dynamic_ranges import (
+    DynamicRanges,
+    plan_dynamic_ranges,
+    plan_rolling_ranges,
+    execute_dynamic_ranges,
+)
 from .rolling_by_plan import plan_rolling_by
 from .row_selection_layout import row_scan_frame
 
@@ -27,6 +44,7 @@ struct TimeAggregate(Copyable, Movable):
     var buckets: Optional[Series]
     var representatives: List[Int]
     var groups: List[LazyFrame]
+    var ranges: Optional[DynamicRanges]
 
 
 def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
@@ -43,28 +61,29 @@ def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
         or tree[3].op != ROLLING_AGG
     ):
         return None
-    # Accept only the complete public lowering of a direct trailing window.
+    # Accept only the complete public lowering of a direct window.
     # This excludes window expressions with a computed index or extra fields.
     var settings = split_names(tree[3].text2)
-    if len(settings) != 3 or settings[1] != negate_period(settings[0]):
+    if len(settings) != 3:
         return None
     var body = decode_nodes(tree[3].text)
     if (
         len(body) != 2
         or body[0].op != COL
-        or body[1].op not in [SUM, MIN, MAX, MEAN]
+        or body[1].op
+        not in [SUM, MIN, MAX, MEAN, ANY, ALL, COUNT, NULL_COUNT, LEN]
     ):
         return None
     var reduction = Expr(body^, expr._name.copy())
     var expected = reduction.rolling(
-        tree[0].text, settings[0], closed=settings[2]
+        tree[0].text, settings[0], offset=settings[1], closed=settings[2]
     )
     if not _same_expr(expr, expected):
         return None
     var prefix = region.copy()
     _ = prefix._plan._nodes.pop()
     var frame = prefix.rolling(
-        tree[0].text, settings[0], closed=settings[2]
+        tree[0].text, settings[0], offset=settings[1], closed=settings[2]
     ).agg(reduction)
     var planned = _plan_frame_aggregate(frame)
     if not planned:
@@ -72,6 +91,12 @@ def _rolling_projection(region: LazyFrame) raises -> Optional[TimeAggregate]:
     var result = planned.take()
     var key = String("projection:") + result.key
     result.key = key^
+    if result.ranges:
+        # Expr.rolling requires sorted input. Its frame counterpart
+        # accepts an unsorted clock and restores source order.
+        if result.ranges.value().order:
+            return None
+        result.queries.append(frame^)
     result.include_index = False
     return result^
 
@@ -127,7 +152,13 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
         if source in [name, index] or source not in frame.columns():
             return None
         var values = frame.column(source)
-        if values.dtype() != DataType.INT32 or values.is_chunked():
+        if values.is_chunked() or (
+            values.dtype()
+            not in [DataType.INT32, DataType.BOOL, DataType.INT64]
+            and not (
+                expr._nodes[1].op in [MIN, MAX] and values.dtype().is_temporal()
+            )
+        ):
             return None
         if source not in sources:
             sources.append(source.copy())
@@ -182,6 +213,7 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
         Optional[Series](),
         List[Int](),
         groups^,
+        None,
     )
 
 
@@ -195,7 +227,11 @@ def _calendar_peers(
     time adjustment could otherwise introduce a gap or double-count rows.
     """
     var parts = parse_interval(period)
-    if parts[2] != 0 or (parts[0] > 0) == (parts[1] > 0):
+    var elapsed = parts[2] > 0
+    if elapsed:
+        if parts[0] or parts[1]:
+            return None
+    elif (parts[0] > 0) == (parts[1] > 0):
         return None
     var stride = max(parts[0], parts[1])
     var unit = String("mo") if parts[0] else String("d")
@@ -215,32 +251,59 @@ def _calendar_peers(
         for i in range(1, len(time)):
             if clock._get(i) < clock._get(i - 1):
                 return None
+        var step = Int64(0)
+        if elapsed:
+            var grid = Truncation(dtype, period)
+            step = grid.step
+            # Protect the initial local truncation, UTC label distance
+            # and the CPU's exclusive upper boundary at the last row.
+            if (
+                step <= 0
+                or Int128(first)
+                <= Int128(Int64.min)
+                + Int128(margin)
+                + Int128(grid.origin)
+                + Int128(step)
+                or last > Int64.max - step
+            ):
+                return None
         var origin = truncate_time(first, dtype, period, zone)
         if origin > first:
+            return None
+        if elapsed and Int128(last) - Int128(origin) > Int128(Int64.max):
             return None
         var start = origin
         var row = 0
         var k = Int64(0)
         while row < len(time):
-            # Bound work on sparse data as well as the number of rows.
-            if k >= 65536:
-                return None
-            k += 1
-            if stride > Int64.max // k:
-                return None
-            var end = shift_time(start, dtype, period, zone)
-            var following = shift_time(
-                origin, dtype, String(k * stride) + unit, zone
-            )
-            if end != following or end <= start:
-                return None
+            var end: Int64
+            if elapsed:
+                # Only the first boundary is aligned to local time.
+                # Jump directly to the occupied window, even across
+                # years of empty subsecond intervals.
+                var tick = clock._get(row)
+                start = tick - (tick - origin) % step
+                end = start + step
+            else:
+                # Bound work on sparse data as well as the number of rows.
+                if k >= 65536:
+                    return None
+                k += 1
+                if stride > Int64.max // k:
+                    return None
+                end = shift_time(start, dtype, period, zone)
+                var following = shift_time(
+                    origin, dtype, String(k * stride) + unit, zone
+                )
+                if end != following or end <= start:
+                    return None
             if clock._get(row) < end:
                 representatives.append(row)
                 while row < len(time) and clock._get(row) < end:
                     labels.append(start)
                     peers.append(Int64(len(representatives)))
                     row += 1
-            start = following
+            start = end
     return (
         Series(time.name(), Column[Int64](labels^)).with_dtype(dtype),
         Series(time.name(), Column[Int64](peers^)).with_dtype(DataType.DATE),
@@ -267,6 +330,38 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         or root.window_batch_size() < 1
     ):
         return None
+    if root.kind == ROLLING:
+        var direct = _plan_direct_time(region)
+        if direct and region._plan.device_memory_limit() < 0:
+            return direct^
+        var input = row_scan_frame(region, 0)
+        ref name = root.window_columns()[0]
+        if name in input.columns():
+            try:
+                var ranges = plan_rolling_ranges(
+                    region, input, input.column(name)
+                )
+                if ranges:
+                    var signature = ranges.value().key.copy()
+                    return TimeAggregate(
+                        name.copy(),
+                        List[LazyFrame](),
+                        signature^,
+                        True,
+                        None,
+                        List[Int](),
+                        List[LazyFrame](),
+                        ranges^,
+                    )
+            except:
+                return direct^
+        return direct^
+    return _plan_direct_time(region)
+
+
+def _plan_direct_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
+    ref nodes = region._plan._nodes
+    ref root = nodes[1]
     ref index = root.window_columns()[0]
     var period = root.window_period().copy()
     var closed = root.window_closed().copy()
@@ -280,13 +375,7 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
     var representatives = List[Int]()
     var frame = row_scan_frame(region, 0)
     if root.kind == GROUP_BY_DYNAMIC:
-        if (
-            root.window_every() != period
-            or root.window_offset() != "0d"
-            or root.window_label() != "left"
-            or closed != "left"
-            or index not in frame.columns()
-        ):
+        if index not in frame.columns():
             return None
         var time = frame.column(index)
         var dtype = time.dtype()
@@ -297,6 +386,50 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
             or (len(time) and time.null_count() != 0)
         ):
             return None
+        # Packed Bool and wide values use the actual time bounds even
+        # for a tumbling grid. The peer projection expects Int32 measures.
+        var range_measure = False
+        for expr in root.exprs:
+            if len(expr._nodes) == 2 and expr._nodes[0].op == COL:
+                ref field = expr._nodes[0].text
+                if field in frame.columns():
+                    var kind = frame.column(field).dtype()
+                    if kind in [DataType.BOOL, DataType.INT64] or (
+                        expr._nodes[1].op in [MIN, MAX] and kind.is_temporal()
+                    ):
+                        range_measure = True
+                        break
+        var needs_ranges = (
+            range_measure
+            or root.window_every() != period
+            or root.window_offset() != "0d"
+            or root.window_label() != "left"
+            or closed != "left"
+        )
+        if (
+            needs_ranges
+            or len(time) > 4096
+            or region._plan.device_memory_limit() >= 0
+        ):
+            try:
+                var ranges = plan_dynamic_ranges(region, frame, time)
+                if ranges:
+                    var range_key = ranges.value().key.copy()
+                    return TimeAggregate(
+                        index.copy(),
+                        accepted^,
+                        range_key^,
+                        True,
+                        None,
+                        representatives^,
+                        List[LazyFrame](),
+                        ranges^,
+                    )
+            except:
+                if needs_ranges:
+                    return None
+            if needs_ranges:
+                return None
         var grid = Truncation(dtype, period)
         if grid.months != 0 or Bool(dtype.time_zone()):
             var calendar = Optional[Tuple[Series, Series]]()
@@ -404,6 +537,7 @@ def _plan_frame_aggregate(region: LazyFrame) raises -> Optional[TimeAggregate]:
         buckets^,
         representatives^,
         List[LazyFrame](),
+        None,
     )
 
 
@@ -413,7 +547,7 @@ def execute_time_aggregate(
     var offered = plan_time_aggregate(region)
     if not offered:
         raise Error(
-            "Metal requires sorted trailing or tumbling timestamp windows and direct Int32 aggregates"
+            "Metal requires supported rolling or dynamic time windows and direct aggregates"
         )
     var plan = offered.take()
     var times = HandoffTimings()
@@ -468,6 +602,13 @@ def execute_time_aggregate(
 def _execute_frame_time(
     region: LazyFrame, var plan: TimeAggregate, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
+    if plan.ranges:
+        if not plan.include_index:
+            var projected, elapsed = execute_dynamic_ranges(
+                plan.queries[0], plan.ranges.value(), zero_copy
+            )
+            return (DataFrame([projected._columns[1].copy()]), elapsed^)
+        return execute_dynamic_ranges(region, plan.ranges.value(), zero_copy)
     var times = HandoffTimings()
     var frame = row_scan_frame(region, 0)
     var columns = List[Series]()

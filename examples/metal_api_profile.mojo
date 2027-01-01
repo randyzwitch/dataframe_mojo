@@ -2399,6 +2399,23 @@ def check_partitions() raises -> Int:
         "rolling_totals", observations.lazy().rolling("t", "2d").agg(x.sum())
     )
     fails += check(
+        "rolling_forward",
+        observations.lazy()
+        .rolling("t", "2d", offset="0d", closed="left")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "rolling_shifted_expr",
+        observations.lazy().select(x.mean().rolling("t", "2d", offset="-1d")),
+    )
+    fails += check(
+        "rolling_unsorted",
+        observations.take([2, 0, 1, 4, 3])
+        .lazy()
+        .rolling("t", "2d", offset="1d", closed="both")
+        .agg(x.max()),
+    )
+    fails += check(
         "rolling_frame",
         observations.lazy()
         .rolling("t", "2d", closed="both", group_by=None)
@@ -2479,6 +2496,79 @@ def check_partitions() raises -> Int:
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
     )
+    var dense_clock = List[Int64]()
+    var dense_values = List[Int32]()
+    for row in range(4097):
+        dense_clock.append(Int64(row // 4096))
+        dense_values.append(Int32(row))
+    var dense_bucket = DataFrame(
+        [
+            Series("t", Column[Int64](dense_clock^)).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](dense_values^)),
+        ]
+    )
+    fails += check(
+        "bucket_dense",
+        dense_bucket.lazy().group_by_dynamic("t", "2d").agg(x.sum()),
+    )
+    var wide_windows = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "amount",
+                Column[Int64]([Int64.max, Int64.max, Int64.min, Int64.min, 17]),
+            ),
+        ]
+    )
+    fails += check(
+        "rolling_int64_mean",
+        wide_windows.lazy()
+        .rolling("t", "2d", offset="0d")
+        .agg(col("amount").mean()),
+    )
+    fails += check(
+        "dynamic_int64_sum",
+        wide_windows.lazy()
+        .group_by_dynamic("t", "1y")
+        .agg(col("amount").sum()),
+    )
+    var bool_windows = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "ok",
+                Column[Bool](
+                    [True, False, True, True, False],
+                    [True, True, False, True, False],
+                ),
+            ),
+        ]
+    )
+    var ok_flag = col("ok")
+    fails += check(
+        "rolling_bool",
+        bool_windows.lazy()
+        .rolling("t", "2d", offset="-1d")
+        .agg(
+            [
+                ok_flag.any(False).alias("any_ok"),
+                ok_flag.all(False).alias("all_ok"),
+                ok_flag.sum().alias("n"),
+            ]
+        ),
+    )
+    fails += check(
+        "dynamic_bool",
+        bool_windows.lazy()
+        .group_by_dynamic("t", "2d")
+        .agg(
+            [
+                ok_flag.mean().alias("rate"),
+                ok_flag.min().alias("lo"),
+                ok_flag.max().alias("hi"),
+            ]
+        ),
+    )
     var zoned_observations = DataFrame(
         [
             Series(
@@ -2495,6 +2585,56 @@ def check_partitions() raises -> Int:
             ).with_dtype(DataType.datetime("ms", "America/New_York")),
             observations.column("x"),
         ]
+    )
+    fails += check(
+        "bucket_zoned_extrema",
+        zoned_observations.lazy()
+        .group_by_dynamic("t", "1d", period="2d")
+        .agg(
+            [
+                col("t").min().alias("earliest"),
+                col("t").max().alias("latest"),
+                x.sum().alias("total"),
+            ]
+        ),
+    )
+    fails += check(
+        "bucket_rolling_months",
+        observations.lazy()
+        .group_by_dynamic("t", "1mo", period="2mo")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "bucket_rolling_days",
+        zoned_observations.lazy()
+        .group_by_dynamic("t", "1d", period="2d", label="right")
+        .agg(x.mean()),
+    )
+    fails += check(
+        "bucket_overlap",
+        observations.lazy()
+        .group_by_dynamic("t", "1d", period="3d")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "bucket_right",
+        observations.lazy()
+        .group_by_dynamic("t", "2d", closed="right", label="right")
+        .agg(x.min()),
+    )
+    fails += check(
+        "bucket_first",
+        observations.lazy()
+        .group_by_dynamic("t", "2d", offset="-1d", label="datapoint")
+        .agg(x.mean()),
+    )
+    fails += check(
+        "bucket_elapsed_day",
+        zoned_observations.lazy().group_by_dynamic("t", "24h").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_elapsed_hour",
+        zoned_observations.lazy().group_by_dynamic("t", "1h").agg(x.mean()),
     )
     fails += check(
         "bucket_zoned_day",

@@ -397,7 +397,7 @@ decoding occur on the CPU.
 | Nested results | [Distinct values](https://github.com/randyzwitch/dataframe_mojo/pull/2167) and [repeat by count](https://github.com/randyzwitch/dataframe_mojo/pull/2172) | Up to 64 Int32 children per row for stable compaction. Repeat Int32 or Int64 values by literal or Int32 counts, up to 1,048,576 children. |
 | Interpolation | [Monotonic coordinates](https://github.com/randyzwitch/dataframe_mojo/pull/2169) | The device finds valid neighbors and the CPU computes the Float64 interpolation using exact differences of integer coordinates. |
 | Device-limited sort | [Sort runs](https://github.com/randyzwitch/dataframe_mojo/pull/2171) | Eligible numeric, temporal and packed Boolean keys can mix types and chunk boundaries. Metal sorts each run within the device budget. A stable host merge retains up to the requested prefix per level and can still require memory proportional to the full row count. |
-| Trailing time windows | [Frame aggregation](https://github.com/randyzwitch/dataframe_mojo/pull/2173) and [expression projection](https://github.com/randyzwitch/dataframe_mojo/pull/2175) | Sum, mean, min or max of a direct Int32 column on sorted Date or Datetime, without grouping. Each aggregation submits separately. Up to 65,536 rows and 4,096 observations per window. |
+| Rolling time windows | [Frame aggregation](https://github.com/randyzwitch/dataframe_mojo/pull/2173) and [expression projection](https://github.com/randyzwitch/dataframe_mojo/pull/2175) | [Frame and expression windows](#rolling-time-ranges) with trailing or custom offsets. Direct Int32 and Int64 sums and means, temporal extrema and shared Boolean summaries. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ### Exponential weighting by time
@@ -415,20 +415,112 @@ nulls. Separate chunks for the clock and values are supported. This route
 accepts a single unpartitioned expression, at most 16,384 rows and a time
 span that fits in signed 64-bit ticks. Months are invalid as a half-life.
 
+### Rolling time ranges
+
+For a forward window starting at each observation, use
+`frame.lazy().rolling("t", "2d", offset="0d", closed="left").agg(col("x").sum())`.
+For a centered mean, select `col("x").mean().rolling("t", "2d", offset="-1d")`.
+The clock must be a non-null Date or Datetime. All four closure choices
+work with repeated timestamps. An empty window keeps its output row.
+
+A frame can have an unsorted clock. The host sorts positions stably,
+gathers each measure in that order, and looks up the bounds for each
+original row. The output follows input order within each group. A rolling
+expression requires a sorted clock. The host applies calendar offsets in
+local time, including on zoned timestamps. A trailing month ends at the
+input timestamp even when subtracting a month clamps the day.
+
+Metal reduces the ranges in bounded pages. A frame can request up to 16
+direct measures, including Int32 and Int64 sum, mean, min and max, and
+temporal min and max. A projection accepts one direct rolling expression.
+The range path allows 65,536 rows and 32 million row visits per measure
+per group. A frame can use one non-null Int32 grouping column with up to
+eight distinct values. The host keeps the bounds and any sorted positions.
+
+### Int64 window totals
+
+A window can have a valid Int64 sum even if a partial total overflows.
+Metal adds the signed upper and unsigned lower 32 bits separately in
+tiles of at most 4,096 values. The two output words hold both partial
+totals and the valid count. The host combines the halves in Int128
+before checking the final sum. A mean converts the full total to Float64
+before dividing by the non-null count.
+
+An out-of-range sum triggers CPU adjudication, including when the window
+falls below `min_count`. The CPU can raise overflow while gathering a
+disjoint window or return null for a masked overlapping window computed
+from prefix sums. A successful replay reports `data_fault_adjudication`.
+
+### Boolean time windows
+
+For the share of passing observations per day, use
+`frame.lazy().group_by_dynamic("t", "1d").agg(col("passed").mean())`.
+On the range path, aggregations over one Boolean column share a single
+count of true and valid bits per range. Each page uses the packed value
+and validity buffers. The host keeps two Int64 counts per output window
+for each Boolean measure column and uses the original bounds for lengths.
+
+This works for frame rolling, a direct rolling projection and dynamic
+grouping. Sum returns UInt32, mean returns Float64, and min and max
+return nullable Boolean. Count, length and null count return Int64.
+With `ignore_nulls=False`, a true settles `any` and a false settles
+`all`. Without such a value, a missing observation gives a null result.
+An empty window gives false for `any` and true for `all`.
+
+### Fixed dynamic windows
+
+To compute a three-day sum every day, use
+`frame.lazy().group_by_dynamic("t", "1d", period="3d").agg(col("v").sum())`
+on a Date or naive timestamp. For zoned inputs use fixed elapsed units
+such as `24h` and `72h` when the window must have a constant duration.
+
+The host searches a sorted, non-null clock for the start and end of
+each nonempty window. All four closure choices, offsets and left, right
+or datapoint labels are supported. Metal reduces direct Int32 and
+Int64 sums, means and extrema. Minima and maxima also accept Date,
+Datetime, Duration and Time. For example,
+`col("event").max().alias("last_event")` keeps the input timestamp
+resolution and time zone. The GPU compares stored ticks and ignores
+nulls. A window with no valid observations returns null.
+
+Pages share one contiguous input slice and shrink under a memory limit.
+A window can span several pages. Each Metal thread reduces up to 4,096
+observations. The host combines partial counts and integer sums before
+applying a minimum count or computing a mean. For extrema the host
+ignores partials without valid inputs. The budget must cover at least
+one observation, its validity and the bounds and partial result.
+
+Each group supports up to 65,536 source rows and nonempty windows and
+32 million row visits per measure. A window may cover the entire group.
+
 ### Calendar windows
 
 Use `group_by_dynamic("time", "1d")` for local days on a zoned clock.
 The host derives boundaries from the initial local midnight so a day
 can span 23 or 25 hours. Months, quarters and years also work on Date
-and naive Datetime. The GPU receives a consecutive day number for each
-nonempty bucket and reduces rows sharing that number. The result keeps
+and naive Datetime. Small tumbling windows without a memory limit can use a
+consecutive day number for each nonempty bucket. Metal then reduces
+rows sharing that number. The result keeps
 the original left labels, timestamp resolution and timezone.
 
-Use equal period and stride, the default offset and left closure and
-labels. The clock must be sorted within each group and contain no nulls.
-Calendar planning visits at most 65,536 periods per group, including
-empty periods. Noncontiguous boundaries, overlapping windows and fixed
-elapsed intervals on zoned clocks such as `24h` stay on CPU.
+For a two-month sum starting every month, use
+`group_by_dynamic("time", "1mo", period="2mo")`. The host calculates
+each start from the original boundary. A January 31 start reaches
+February 29 in a leap year and returns to March 31. The GPU reduces
+each nonempty range with the same limits as [fixed dynamic windows](#fixed-dynamic-windows).
+An elapsed stride can have a calendar period and vice versa.
+
+Clocks must be sorted within each group and contain no nulls. Calendar
+planning visits at most 65,536 periods per group, including empty
+periods. The stride must use one of months, days or elapsed units.
+Nonadvancing starts and ranges whose ends move backwards stay on CPU.
+
+For an elapsed interval such as `24h`, the first label aligns to the
+local clock. Later labels advance by the interval in UTC ticks. After
+a spring change a 24-hour window starting at local midnight can end at
+01:00 the next morning. Hourly windows keep both copies of a repeated
+hour. The host skips unoccupied intervals directly, so a gap of years
+between observations does not require visiting every millisecond.
 
 ### Named time zones
 
