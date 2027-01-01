@@ -119,6 +119,10 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":
             "tests.execution_modes.test_metal_double_reduce",
+        "test_resident_mixed_float64_shares_packed_counts":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_resident_mixed_float64_numeric_text_and_pairs":
+            "tests.execution_modes.test_metal_double_reduce",
         "test_metal_resident_double_reductions_packed_windows":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_resident_double_reductions_sensitive_totals":
@@ -133,6 +137,8 @@ def contracts():
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_mixed_validity_budgets":
             "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_matching_typed_comparison_bounds":
+            "tests.execution_modes.test_metal_predicates",
         "test_metal_predicate_validity_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_nested_and_temporal":
@@ -180,6 +186,10 @@ def contracts():
         "test_metal_resident_row_text_limits":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_mixed_summary_windows":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_sum_minimum_scratch":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_numeric_grid_windows":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_windowed_float_proof":
             "tests.execution_modes.test_metal_resident",
@@ -274,6 +284,18 @@ def contracts():
         "test_metal_plain_text_membership_windows":
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_plain_text_joins_share_ids_across_chunks":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_partitions_nullable_wide_keys":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_selected_mixed_group_statistics":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_surpasses_one_table":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_spills_and_replays_tickets":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_retries_in_join_order":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_spilled_text_build_and_empty":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_string_domain_windows":
             "tests.execution_modes.test_metal_equijoin",

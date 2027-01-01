@@ -17,7 +17,7 @@ cp examples/metal_dlpack.mojo "$out/producer.mojo"
 )
 "$out/consumer" "$out/producer.dylib" verify
 DATAFRAME_ACCEL_DEVICE=1 "$out/consumer" "$out/producer.dylib" reject
-DATAFRAME_ACCEL_MEMORY_LIMIT=23 "$out/consumer" "$out/producer.dylib" reject
+DATAFRAME_ACCEL_MEMORY_LIMIT=23 "$out/consumer" "$out/producer.dylib" budget
 mojo build --target-accelerator=unknown -I providers/cpu -I . --emit shared-lib \
     examples/metal_dlpack.mojo -o "$out/cpu.dylib"
 "$out/consumer" "$out/cpu.dylib" reject

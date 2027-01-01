@@ -107,7 +107,7 @@ buffer to finish before releasing the tensor.
   each export. The reservation lives until release. Simultaneous exports
   have separate budgets. The CPU matrix and packing costs are additional.
 - This interface exports a dense matrix. It does not transfer a validity
-  bitmap, expose an existing resident frame or import a device tensor.
+  bitmap or expose an existing resident frame.
   Choose the matrix's null policy before exporting.
 
 Run the [native consumer](../../tests/tooling/metal_dlpack.m) on a Mac
@@ -120,3 +120,36 @@ containing `dataframe_metal.mojoc` as the script's first argument.
 ```sh
 pixi run --locked bash scripts/check_metal_dlpack.sh
 ```
+
+## Metal DLPack import
+
+To read a result from a native Metal producer, first wait for the producer's
+last write to finish. Then transfer ownership of its
+`DLManagedTensorVersioned *` to the provider. In this example `handle` is a
+mutable Mojo `Int` containing that pointer.
+
+```mojo
+from dataframe_metal.dlpack import import_metal_dlpack
+
+var frame = import_metal_dlpack(handle, ["prediction", "score"])
+```
+
+Use only a trusted native producer. The descriptor, layout pointers,
+Objective-C buffer and any release function must remain valid until the
+call releases them. Never pass the address of a Python capsule, a legacy
+`DLManagedTensor`, a CPU data pointer or a handle you have already consumed.
+The call clears `handle` and calls the supplied deleter once on success or
+failure. The dataframe owns a copy of each column after the call returns.
+
+The importer accepts version 1, two-dimensional Float32 or Float64 tensors
+in dense C or F order. Supply a unique name per column. It accepts an
+aligned byte offset within a shared-storage buffer on the default device.
+An empty input can omit its data pointer. Before DLPack 1.2 a missing
+stride array implies C order. Later descriptors must supply strides.
+
+There is no implicit device synchronization. Private GPU storage, arbitrary
+strides, missing-value masks and direct adoption of the original buffer
+are outside this interface. The copy uses host memory for the result.
+The [native check](../../tests/tooling/metal_dlpack.m) writes to a buffer
+on the GPU, waits for completion and overwrites the original bytes in the
+producer's deleter to check that the dataframe has its own storage.

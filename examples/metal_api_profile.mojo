@@ -3222,6 +3222,19 @@ def check_public_forms() raises -> Int:
     var x = col("x")
     var y = col("y")
     var rows = nums.lazy()
+    fails += check("typed_int_bound", rows.filter(x > lit(Int32(0))))
+    var bounds = DataFrame(
+        [
+            Series("i64", Column[Int64]([-2, 0, 3])),
+            Series("f32", Column[Float32]([0, 0.1, 0.5])),
+        ]
+    ).lazy()
+    fails += check(
+        "typed_long_bound", bounds.filter(lit(Int64(0)) <= col("i64"))
+    )
+    fails += check(
+        "typed_float_bound", bounds.filter(col("f32") > lit(Float32(0.1)))
+    )
     fails += check("api_named_eq", rows.filter(x.eq(y)))
     fails += check("api_named_ne", rows.filter(x.ne(y)))
     fails += check("api_named_ne_missing", rows.filter(x.ne_missing(y)))
