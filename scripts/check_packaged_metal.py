@@ -321,6 +321,12 @@ def contracts():
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_group_partitions_nullable_wide_keys":
             "tests.execution_modes.test_metal_equijoin",
+        "test_metal_resident_grouped_text_keys":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_resident_grouped_binary_keys":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_resident_grouped_text_capacity":
+            "tests.execution_modes.test_metal_resident_group",
         "test_metal_resident_grouped_conditional_values":
             "tests.execution_modes.test_metal_resident_group",
         "test_metal_resident_grouped_typed_values":

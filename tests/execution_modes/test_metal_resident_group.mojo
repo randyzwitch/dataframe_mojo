@@ -812,3 +812,200 @@ def test_metal_resident_grouped_typed_values() raises:
         _ = grouped.agg(col("big").cast(DataType.INT32).count())
     assert_equal(snapshot.memory_info().live_reserved, live)
     assert_true(grouped.agg(fields).equals(expected))
+
+
+# requires: metal
+def test_metal_resident_grouped_text_keys() raises:
+    from dataframe import StringColumn
+
+    # The first two labels have the same 32-bit FNV-1a hash. Byte
+    # comparison must also distinguish empty, missing and embedded NUL.
+    var labels = StringColumn(
+        [
+            "off",
+            "costarring",
+            "liquid",
+            "",
+            "x",
+            "猫",
+            "a\x00b",
+            "a",
+            "costarring",
+            "liquid",
+            "猫",
+            "",
+            "",
+            "off",
+        ],
+        [
+            True,
+            True,
+            True,
+            True,
+            False,
+            True,
+            True,
+            True,
+            True,
+            True,
+            True,
+            True,
+            False,
+            True,
+        ],
+    )
+    var words = Series("s", labels^)
+    var frame = DataFrame(
+        [
+            Series._from_chunks([words.slice(1, 5), words.slice(6, 7)]),
+            Series("i", Column[Int32]([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])),
+            Series(
+                "v", Column[Int32]([2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14])
+            ),
+        ]
+    )
+    var s = col("s")
+    var v = col("v")
+    var fields: List[Expr] = [
+        s.count().alias("valid"),
+        s.null_count().alias("absent"),
+        s.len().alias("rows"),
+        v.sum().alias("total"),
+        v.var(0).alias("variance"),
+    ]
+    var keys: List[String] = ["s", "i"]
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        for drop in [False, True]:
+            var expected = (
+                frame.lazy()
+                .group_by(keys, maintain_order=True, drop_null_keys=drop)
+                .agg(fields)
+                .collect(engine="cpu")
+            )
+            var grouped = snapshot.group_by(
+                keys, maintain_order=True, drop_null_keys=drop
+            )
+            var actual = grouped.agg(fields)
+            assert_true(actual.equals(expected))
+            assert_equal(actual.height(), 6 if drop else 7)
+            assert_equal(actual.item(0, "total").int64(), Int64(12))
+            assert_equal(actual.item(1, "total").int64(), Int64(14))
+            assert_equal(actual.item(2, "total").int64(), Int64(17))
+            if not drop:
+                assert_equal(actual.item(3, "absent").int64(), Int64(2))
+                assert_equal(actual.item(3, "valid").int64(), Int64(0))
+            assert_equal(snapshot.memory_info().live_reserved, live)
+        var keep = s.str().starts_with("a") | s.is_null()
+        var expected = (
+            frame.lazy()
+            .filter(keep)
+            .group_by("s", maintain_order=True)
+            .agg(fields)
+            .collect(engine="cpu")
+        )
+        assert_true(
+            snapshot.filter(keep)
+            .group_by("s", maintain_order=True)
+            .agg(fields)
+            .equals(expected)
+        )
+        assert_equal(snapshot.memory_info().live_reserved, live)
+        assert_true(snapshot.collect().equals(frame))
+    var empty = ResidentFrame(frame.clear(), memory_limit_bytes=0)
+    assert_true(
+        empty.group_by("s")
+        .agg(fields)
+        .equals(
+            frame.clear().lazy().group_by("s").agg(fields).collect(engine="cpu")
+        )
+    )
+    assert_equal(empty.transfers()[2], 0)
+
+
+# requires: metal
+def test_metal_resident_grouped_binary_keys() raises:
+    from dataframe import DataType, StringColumn
+
+    var bytes = List[List[UInt8]]()
+    bytes.append(List[UInt8]([UInt8(255), 0]))
+    bytes.append(List[UInt8]([UInt8(255)]))
+    bytes.append(List[UInt8]())
+    bytes.append(List[UInt8]([UInt8(11)]))
+    bytes.append(List[UInt8]([UInt8(255), 0]))
+    bytes.append(List[UInt8]([UInt8(255)]))
+    var b = Series(
+        "b",
+        StringColumn.from_bytes(bytes, [True, True, True, False, True, True]),
+    ).with_dtype(DataType.BINARY)
+    var expected = b.slice(0, 4)
+    var frame = DataFrame([b^])
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var key = col("b")
+    var result = snapshot.group_by("b", maintain_order=True).agg(
+        [
+            key.count().alias("present"),
+            key.null_count().alias("absent"),
+            key.len().alias("n"),
+        ]
+    )
+    assert_true(result.column("b").equals(expected))
+    assert_true(
+        result.column("n").equals(Series("n", Column[Int64]([2, 2, 1, 1])))
+    )
+    assert_true(
+        result.column("present").equals(
+            Series("present", Column[Int64]([2, 2, 1, 0]))
+        )
+    )
+    assert_true(
+        result.column("absent").equals(
+            Series("absent", Column[Int64]([0, 0, 0, 1]))
+        )
+    )
+    var reduced = (
+        snapshot.filter(key.bin().starts_with(List[UInt8]([UInt8(255)])))
+        .group_by("b", maintain_order=True)
+        .agg(key.len().alias("n"))
+    )
+    assert_true(reduced.column("b").equals(expected.slice(0, 2)))
+    assert_equal(snapshot.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_metal_resident_grouped_text_capacity() raises:
+    from dataframe import StringColumn
+
+    var names = List[String]()
+    for row in range(4103):
+        names.append("café_" + String(row % 307))
+    var frame = DataFrame([Series("s", StringColumn(names^))])
+    var rows = col("s").len().alias("n")
+    var expected = (
+        frame.lazy()
+        .group_by("s", maintain_order=True)
+        .agg(rows)
+        .collect(engine="cpu")
+    )
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var before = snapshot.transfers()
+    var actual = snapshot.group_by("s", maintain_order=True).agg(rows)
+    var after = snapshot.transfers()
+    assert_true(actual.equals(expected))
+    # Two table attempts plus exactly the offsets and selected byte gathers.
+    assert_equal(after[2] - before[2], 6)
+    assert_true(after[0] - before[0] < 4096)
+    assert_equal(snapshot.memory_info().live_reserved, live)
+    var peak = snapshot.memory_info().peak_reserved
+    var exact = ResidentFrame(frame, memory_limit_bytes=peak)
+    assert_true(
+        exact.group_by("s", maintain_order=True).agg(rows).equals(expected)
+    )
+    var short = ResidentFrame(frame, memory_limit_bytes=peak - 1)
+    with assert_raises(contains="budget"):
+        _ = short.group_by("s").agg(rows)
+    assert_equal(short.memory_info().live_reserved, live)
+    assert_true(short.collect().equals(frame))

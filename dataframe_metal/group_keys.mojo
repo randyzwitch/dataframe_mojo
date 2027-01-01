@@ -101,6 +101,9 @@ def compile_group_keys(
             if names[previous] == names[i]:
                 return None
         var dtype = frame.column(names[i]).dtype()
+        if resident and dtype in [DataType.STRING, DataType.BINARY]:
+            dtypes.append(dtype)
+            continue
         if resident:
             # Only the equality descriptor sees physical storage. Leave the
             # logical schema intact for measure and predicate binding.

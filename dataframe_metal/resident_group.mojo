@@ -1,4 +1,4 @@
-"""Group numeric snapshot columns without materializing the input frame."""
+"""Group snapshot columns without materializing the input frame."""
 from dataframe import DataFrame, DataType, Expr, LazyFrame, Series
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.reduction_inputs import HandoffTimings
@@ -14,6 +14,8 @@ from .moment_plan import plan_moments, MomentPlan
 from max.gpu.host import DeviceBuffer
 from std.memory import ArcPointer
 from .resident_text import ResidentText
+from .accelerator.gpu.erased_input import NumericView, resident_group_view
+from .group_key_format import TEXT_KEY_TAG
 from .resident_plan import resident_region, masked_region
 from .resident_predicate import (
     ResidentPredicate,
@@ -134,6 +136,58 @@ struct ResidentGroupBy(Movable):
         _ = selected^
         return result^
 
+    def _views(
+        self,
+        plan: GroupedComposition,
+        selection: Optional[DeviceBuffer[DType.uint32]],
+    ) raises -> Dict[String, NumericView]:
+        # Bind only referenced columns. Every retry can reuse the same
+        # immutable views and the same optional predicate mask.
+        ref bundle = plan.selected.bundle
+        ref predicate = bundle.predicate
+        var names = bundle.inputs.copy()
+        names.append(predicate.filter_column.copy())
+        names.extend(plan.keys.names.copy())
+        var views = Dict[String, NumericView]()
+        var empty = self._scope.context().enqueue_create_buffer[DType.uint8](1)
+        for name in names:
+            if name in views:
+                continue
+            if selection and name == predicate.filter_column:
+                if (
+                    name in self._columns
+                    or name in self._text
+                    or predicate.filter_dtype != DataType.INT32
+                    or len(selection.value()) != self._rows
+                ):
+                    raise Error("Invalid resident group selection")
+                var flags = selection.value().create_sub_buffer[DType.uint8](
+                    0, 4 * self._rows
+                )
+                views[name] = NumericView(
+                    flags^, empty.copy(), 0, self._rows, 0, False
+                )
+            elif name in self._text:
+                if name not in plan.keys.names:
+                    raise Error("Expected a resident byte group key")
+                ref source = self._text[name][]
+                var offsets = source.directory.create_sub_buffer[DType.uint8](
+                    0, 4 * (self._rows + 1)
+                )
+                views[name] = NumericView(
+                    source.payload.copy(),
+                    offsets^,
+                    0,
+                    self._rows,
+                    TEXT_KEY_TAG,
+                    True,
+                )
+            elif name in self._columns:
+                views[name] = resident_group_view(self._columns[name], empty)
+            else:
+                raise Error("Missing resident group input")
+        return views^
+
     def _retry[
         moments: Bool
     ](
@@ -149,6 +203,7 @@ struct ResidentGroupBy(Movable):
         var capacity = 512
         var timings = HandoffTimings()
         var dummy = _NativeReservation(self._scope, 1, owned=1)
+        var views = self._views(plan, selection)
         while True:
             try:
                 var result = dispatch_general[True, moments](
@@ -159,8 +214,7 @@ struct ResidentGroupBy(Movable):
                     timings,
                     capacity,
                     moment_mask=mask,
-                    resident=self._columns,
-                    selection=selection,
+                    resident=views,
                     drop_null_keys=self._drop_null_keys,
                 )
                 _ = dummy^
@@ -198,6 +252,18 @@ struct ResidentGroupBy(Movable):
         try:
             self._scope.enqueue_upload(ctx, ids, tickets.unsafe_ptr())
             for name in plan.keys.names:
+                if name in self._text:
+                    answer.append(
+                        self._text[name][].read(
+                            self._scope,
+                            self._schema.column(name),
+                            0,
+                            self._rows,
+                            len(order),
+                            Optional(ids.copy()),
+                        )
+                    )
+                    continue
                 answer.append(
                     read_selected(
                         self._scope,

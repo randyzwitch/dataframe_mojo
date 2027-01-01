@@ -24,6 +24,11 @@ comptime EXTENDED_KEY = UInt64(1) << 63
 # snapshot's packed canonical-code table. Ordinary UInt32 keys use zero.
 comptime ALIAS_OFFSET_SHIFT = 38
 comptime ALIAS_OFFSET_LIMIT = 1 << 25
+# Only contiguous resident group keys use a byte payload and a UInt32
+# directory in place of the ordinary value and validity buffers.
+comptime TEXT_KEY_TAG = 12
+comptime TEXT_KEY = EXTENDED_KEY | (UInt64(TEXT_KEY_TAG) << 34) | UInt64(2)
+comptime TEXT_COUNT_FLAG = UInt32(4)
 
 
 @always_inline
