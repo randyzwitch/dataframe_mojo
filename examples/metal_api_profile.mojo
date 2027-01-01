@@ -1396,6 +1396,10 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check("date_truncate", weeks.lazy().select(x.dt().truncate("1w")))
+    fails += check("date_round_month", weeks.lazy().select(x.dt().round("1mo")))
+    fails += check(
+        "time_round_quarter", buckets.lazy().select(x.dt().round("1q"))
+    )
     fails += check("date_round", weeks.lazy().select(x.dt().round("1w")))
     fails += check(
         "time_truncate", buckets.lazy().select(x.dt().truncate("15m"))
@@ -2454,7 +2458,7 @@ def check_partitions() raises -> Int:
         "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
     )
     fails += check("row_list_pair", times.lazy().select(list("x", "t")))
-    fails += check("row_list_nested_cpu", seq.lazy().select(list(x, x)), False)
+    fails += check("row_list_nested", seq.lazy().select(list(x, x)))
     fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
@@ -3265,9 +3269,14 @@ def check_partitions() raises -> Int:
         row_text.lazy().filter(body_text.contains(part_text, literal=True)),
     )
     fails += check(
-        "row_regex_cpu",
+        "row_regex",
         row_text.lazy().select(body_text.contains(part_text)),
-        False,
+    )
+    fails += check(
+        "row_regex_filter",
+        row_text.lazy().filter(
+            body_text.contains(part_text, strict=False).not_()
+        ),
     )
     fails += check(
         "row_replace",
@@ -3280,13 +3289,20 @@ def check_partitions() raises -> Int:
         ),
     )
     fails += check(
-        "row_regex_replace_cpu",
+        "row_regex_replace",
         row_text.lazy().select(body_text.replace_all("a+", part_text)),
-        False,
+    )
+    fails += check(
+        "row_regex_template",
+        row_text.lazy().select(body_text.replace("([a-z])", part_text)),
+    )
+    fails += check(
+        "regex_fixed_repeat",
+        text.lazy().select(s.contains("(ab){40}")),
     )
     fails += check(
         "regex_large_program_cpu",
-        text.lazy().select(s.contains("(ab){40}")),
+        text.lazy().select(s.contains("(ab|cd){40}")),
         False,
     )
     fails += check(
@@ -3371,6 +3387,19 @@ def check_public_forms() raises -> Int:
     var x = col("x")
     var y = col("y")
     var rows = nums.lazy()
+    fails += check("typed_int_bound", rows.filter(x > lit(Int32(0))))
+    var bounds = DataFrame(
+        [
+            Series("i64", Column[Int64]([-2, 0, 3])),
+            Series("f32", Column[Float32]([0, 0.1, 0.5])),
+        ]
+    ).lazy()
+    fails += check(
+        "typed_long_bound", bounds.filter(lit(Int64(0)) <= col("i64"))
+    )
+    fails += check(
+        "typed_float_bound", bounds.filter(col("f32") > lit(Float32(0.1)))
+    )
     fails += check("api_named_eq", rows.filter(x.eq(y)))
     fails += check("api_named_ne", rows.filter(x.ne(y)))
     fails += check("api_named_ne_missing", rows.filter(x.ne_missing(y)))

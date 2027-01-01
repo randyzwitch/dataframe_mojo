@@ -1,5 +1,4 @@
-"""Direct Float64 summaries over a retained snapshot and a shared packed filter."""
-from std.memory import ArcPointer
+"""Direct Float64 summaries over a retained snapshot and a shared selection."""
 from max.gpu.host import DeviceBuffer
 from dataframe import DataFrame, Expr, DataType
 from dataframe.expr import COL
@@ -7,8 +6,8 @@ from .accelerator.gpu.double_reduce import (
     chain_partials,
     ROWS_PER_PARTIAL,
     PACKED_SELECTION,
+    WORD_SELECTION,
 )
-from .accelerator.gpu.erased_input import NumericView, resident_view
 from .accelerator.gpu.query_scope import Scope
 from .accelerator.gpu.typed_storage import (
     NativeColumn,
@@ -21,44 +20,137 @@ from .double_reduce import (
     field_mode,
     finish_double_reductions,
     plan_double_reductions,
+    summary_op,
 )
 from .resident_counts import direct_count
 from .resident_plan import resident_region
-from .resident_predicate import (
-    ResidentMask,
-    ResidentPredicate,
-    enqueue_resident_mask,
-)
-from .resident_text import ResidentText
 
 
 def resident_double_plan(
     schema: DataFrame, expressions: List[Expr]
 ) raises -> Optional[DoubleReductions]:
-    # Keep count-only queries on the validity-only path, including mixed
-    # payload types. Avoid binding a second query for unrelated expressions.
+    # Bind direct Float64 measures separately. A count on the same
+    # field reuses its partials. All other counts can scan validity alone.
+    var names = List[String]()
     for expr in expressions:
-        if direct_count(expr):
+        if (
+            direct_count(expr)
+            or len(expr._nodes) != 2
+            or expr._nodes[0].op != COL
+        ):
             continue
-        if len(expr._nodes) != 2 or expr._nodes[0].op != COL:
-            return None
         ref name = expr._nodes[0].text
         if (
-            name not in schema.columns()
-            or schema.column(name).dtype() != DataType.FLOAT64
+            summary_op(expr._nodes[1].op)
+            and name not in names
+            and name in schema.columns()
+            and schema.column(name).dtype() == DataType.FLOAT64
         ):
-            return None
-        return plan_double_reductions(
-            resident_region(schema).select_exprs(expressions), resident=True
+            names.append(name.copy())
+    if not names:
+        return None
+    var measures = List[Expr]()
+    var aliases = List[String]()
+    for expr in expressions:
+        if expr._name in aliases:
+            raise Error("Duplicate resident output name")
+        aliases.append(expr._name.copy())
+        if (
+            len(expr._nodes) == 2
+            and expr._nodes[0].op == COL
+            and expr._nodes[0].text in names
+        ):
+            measures.append(expr.copy())
+    var plan = plan_double_reductions(
+        resident_region(schema).select_exprs(measures), resident=True
+    )
+    if not plan:
+        raise Error("Unsupported resident Float64 summary")
+    return plan^
+
+
+struct ResidentDoubleScan(Movable):
+    var plan: DoubleReductions
+    var states: List[_State]
+    var widest: Int
+
+    def __init__(out self, var plan: DoubleReductions):
+        self.widest = 0
+        self.states = List[_State]()
+        for i in range(len(plan.columns)):
+            var state = _State(field_mode(plan.outputs, i))
+            self.widest = max(self.widest, state.width)
+            self.states.append(state^)
+        self.plan = plan^
+
+    def owns(self, name: String) -> Bool:
+        for output in self.plan.outputs:
+            if output.name == name:
+                return True
+        return False
+
+    def scratch(self, rows: Int) -> Int:
+        # Device and host copies of one field's partials at a time.
+        return (
+            16
+            * self.widest
+            * ((rows + ROWS_PER_PARTIAL - 1) // ROWS_PER_PARTIAL)
         )
-    return None
+
+    def accumulate(
+        mut self,
+        scope: Scope,
+        columns: Dict[String, NativeColumnAny],
+        dummy: DeviceBuffer[DType.uint8],
+        start: Int,
+        rows: Int,
+        flags: Optional[DeviceBuffer[DType.uint32]] = None,
+        *,
+        packed: Bool = False,
+    ) raises:
+        for i in range(len(self.plan.columns)):
+            ref owner = columns[self.plan.columns[i]]
+            var part = owner._storage[NativeColumn[DType.float64]].view(
+                start, rows
+            )
+            _reduce(scope, part, dummy, flags, packed, self.states[i])
+
+    def finish(self) raises -> DataFrame:
+        return finish_double_reductions(self.plan.outputs, self.states)
+
+    def unfiltered(
+        mut self,
+        scope: Scope,
+        columns: Dict[String, NativeColumnAny],
+        rows: Int,
+    ) raises -> DataFrame:
+        if not rows:
+            return self.finish()
+        var window = min(rows, 4194304)
+        var live, _, budget = scope.info()
+        if budget >= 0:
+            var minimum = self.scratch(1)
+            _ = scope.check(1 + minimum)
+            window = min(
+                window,
+                min(32768, (budget - live - 1) // minimum) * ROWS_PER_PARTIAL,
+            )
+        var hold = _NativeReservation(scope, 1, owned=1)
+        var dummy = scope.context().enqueue_create_buffer[DType.uint8](1)
+        for start in range(0, rows, window):
+            self.accumulate(
+                scope, columns, dummy, start, min(rows - start, window)
+            )
+        _ = (dummy^, hold^)
+        return self.finish()
 
 
 def _reduce(
     scope: Scope,
     source: NativeColumn[DType.float64],
     dummy: DeviceBuffer[DType.uint8],
-    keep: Optional[ResidentMask],
+    keep: Optional[DeviceBuffer[DType.uint32]],
+    packed: Bool,
     mut state: _State,
 ) raises:
     var rows = source.length
@@ -71,8 +163,11 @@ def _reduce(
     )
     var validity = source.validity()
     var bits = validity.take() if validity else dummy.copy()
-    var selected = keep.value().flags.create_sub_buffer[DType.uint8](
-        0, 4 * ((rows + 31) // 32)
+    var words_needed = (rows + 31) // 32 if packed else rows
+    if keep and len(keep.value()) != words_needed:
+        raise Error("Invalid resident Float64 selection length")
+    var selected = keep.value().create_sub_buffer[DType.uint8](
+        0, 4 * words_needed
     ) if keep else dummy.copy()
     var words = List[UInt64](unsafe_uninit_length=parts * state.width)
     var output = ctx.enqueue_create_buffer[DType.uint64](len(words))
@@ -83,7 +178,9 @@ def _reduce(
             dummy,
             selected,
             state.mode,
-            PACKED_SELECTION if keep else UInt32(0),
+            (
+                PACKED_SELECTION if packed else WORD_SELECTION
+            ) if keep else UInt32(0),
             UInt32(source.has_validity()),
             UInt32(source.validity_bit_offset),
             UInt32(0),
@@ -105,72 +202,3 @@ def _reduce(
         raise error^
     state.merge(Span(words))
     _ = (output^, selected^, bits^, values^, hold^)
-
-
-def resident_doubles(
-    scope: Scope,
-    columns: Dict[String, NativeColumnAny],
-    text: Dict[String, ArcPointer[ResidentText]],
-    rows: Int,
-    plan: DoubleReductions,
-    predicate: Optional[ResidentPredicate],
-) raises -> DataFrame:
-    var states = List[_State]()
-    var widest = 0
-    for i in range(len(plan.columns)):
-        var state = _State(field_mode(plan.outputs, i))
-        widest = max(widest, state.width)
-        states.append(state^)
-    if not rows:
-        return finish_double_reductions(plan.outputs, states)
-    # One mask per window stays live while the fields run sequentially.
-    # Reserve room for both copies of the largest partial output. Keep
-    # windows aligned to 128 rows where possible, even with a tight limit.
-    var window = min(rows, 4194304)
-    var live, _, budget = scope.info()
-    if budget >= 0:
-        var fixed = 1 + (predicate.value().metadata() if predicate else 0)
-        var per_word = 4 * predicate.value().masks if predicate else 0
-        var partial = 16 * widest
-        _ = scope.check(fixed + per_word + partial)
-        var remaining = budget - live - fixed
-        var full = remaining // (partial + 4 * per_word)
-        if full:
-            window = min(window, min(full, 32768) * ROWS_PER_PARTIAL)
-        else:
-            window = min(window, 32 * ((remaining - partial) // per_word))
-    var hold = _NativeReservation(scope, 1, owned=1)
-    var ctx = scope.context()
-    var dummy = ctx.enqueue_create_buffer[DType.uint8](1)
-    for start in range(0, rows, window):
-        var n = min(rows - start, window)
-        var inputs = List[NumericView]()
-        var mask = Optional[ResidentMask]()
-        if predicate:
-            ref filters = predicate.value()
-            for name in filters.inputs:
-                inputs.append(
-                    resident_view(columns[name].view(start, n), dummy)
-                )
-            mask = enqueue_resident_mask[True](
-                ctx, scope, filters, inputs, dummy, columns, text, start, n
-            )
-        try:
-            for i in range(len(plan.columns)):
-                ref owner = columns[plan.columns[i]]
-                var part = owner._storage[NativeColumn[DType.float64]].view(
-                    start, n
-                )
-                _reduce(scope, part, dummy, mask, states[i])
-        except error:
-            try:
-                scope.synchronize()
-            except:
-                pass
-            _ = (inputs^, mask^, dummy^, hold^)
-            raise error^
-        _ = (inputs^, mask^)
-    _ = (dummy^, hold^)
-    # A snapshot cannot replay a rounding-sensitive total on the CPU.
-    # The same proof used by lazy execution rejects it before publication.
-    return finish_double_reductions(plan.outputs, states)
