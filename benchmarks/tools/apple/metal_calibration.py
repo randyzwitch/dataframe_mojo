@@ -132,7 +132,7 @@ def _materialized_cpu_ranges(pipelines):
     return ranges
 
 
-def fit(records):
+def fit(records, *, allow_sparse_density=False):
     identity = None
     grouped = defaultdict(list)
     skipped = []
@@ -228,11 +228,27 @@ def fit(records):
                     ),
                 )
             )
-        operators[key] = {"cpu": _envelope(points, False)}
+        # An isolated density group can also be the only observation
+        # for its pipeline. Do not extrapolate from one or two scales.
+        if len(points) >= 3:
+            operators[key] = {"cpu": _envelope(points, False)}
     regions = {}
+    unpriced = {}
     for key, entries in sorted(grouped.items()):
+        pipeline_keys = {e["pipeline_key"] for e in entries}
+        if len(pipeline_keys) != 1:
+            raise ValueError(
+                "one region cannot have multiple pipeline identities"
+            )
+        pipeline = next(iter(pipeline_keys))
         rows = sorted({e["rows"] for e in entries})
         if len(rows) < 3:
+            # Sampling the same predicate at different sizes can yield
+            # adjacent density buckets. Never merge their timings. Keep
+            # every observation for the CPU envelope and evidence file.
+            if allow_sparse_density and key.startswith("stable_topk:") and ":density=" in key:
+                unpriced[key] = rows
+                continue
             raise ValueError(f"{key}: measure at least three distinct scales")
         cpu, accel, materialized = [], [], []
         paired_cpu = all("cpu_materialized_ns" in e for e in entries)
@@ -243,12 +259,6 @@ def fit(records):
             if paired_cpu:
                 times = [t for e in same for t in e["cpu_materialized_ns"]]
                 materialized.append((n, median(times)))
-        pipeline_keys = {e["pipeline_key"] for e in entries}
-        if len(pipeline_keys) != 1:
-            raise ValueError(
-                "one region cannot have multiple pipeline identities"
-            )
-        pipeline = next(iter(pipeline_keys))
         cpu_model = _typical(cpu)
         accel_model = _typical(accel)
         materialized_model = _typical(materialized) if paired_cpu else None
@@ -305,7 +315,10 @@ def fit(records):
         ]
         if startup:
             regions[key]["startup_ns"] = max(0.0, median(startup))
+    if not regions:
+        raise ValueError("No layout has at least three distinct scales")
     return {
+        **({"unpriced_density_scales": unpriced} if unpriced else {}),
         "schema_version": SCHEMA_VERSION,
         "identity": identity,
         "operators": operators,
@@ -375,10 +388,11 @@ WORKLOADS = {
 }
 
 
-# These modes use the reductions binary but are opt-in. Local calibration
+# Additional modes reuse the existing binaries. Local calibration
 # builds one binary per workload in WORKLOADS and must keep its original grid.
 CAPTURE_WORKLOADS = {
     **WORKLOADS,
+    "filtered-topk": (1556, 1_000_000, RELATIONAL_SIZES, (1, 4), range(1, 4)),
     "classification": (
         32, 100_000_000, (10_000_000, 20_000_000, 30_000_000), (1, 8), (11,)
     ),
@@ -419,12 +433,12 @@ def invoke(binary, case, repetitions, environment, timeout):
     return record
 
 
-def checked_profile(records):
+def checked_profile(records, *, allow_sparse_density=False):
     for record in records:
         if not isinstance(record, dict):
             raise ValueError("Capture record must be a JSON object")
         validate_capture(record, record.get("rows"))
-    profile = fit(records)
+    profile = fit(records, allow_sparse_density=allow_sparse_density)
     if any("startup_ns" not in region for region in profile["regions"].values()):
         raise ValueError("Every published region must have paired first and warm samples")
     return profile
@@ -529,7 +543,9 @@ def capture_main(argv):
                 capture.write(json.dumps(record, allow_nan=False) + "\n")
                 capture.flush()
                 print(f"round={round_id} case={case} status={record['status']}", file=sys.stderr, flush=True)
-    profile = checked_profile(records)
+    profile = checked_profile(records, allow_sparse_density=args.workload == "filtered-topk")
+    for key, scales in profile.get("unpriced_density_scales", {}).items():
+        print(f"Unpriced density layout at {scales}: {key}", file=sys.stderr)
     profile["capture_strategy"] = {
         "process_isolation": "one_shape_and_scale_per_process",
         "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),

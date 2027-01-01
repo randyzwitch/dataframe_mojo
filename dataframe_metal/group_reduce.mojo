@@ -1,6 +1,14 @@
 """Host ownership and submission for bounded GPU hash aggregation."""
 from dataframe._native import METAL_OBJECTS, linked
 from std.time import perf_counter_ns
+from std.memory import ArcPointer
+from dataframe.execution_settings import is_device_memory_budget_error
+from .join_group_pages import GroupTickets
+from .selection_group_plan import plan_selection_group
+from .selection_group_reduce import (
+    grouped_selection_column_supported,
+    execute_paged_group,
+)
 from dataframe import DataFrame, DataType, LazyFrame
 from .composition_plan import needs_general_values
 from .chunked_numeric_reduce import (
@@ -312,7 +320,49 @@ def _impl_execute_grouped(
         raise Error(
             "Metal unsupported [handoff]: grouped reductions were not accepted"
         )
-    return execute_planned_grouped(region, matched.value(), zero_copy)
+    try:
+        return execute_planned_grouped(region, matched.value(), zero_copy)
+    except error:
+        # Only retry a resource limit. Arithmetic, invalid data, and
+        # driver failures must retain their normal adjudication paths.
+        var budget = region._plan.device_memory_limit()
+        if budget < 0 or (
+            not is_device_memory_budget_error(error)
+            and String(error)
+            != String(data_fault("grouped reduction exceeded 65536 groups"))
+        ):
+            raise error^
+        # The original scope and all its reservations have unwound.
+        # A direct scan gives the replay engine implicit input tickets.
+        var selected = plan_selection_group(region._plan)
+        if not selected:
+            raise error^
+        ref plan = selected.value()
+        ref frame = region._plan._frames[region._plan._nodes[0].source_slot()]
+        for index in plan.keys:
+            if not grouped_selection_column_supported(frame._columns[index]):
+                raise error^
+        for field in plan.fields:
+            if not grouped_selection_column_supported(
+                frame._columns[field.column]
+            ):
+                raise error^
+        var pages = ArcPointer(
+            GroupTickets(
+                frame._columns,
+                len(frame._columns),
+                len(plan.keys) + len(plan.fields),
+                budget,
+                direct=True,
+            )
+        )
+        pages[].rows = frame.height()
+        var result, written = execute_paged_group(
+            plan, frame, pages, region._plan._device_observation, budget
+        )
+        var timings = HandoffTimings()
+        timings.group_spill_bytes = written
+        return (result^, timings^)
 
 
 def execute_planned_grouped(

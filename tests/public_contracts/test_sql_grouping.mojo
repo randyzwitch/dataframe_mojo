@@ -337,6 +337,144 @@ def test_value_subqueries_that_read_the_row() raises:
     )
 
 
+def test_more_subqueries_that_read_the_row() raises:
+    """IN as a value, EXISTS whatever the subquery's form, subqueries of one
+    aggregate or without FROM, SELECT and HAVING reading the row beside
+    aggregates, and subqueries after GROUP BY."""
+    # IN is null where the subquery has a null or the value is null.
+    _gives(
+        "SELECT i, i IN (SELECT u.i FROM u WHERE u.g = a.g) x, i NOT IN"
+        " (SELECT u.i FROM u WHERE u.g = a.g) y FROM t a ORDER BY i, j",
+        "i,x,y / 1,true,false / 2,true,false / 2,false,true / 4,false,true"
+        " / 7,false,true / ,,",
+    )
+    _gives(
+        "SELECT i, j FROM t a WHERE i IN (SELECT u.i FROM u WHERE u.g = a.g)"
+        " OR j > 20 ORDER BY i, j",
+        "i,j / 1,10 / 2,-20 / ,30",
+    )
+    _gives(
+        "SELECT i, j IN (SELECT k FROM u WHERE u.i > a.i) x FROM t a ORDER BY"
+        " i, j",
+        "i,x / 1, / 2,false / 2,true / 4, / 7,true / ,false",
+    )
+    # EXISTS asks only whether there is a row: LIMIT and ORDER BY change
+    # nothing, an aggregate without GROUP BY always makes one, and HAVING
+    # decides whether a group or that one row is kept.
+    _gives(
+        "SELECT i FROM t a WHERE EXISTS (SELECT 1 FROM u WHERE u.i = a.i"
+        " ORDER BY k LIMIT 1) ORDER BY i, j",
+        "i / 1 / 2 / 2",
+    )
+    _gives(
+        "SELECT i, EXISTS (SELECT 1 FROM u WHERE u.g = a.g GROUP BY u.g"
+        " HAVING count(*) > 1) x, EXISTS (SELECT max(k) FROM u WHERE u.i ="
+        " a.i) y FROM t a ORDER BY i, j",
+        "i,x,y / 1,true,true / 2,true,true / 2,false,true / 4,false,true /"
+        " 7,false,true / ,false,true",
+    )
+    _gives(
+        "SELECT i FROM t a WHERE EXISTS (SELECT count(*) FROM u WHERE u.g ="
+        " a.g HAVING count(*) > 1) ORDER BY i, j",
+        "i / 1 / 2",
+    )
+    # One aggregate is one row, so ALL is the comparison with it.
+    _gives(
+        "SELECT i, j FROM t a WHERE j > ALL (SELECT max(k) FROM u WHERE u.i ="
+        " a.i) ORDER BY i, j",
+        "i,j",
+    )
+    _gives(
+        "SELECT i, (SELECT a.i + 1) x, (SELECT a.j WHERE a.i > 1) y, EXISTS"
+        " (SELECT 1 WHERE a.j > 5) z FROM t a ORDER BY i, j",
+        "i,x,y,z / 1,2,,true / 2,3,-20,false / 2,3,5,false / 4,5,,false /"
+        " 7,8,5,false / ,,,true",
+    )
+    # A count over no rows is 0, plus the row's j.
+    _gives(
+        "SELECT i, (SELECT count(*) + a.j FROM u WHERE u.i = a.i) x, (SELECT"
+        " max(k) FROM u WHERE u.g = a.g HAVING count(*) > a.i) y FROM t a"
+        " ORDER BY i, j",
+        "i,x,y / 1,11,200 / 2,-18, / 2,7, / 4,, / 7,5, / ,30,",
+    )
+    _gives(
+        "SELECT g, count(*) c, (SELECT sum(k) FROM u WHERE u.g = a.g) s FROM"
+        " t a GROUP BY g ORDER BY g",
+        "g,c,s / x,2,300 / y,2, / ,2,",
+    )
+    _gives(
+        "SELECT g FROM t a GROUP BY g HAVING count(*) >= (SELECT count(*)"
+        " FROM u WHERE u.g = a.g) ORDER BY g",
+        "g / x / y / ",
+    )
+    _gives(
+        "SELECT g, max(i) m FROM t a GROUP BY g HAVING max(i) IN (SELECT u.i"
+        " FROM u WHERE u.g = a.g) OR NOT EXISTS (SELECT 1 FROM u WHERE u.g ="
+        " a.g) ORDER BY g",
+        "g,m / x,2 / ,7",
+    )
+
+
+def test_subqueries_that_read_two_levels_out() raises:
+    """A subquery inside a subquery may read the outermost query: its rows
+    are paired with the middle query's rows, and the inner subquery reads
+    each pair."""
+    _gives(
+        "SELECT i FROM t a WHERE EXISTS (SELECT 1 FROM u WHERE u.g = a.g AND"
+        " EXISTS (SELECT 1 FROM u v WHERE v.i = u.i AND v.k < a.j * 20)) ORDER"
+        " BY i",
+        "i / 1 / ",
+    )
+    # A count over no pairs is 0.
+    _gives(
+        "SELECT i, (SELECT count(*) FROM u WHERE EXISTS (SELECT 1 FROM u v"
+        " WHERE v.i = a.i AND v.g = u.g)) c FROM t a ORDER BY i, j",
+        "i,c / 1,2 / 2,3 / 2,3 / 4,0 / 7,0 / ,0",
+    )
+    _gives(
+        "SELECT i FROM t a WHERE i NOT IN (SELECT u.i FROM u WHERE EXISTS"
+        " (SELECT 1 FROM u v WHERE v.g = u.g AND v.k > a.j)) ORDER BY i",
+        "i / 4 / 7",
+    )
+    _gives(
+        "SELECT i, (SELECT max(k) FROM u WHERE u.g = a.g AND k > (SELECT"
+        " min(v.k) FROM u v WHERE v.i < a.i)) m FROM t a ORDER BY i, j",
+        "i,m / 1, / 2,200 / 2, / 4, / 7, / ,",
+    )
+
+
+def test_first_rows_of_each_outer_row() raises:
+    """LIMIT, OFFSET, windows, QUALIFY and DISTINCT ON apply to the rows of
+    each outer row apart, and so do GROUP BY and HAVING under IN."""
+    _gives(
+        "SELECT i, (SELECT k FROM u WHERE u.i = a.i ORDER BY k DESC NULLS"
+        " FIRST LIMIT 1 OFFSET 1) x FROM t a ORDER BY i, j",
+        "i,x / 1, / 2,200 / 2,200 / 4, / 7, / ,",
+    )
+    _gives(
+        "SELECT i, i IN (SELECT u.i FROM u WHERE u.g = a.g ORDER BY u.k DESC"
+        " LIMIT 1) x FROM t a ORDER BY i, j",
+        "i,x / 1,false / 2,true / 2,false / 4,false / 7,false / ,",
+    )
+    _gives(
+        "SELECT i, (SELECT k FROM u WHERE u.g = a.g QUALIFY row_number() OVER"
+        " (ORDER BY k DESC) = 2) x, (SELECT DISTINCT ON (u.g) k FROM u WHERE"
+        " u.g = a.g ORDER BY u.g, k) y FROM t a ORDER BY i, j",
+        "i,x,y / 1,100,100 / 2,100,100 / 2,, / 4,, / 7,, / ,,",
+    )
+    _gives(
+        "SELECT i, j FROM t a WHERE i IN (SELECT count(*) FROM u WHERE u.g ="
+        " a.g GROUP BY u.i) ORDER BY i, j",
+        "i,j / 1,10",
+    )
+    # HAVING keeps the one row or none; none is not a null to compare.
+    _gives(
+        "SELECT i, i IN (SELECT max(k) / 100 FROM u WHERE u.g = a.g HAVING"
+        " count(*) > 1) x FROM t a ORDER BY i, j",
+        "i,x / 1,false / 2,true / 2,false / 4,false / 7,false / ,false",
+    )
+
+
 def test_aggregates_of_constants() raises:
     """A constant has a value at every row of the aggregate's input: the
     rows of the table, of a group, or those a FILTER keeps."""
@@ -438,13 +576,62 @@ def test_errors_name_the_form() raises:
         "and has GROUP BY, HAVING or LIMIT is not supported yet",
     )
     _fails(
-        "SELECT (SELECT k FROM u WHERE u.i = a.i LIMIT 2) FROM t a",
+        "SELECT (SELECT k FROM u WHERE u.i > a.i ORDER BY k LIMIT 1 OFFSET"
+        " 1) FROM t a",
         8,
-        "a LIMIT other than 1 is not supported yet",
+        "and has GROUP BY, HAVING or LIMIT is not supported yet",
+    )
+    _fails(
+        "SELECT (SELECT k FROM u WHERE u.i = a.i QUALIFY row_number() OVER"
+        " (ORDER BY k * a.j) = 1) FROM t a",
+        8,
+        "with window functions is not supported yet",
     )
     _fails(
         "SELECT i FROM t a WHERE i > ALL (SELECT max(k) FROM u WHERE u.i ="
-        " a.i)",
+        " a.i GROUP BY ROLLUP (u.g))",
         25,
-        "with an aggregate here is not supported yet",
+        "with GROUP BY ALL or grouping sets is not supported yet",
+    )
+    # After GROUP BY a subquery may read only grouping keys of the rows.
+    _fails(
+        "SELECT g, (SELECT count(*) FROM u WHERE u.i = a.i) FROM t a GROUP BY"
+        " g",
+        11,
+        "the column 'i' must be in GROUP BY or inside an aggregate",
+    )
+    # An outer query's table read where no plan reaches it names the form,
+    # not a missing table.
+    _fails(
+        "SELECT i FROM t a WHERE EXISTS (SELECT 1 FROM (SELECT * FROM u WHERE"
+        " u.i = a.i) x)",
+        76,
+        "reading 'a', a table of an outer query, from a subquery in FROM",
+    )
+    _fails(
+        "SELECT i FROM t a WHERE EXISTS (SELECT u.i FROM u WHERE u.i = a.i"
+        " UNION SELECT 1 FROM u WHERE u.k = a.j)",
+        63,
+        "a set operation, a join's ON or ORDER BY inside a subquery, is not"
+        " supported yet",
+    )
+    _fails(
+        "SELECT i FROM t a WHERE EXISTS (SELECT 1 FROM u WHERE EXISTS (SELECT"
+        " 1 FROM u v LEFT JOIN u w ON w.k = v.k AND w.i = a.i))",
+        118,
+        "reading 'a', a table of an outer query",
+    )
+    _fails(
+        "SELECT (SELECT sum(k) FROM u WHERE EXISTS (SELECT 1 FROM u v WHERE"
+        " v.i = a.i) GROUP BY u.g) FROM t a",
+        8,
+        "or reads it from a subquery inside, and has GROUP BY, HAVING or"
+        " LIMIT is not supported yet",
+    )
+    _fails(
+        "SELECT g, (SELECT count(*) FROM u WHERE u.g = a.g AND u.i < max(a.i))"
+        " FROM t a GROUP BY g",
+        61,
+        "a subquery with an aggregate that reads the outer query is not"
+        " supported yet",
     )

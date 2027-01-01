@@ -5,6 +5,7 @@ as a release and require the running provider to report the package identity
 before entering any test with a development-build guard.
 """
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -65,16 +66,58 @@ def contracts():
             "tests.execution_modes.test_metal_central_stats",
         "test_metal_asof_nearest_nulls_interrupt_duplicates":
             "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_native_integers_preserve_distances":
+            "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_tiles_reuse_the_right_index":
+            "tests.execution_modes.test_metal_asof_search",
+        "test_metal_asof_floating_clocks_and_tolerance":
+            "tests.execution_modes.test_metal_asof_search",
         "test_metal_window_order_float_bits_ties_and_limits":
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_native_precision_and_rank_domains":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_zoned_buckets_match_local_time_across_windows":
+            "tests.execution_modes.test_metal_time_buckets",
+        "test_metal_zoned_month_boundaries_resolve_gaps_and_folds":
+            "tests.execution_modes.test_metal_date_parts",
+        "test_metal_zoned_date_fields_across_transitions":
+            "tests.execution_modes.test_metal_date_parts",
+        "test_metal_zoned_calendar_and_elapsed_windows":
+            "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_clock_tiles_index_and_budget":
+            "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_ranges_variable_days_and_clamped_offsets":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_int64_time_windows":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_boolean_time_ranges":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_rolling_window_ranges":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_window_pages":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_temporal_extrema":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_overlapping_ranges_and_boundary_rules":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_elapsed_sparse_and_repeated_hours":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_calendar_dynamic_daylight_and_month_groups":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_rolling_repeated_hour_and_clamped_timestamps":
+            "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_window_clamping_and_statistics":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_round_cutoffs_limits_and_nulls":
+            "tests.execution_modes.test_metal_time_buckets",
         "test_metal_calendar_window_index_and_extremes":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_window_order_sorted_clock_mixed_values":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_wide_fixed_measurements_share_trees":
+            "tests.execution_modes.test_metal_row_rolling",
+        "test_metal_half_fixed_measurements_keep_dtype_and_empty_rules":
+            "tests.execution_modes.test_metal_row_rolling",
         "test_metal_rolling_float_tree_order_chunks_and_tiles":
             "tests.execution_modes.test_metal_row_rolling",
         "test_metal_tree_fixed_extrema_nan_ties_and_memory":
@@ -102,6 +145,10 @@ def contracts():
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_double_summary_filtered_positions_and_partial_widths":
             "tests.execution_modes.test_metal_double_reduce",
+        "test_resident_mixed_float64_shares_packed_counts":
+            "tests.execution_modes.test_metal_double_reduce",
+        "test_resident_mixed_float64_numeric_text_and_pairs":
+            "tests.execution_modes.test_metal_double_reduce",
         "test_metal_resident_double_reductions_packed_windows":
             "tests.execution_modes.test_metal_double_reduce",
         "test_metal_resident_double_reductions_sensitive_totals":
@@ -116,6 +163,8 @@ def contracts():
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_mixed_validity_budgets":
             "tests.execution_modes.test_metal_validity_summary",
+        "test_metal_matching_typed_comparison_bounds":
+            "tests.execution_modes.test_metal_predicates",
         "test_metal_predicate_validity_counts":
             "tests.execution_modes.test_metal_validity_summary",
         "test_metal_predicate_validity_nested_and_temporal":
@@ -158,6 +207,18 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_row_text":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_row_text_limits":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_mixed_summary_windows":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_sum_minimum_scratch":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_numeric_grid_windows":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_windowed_float_proof":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_packed_pair_windows":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_count_windows":
@@ -234,6 +295,10 @@ def contracts():
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_ascii_class_regex_groups_anchors_and_suffixes":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_disk_merge_stability_and_prefixes":
+            "tests.execution_modes.test_metal_sort_runs",
+        "test_metal_disk_merge_rank_order_and_io":
+            "tests.execution_modes.test_metal_sort_runs",
         "test_metal_sort_runs_fragmented_boolean_and_float_keys":
             "tests.execution_modes.test_metal_sort_runs",
         "test_metal_sort_runs_global_ranks_and_group_consumers":
@@ -249,6 +314,42 @@ def contracts():
         "test_metal_plain_text_membership_windows":
             "tests.execution_modes.test_metal_semijoin",
         "test_metal_plain_text_joins_share_ids_across_chunks":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_partitions_nullable_wide_keys":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_resident_grouped_filters_and_tuples":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_resident_grouped_capacity_and_preflight":
+            "tests.execution_modes.test_metal_resident_group",
+        "test_metal_grouped_null_counts_share_selected_validity":
+            "tests.execution_modes.test_metal_grouped_reductions",
+        "test_metal_direct_group_spills_source_positions_under_budget":
+            "tests.execution_modes.test_metal_grouped_reductions",
+        "test_metal_direct_group_beyond_one_table_in_input_order":
+            "tests.execution_modes.test_metal_grouped_reductions",
+        "test_metal_join_selected_mixed_group_statistics":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_surpasses_one_table":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_spills_and_replays_tickets":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_retries_in_join_order":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_group_spilled_text_build_and_empty":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_string_domain_windows":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_build_staging_boundary":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_spills_build_and_probe":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_spill_unmatched_and_late_hits":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_reuses_build_across_probe_windows":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_streams_payload_pages":
+            "tests.execution_modes.test_metal_equijoin",
+        "test_metal_join_page_order_rejects_cross_page_errors":
             "tests.execution_modes.test_metal_equijoin",
         "test_metal_join_validation_empty_and_late_fanout_budget":
             "tests.execution_modes.test_metal_equijoin",
@@ -292,7 +393,34 @@ def contracts():
     return cases
 
 
-def build_driver(cases):
+def execution_contracts(cases, root=ROOT):
+    """Include the execution groups wherever the test modules live."""
+    selected = cases.copy()
+    for path in sorted((root / "tests").rglob("test_*.mojo")):
+        source = path.read_text(encoding="utf-8")
+        if not re.search(r"^# contract-group: execution\.[\w.]+$", source, re.M):
+            continue
+        module = ".".join(path.relative_to(root).with_suffix("").parts)
+        found = set()
+        for line in source.splitlines():
+            if not line.startswith("def test_"):
+                continue
+            match = re.fullmatch(r"def (test_\w+)\(\)(?: raises)?:", line.rstrip())
+            if not match:
+                raise ValueError(f"Unsupported contract in {path}: {line}")
+            name = match[1]
+            if name in found or selected.get(name, module) != module:
+                raise ValueError(f"Duplicate execution contract {name} in {path}")
+            found.add(name)
+            selected[name] = module
+        if not found:
+            raise ValueError(f"No execution contracts in {path}")
+    if len(selected) == len(cases):
+        raise ValueError("No additional execution contracts found")
+    return selected
+
+
+def build_driver(cases, *, execution=False):
     lines = [
         "from std.sys import argv",
         "from metal_api_profile import run_audit",
@@ -323,6 +451,9 @@ def build_driver(cases):
     with tempfile.TemporaryDirectory(dir=OUTPUT) as directory:
         harness = Path(directory)
         shutil.copytree(ROOT / "tests", harness / "tests")
+        if execution:
+            # Some execution tests import benchmark fixture builders.
+            shutil.copytree(ROOT / "benchmarks", harness / "benchmarks")
         # Both examples import the same isolated release modules.
         # Do not put the checkout on the compiler search path.
         for example in ("metal_api_profile.mojo", "apple_metal.mojo"):
@@ -334,13 +465,15 @@ def build_driver(cases):
         )
 
 
-def verify(cases):
+def verify(cases, *, fixture_dir=None):
     metadata = json.loads((OUTPUT / "provider.json").read_text(encoding="utf-8"))
     identity = metadata["runtime_build_id"]
     print(f"Metal package {identity}", flush=True)
     env = dict(os.environ)
     env.pop("DATAFRAME_ACCEL_MEMORY_LIMIT", None)
     env["DATAFRAME_HANDOFF_CALIBRATION"] = ""
+    if fixture_dir is not None:
+        env["COVERAGE_TEST_TMP"] = str(fixture_dir)
     failed = []
     for name in cases:
         # Warmup history and context creation must never leak into the next case.
@@ -366,14 +499,27 @@ def verify(cases):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--execution", action="store_true",
+        help="also run every execution contract against the same packages",
+    )
+    args = parser.parse_args()
     cases = contracts()
+    if args.execution:
+        cases = execution_contracts(cases)
+    print(f"Selected {len(cases)} packaged contracts", flush=True)
     subprocess.run(
         [sys.executable, ROOT / "scripts/build_package.py", "--output", OUTPUT,
          "--provider", "metal"],
         cwd=ROOT, check=True,
     )
-    build_driver(cases)
-    verify(cases)
+    build_driver(cases, execution=args.execution)
+    if args.execution:
+        with tempfile.TemporaryDirectory(dir=OUTPUT) as directory:
+            verify(cases, fixture_dir=directory)
+    else:
+        verify(cases)
 
 
 if __name__ == "__main__":

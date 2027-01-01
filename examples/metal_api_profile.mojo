@@ -53,13 +53,23 @@ from dataframe.dtype import CategoricalDictionary
 from dataframe_metal.metal import MetalRuntime
 
 
-def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
+def check(
+    label: String,
+    query: LazyFrame,
+    gpu: Bool = True,
+    *,
+    nonstreaming_budget: Int = -1,
+) -> Int:
     # Every case has one terminal output. A launch on an input node alone
     # cannot establish placement of the operation under examination.
     try:
-        var expected = query.collect(engine="cpu")
-        var automatic = query.profile(engine="auto")
-        var result = query.profile(accelerator=MetalRuntime())
+        var streaming = nonstreaming_budget < 0
+        var expected = query.collect(engine="cpu", streaming=streaming)
+        var automatic = query.profile(engine="auto", streaming=streaming)
+        var result = query.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=nonstreaming_budget),
+            streaming=streaming,
+        )
         var same = expected.equals(automatic[0]) and expected.equals(result[0])
         if label in [
             "exp",
@@ -193,6 +203,11 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             var submitted = report.item(i, "gpu_launches").int64()
             var completed = report.item(i, "gpu_completed_launches").int64()
             var reason = report.item(i, "fallback_reason").string()
+            if label == "bounded_grouped_join" and device == "metal":
+                same &= (
+                    report.item(i, "algorithm").string()
+                    == "handoff join aggregation"
+                )
             reached |= (
                 device == "metal"
                 and status == "completed"
@@ -590,6 +605,39 @@ def check_analytics() raises -> Int:
             Series("t", Column[Int32]([1, 2, 2, 3])),
             Series("v", Column[Int32]([4, 7, 9, 10])),
         ]
+    )
+    var floating_left = DataFrame(
+        [Series("k", Column[Float64]([0, 1.25, -2, 0.25]))]
+    )
+    var floating_right = DataFrame(
+        [
+            Series("k", Column[Float64]([1.5, -2, 0.5])),
+            Series("id", Column[Int32]([9, 8, 7])),
+        ]
+    )
+    fails += check(
+        "asof_floating_nearest",
+        floating_left.lazy().join_asof(
+            floating_right.lazy(),
+            on="k",
+            strategy="nearest",
+            tolerance=Float64(0.25),
+        ),
+    )
+    var large_ticks = DataFrame(
+        [Series("k", Column[UInt64]([0, UInt64.max - 1]))]
+    )
+    var ticks_right = DataFrame(
+        [
+            Series("k", Column[UInt64]([0, UInt64.max])),
+            Series("id", Column[Int32]([7, 9])),
+        ]
+    )
+    fails += check(
+        "asof_unsigned_forward",
+        large_ticks.lazy().join_asof(
+            ticks_right.lazy(), on="k", strategy="forward", tolerance=1
+        ),
     )
     fails += check("asof", times.lazy().join_asof(timed.lazy(), on="t"))
     fails += check(
@@ -1170,6 +1218,24 @@ def check_ticks_and_nested() raises -> Int:
         ]
     )
     fails += check(
+        "zoned_truncate_hour", ny_source.lazy().select(x.dt().truncate("1h"))
+    )
+    fails += check(
+        "zoned_round_day", ny_source.lazy().select(x.dt().round("1d"))
+    )
+    fails += check(
+        "zoned_round_quarter", ny_source.lazy().select(x.dt().round("1q"))
+    )
+    fails += check("zoned_local_hour", ny_source.lazy().select(x.dt().hour()))
+    fails += check("zoned_local_date", ny_source.lazy().select(x.dt().date()))
+    fails += check(
+        "zoned_month_start", ny_source.lazy().select(x.dt().month_start())
+    )
+    fails += check(
+        "zoned_month_end", ny_source.lazy().select(x.dt().month_end())
+    )
+    fails += check("zoned_iso_week", ny_source.lazy().select(x.dt().week()))
+    fails += check(
         "drop_zone", ny_source.lazy().select(x.dt().replace_time_zone(""))
     )
     fails += check(
@@ -1363,6 +1429,10 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check("date_truncate", weeks.lazy().select(x.dt().truncate("1w")))
+    fails += check("date_round_month", weeks.lazy().select(x.dt().round("1mo")))
+    fails += check(
+        "time_round_quarter", buckets.lazy().select(x.dt().round("1q"))
+    )
     fails += check("date_round", weeks.lazy().select(x.dt().round("1w")))
     fails += check(
         "time_truncate", buckets.lazy().select(x.dt().truncate("15m"))
@@ -1655,6 +1725,30 @@ def check_partitions() raises -> Int:
             Series("y", Column[UInt64]([UInt64.max, 4, 3, 4, 2])),
             Series("z", Column[Float32]([1.125, 1.375, -2, 6, 1.375])),
         ]
+    )
+    var ny = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        1710000000000,
+                        1710001800000,
+                        1710003600000,
+                        1710007200000,
+                        1710086400000,
+                    ]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            observations.column("x"),
+        ]
+    )
+    fails += check("local_day", ny.lazy().select(x.rolling_sum_by("t", "1d")))
+    fails += check(
+        "elapsed_day", ny.lazy().select(x.rolling_sum_by("t", "24h"))
+    )
+    fails += check(
+        "local_month", ny.lazy().select(x.rolling_median_by("t", "1mo"))
     )
     fails += check(
         "double_window_min", quotes_window.lazy().select(x.rolling_min(3, 1))
@@ -2305,6 +2399,23 @@ def check_partitions() raises -> Int:
         "rolling_totals", observations.lazy().rolling("t", "2d").agg(x.sum())
     )
     fails += check(
+        "rolling_forward",
+        observations.lazy()
+        .rolling("t", "2d", offset="0d", closed="left")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "rolling_shifted_expr",
+        observations.lazy().select(x.mean().rolling("t", "2d", offset="-1d")),
+    )
+    fails += check(
+        "rolling_unsorted",
+        observations.take([2, 0, 1, 4, 3])
+        .lazy()
+        .rolling("t", "2d", offset="1d", closed="both")
+        .agg(x.max()),
+    )
+    fails += check(
         "rolling_frame",
         observations.lazy()
         .rolling("t", "2d", closed="both", group_by=None)
@@ -2380,10 +2491,158 @@ def check_partitions() raises -> Int:
         "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
     )
     fails += check("row_list_pair", times.lazy().select(list("x", "t")))
-    fails += check("row_list_nested_cpu", seq.lazy().select(list(x, x)), False)
+    fails += check("row_list_nested", seq.lazy().select(list(x, x)))
     fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
+    )
+    var dense_clock = List[Int64]()
+    var dense_values = List[Int32]()
+    for row in range(4097):
+        dense_clock.append(Int64(row // 4096))
+        dense_values.append(Int32(row))
+    var dense_bucket = DataFrame(
+        [
+            Series("t", Column[Int64](dense_clock^)).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](dense_values^)),
+        ]
+    )
+    fails += check(
+        "bucket_dense",
+        dense_bucket.lazy().group_by_dynamic("t", "2d").agg(x.sum()),
+    )
+    var wide_windows = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "amount",
+                Column[Int64]([Int64.max, Int64.max, Int64.min, Int64.min, 17]),
+            ),
+        ]
+    )
+    fails += check(
+        "rolling_int64_mean",
+        wide_windows.lazy()
+        .rolling("t", "2d", offset="0d")
+        .agg(col("amount").mean()),
+    )
+    fails += check(
+        "dynamic_int64_sum",
+        wide_windows.lazy()
+        .group_by_dynamic("t", "1y")
+        .agg(col("amount").sum()),
+    )
+    var bool_windows = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "ok",
+                Column[Bool](
+                    [True, False, True, True, False],
+                    [True, True, False, True, False],
+                ),
+            ),
+        ]
+    )
+    var ok_flag = col("ok")
+    fails += check(
+        "rolling_bool",
+        bool_windows.lazy()
+        .rolling("t", "2d", offset="-1d")
+        .agg(
+            [
+                ok_flag.any(False).alias("any_ok"),
+                ok_flag.all(False).alias("all_ok"),
+                ok_flag.sum().alias("n"),
+            ]
+        ),
+    )
+    fails += check(
+        "dynamic_bool",
+        bool_windows.lazy()
+        .group_by_dynamic("t", "2d")
+        .agg(
+            [
+                ok_flag.mean().alias("rate"),
+                ok_flag.min().alias("lo"),
+                ok_flag.max().alias("hi"),
+            ]
+        ),
+    )
+    var zoned_observations = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        1710046800000,
+                        1710054000000,
+                        1710129599999,
+                        1710129600000,
+                        1710129600001,
+                    ]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            observations.column("x"),
+        ]
+    )
+    fails += check(
+        "bucket_zoned_extrema",
+        zoned_observations.lazy()
+        .group_by_dynamic("t", "1d", period="2d")
+        .agg(
+            [
+                col("t").min().alias("earliest"),
+                col("t").max().alias("latest"),
+                x.sum().alias("total"),
+            ]
+        ),
+    )
+    fails += check(
+        "bucket_rolling_months",
+        observations.lazy()
+        .group_by_dynamic("t", "1mo", period="2mo")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "bucket_rolling_days",
+        zoned_observations.lazy()
+        .group_by_dynamic("t", "1d", period="2d", label="right")
+        .agg(x.mean()),
+    )
+    fails += check(
+        "bucket_overlap",
+        observations.lazy()
+        .group_by_dynamic("t", "1d", period="3d")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "bucket_right",
+        observations.lazy()
+        .group_by_dynamic("t", "2d", closed="right", label="right")
+        .agg(x.min()),
+    )
+    fails += check(
+        "bucket_first",
+        observations.lazy()
+        .group_by_dynamic("t", "2d", offset="-1d", label="datapoint")
+        .agg(x.mean()),
+    )
+    fails += check(
+        "bucket_elapsed_day",
+        zoned_observations.lazy().group_by_dynamic("t", "24h").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_elapsed_hour",
+        zoned_observations.lazy().group_by_dynamic("t", "1h").agg(x.mean()),
+    )
+    fails += check(
+        "bucket_zoned_day",
+        zoned_observations.lazy().group_by_dynamic("t", "1d").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_calendar_month",
+        observations.lazy().group_by_dynamic("t", "1mo").agg(x.mean()),
     )
     fails += check(
         "bucket_sum",
@@ -3184,6 +3443,19 @@ def check_public_forms() raises -> Int:
     var x = col("x")
     var y = col("y")
     var rows = nums.lazy()
+    fails += check("typed_int_bound", rows.filter(x > lit(Int32(0))))
+    var bounds = DataFrame(
+        [
+            Series("i64", Column[Int64]([-2, 0, 3])),
+            Series("f32", Column[Float32]([0, 0.1, 0.5])),
+        ]
+    ).lazy()
+    fails += check(
+        "typed_long_bound", bounds.filter(lit(Int64(0)) <= col("i64"))
+    )
+    fails += check(
+        "typed_float_bound", bounds.filter(col("f32") > lit(Float32(0.1)))
+    )
     fails += check("api_named_eq", rows.filter(x.eq(y)))
     fails += check("api_named_ne", rows.filter(x.ne(y)))
     fails += check("api_named_ne_missing", rows.filter(x.ne_missing(y)))
@@ -3236,6 +3508,23 @@ def check_public_forms() raises -> Int:
     fails += check(
         "rolling_float_sum_alias",
         readings.lazy().select(col("f").rolling_sum(3, 1).alias("total")),
+    )
+    var wide_samples = List[Float16]()
+    for row in range(521):
+        wide_samples.append(Float16(row % 37 - 18) * Float16(0.25))
+    var wide_wave = DataFrame([Series("h", Column[Float16](wide_samples^))])
+    fails += check(
+        "rolling_wide_half",
+        wide_wave.lazy().select_exprs(
+            [
+                col("h").rolling_sum(256, 1, center=True).alias("s"),
+                col("h").rolling_mean(256, 19, center=True).alias("m"),
+            ]
+        ),
+    )
+    fails += check(
+        "rolling_wide_double",
+        readings.lazy().select(col("d").rolling_mean(4096, 1)),
     )
     fails += check(
         "rolling_float_mean",
@@ -3487,6 +3776,69 @@ def check_validity() raises -> Int:
     return fails
 
 
+def check_group_budgets() raises -> Int:
+    # At 8 KiB the ordinary table does not fit. Repeated keys must
+    # remain in the same partition across input pages.
+    var keys = List[Int32]()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    for i in range(339):
+        keys.append(Int32(112 - i % 113))
+        values.append((Int64(i % 3 - 1) << 38) + Int64(i))
+        valid.append(i % 113 != 4 and i % 7 != 0)
+    var left = DataFrame(
+        [
+            Series("id", Column[Int32](List[Int32](length=len(keys), fill=1))),
+            Series("k", Column[Int32](keys^)),
+            Series("v", Column[Int64](values^, valid)),
+        ]
+    )
+    var summaries: List[Expr] = [
+        col("v").mean().alias("avg"),
+        col("v").min().alias("lo"),
+        col("v").max().alias("hi"),
+        col("v").count().alias("present"),
+        col("v").len().alias("rows"),
+        col("v").null_count().alias("v_missing"),
+    ]
+    var fails = check(
+        "bounded_direct_groups",
+        left.lazy().group_by("k", maintain_order=True).agg(summaries),
+        nonstreaming_budget=8192,
+    )
+    fails += check(
+        "filtered_group_missing",
+        left.lazy()
+        .filter(col("k") < 10)
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").count().alias("present"),
+                col("v").null_count().alias("missing"),
+            ]
+        ),
+    )
+    # Repeated build keys force more than one page of pairs. Check the
+    # terminal algorithm as well as the device to catch a materialized join.
+    var right = DataFrame(
+        [
+            Series("id", Column[Int32]([1, 1, 1])),
+            Series("x", Column[Float32]([-2, 7, 8], [True, False, True])),
+        ]
+    )
+    summaries.append(col("x").null_count().alias("missing"))
+    summaries.append(col("x").mean().alias("x_mean"))
+    fails += check(
+        "bounded_grouped_join",
+        left.lazy()
+        .join(right.lazy(), on=["id"])
+        .group_by("id", maintain_order=True)
+        .agg(summaries),
+        nonstreaming_budget=16384,
+    )
+    return fails
+
+
 def run_audit() raises:
     var args = argv()
     if len(args) > 2 or (len(args) == 2 and String(args[1]) != "--strict"):
@@ -3495,6 +3847,7 @@ def run_audit() raises:
         "case parity auto_launches forced_device status submitted completed fallback_reason"
     )
     var failures = check_features()
+    failures += check_group_budgets()
     failures += check_validity()
     failures += check_analytics()
     failures += check_more()

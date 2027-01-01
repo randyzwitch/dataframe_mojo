@@ -3,7 +3,8 @@ from std.time import perf_counter_ns
 from dataframe import DataType, Series
 from dataframe.window import _with_nan
 from .accelerator.gpu.query_scope import Scope, checked_mul
-from .accelerator.gpu.reduction_inputs import HandoffTimings, _place
+from .accelerator.gpu.reduction_inputs import HandoffTimings
+from .rolling_clock import place_clock, RollingCalendar
 from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumn
 from .accelerator.gpu.row_selection import TICKET_BLOCK
 from .accelerator.gpu.window_index import clock_bounds
@@ -50,6 +51,7 @@ def _window_tile(
     count: Int,
     mut times: HandoffTimings,
     *,
+    calendar: Optional[RollingCalendar] = None,
     short_order: Bool = False,
     rank: UInt32 = 0,
     steps: UInt64 = 0,
@@ -83,7 +85,7 @@ def _window_tile(
     try:
         if clock:
             var started = Int(perf_counter_ns())
-            ticks = _place[DType.int64](scope, clock.value(), zero_copy)
+            ticks = place_clock(scope, clock.value(), zero_copy, calendar)
             times.upload_ns += Int(perf_counter_ns()) - started
         encode_window_keys(
             scope, source, owners, codes, empty, zero_copy, times
@@ -187,6 +189,7 @@ def _tile_width(
     before: Int,
     after: Int,
     clock: Bool,
+    calendar: Bool,
 ) raises -> Int:
     var limit = scope.info()[2]
     var width = min(rows, 262144)
@@ -196,7 +199,13 @@ def _tile_width(
         # Both fit in 24 bytes per input row. Packed Booleans can require
         # separate staging for each of the two bitmaps.
         var native = max(4, bits // 8 + 2)
-        var cost = 8 * planes + 24 + native + (16 if clock else 0)
+        var cost = (
+            8 * planes
+            + 24
+            + native
+            + (16 if clock else 0)
+            + (16 if calendar else 0)
+        )
         var required = min(rows, before + 1 + after)
         _ = scope.check(5 + checked_mul(required, cost))
         var capacity = (limit - 5) // cost
@@ -220,6 +229,7 @@ def tree_extrema(
     center: Bool = False,
     clock: Optional[Series] = None,
     offset: Int64 = 0,
+    calendar: Optional[RollingCalendar] = None,
     closed_left: Bool = False,
     closed_right: Bool = True,
 ) raises -> Series:
@@ -228,7 +238,7 @@ def tree_extrema(
     var planes = 1 + Int(bits >= 64) + Int(bits == 128)
     var limit = scope.info()[2]
     var width = _tile_width(
-        scope, rows, bits, planes, before, after, Bool(clock)
+        scope, rows, bits, planes, before, after, Bool(clock), Bool(calendar)
     )
     var selected = List[Int](length=rows, fill=-1)
     var nan = List[Bool]()
@@ -256,6 +266,7 @@ def tree_extrema(
             start - base,
             count,
             times,
+            calendar=calendar,
         )
         var began = Int(perf_counter_ns())
         for j in range(count):
@@ -288,6 +299,7 @@ def short_window_order(
     *,
     clock: Optional[Series] = None,
     offset: Int64 = 0,
+    calendar: Optional[RollingCalendar] = None,
     closed_left: Bool = False,
     closed_right: Bool = True,
 ) raises -> Series:
@@ -297,7 +309,7 @@ def short_window_order(
     var bits = source.dtype().physical().bit_width()
     var planes = 1 + Int(bits >= 64) + Int(bits == 128)
     var width = _tile_width(
-        scope, rows, bits, planes, before, after, Bool(clock)
+        scope, rows, bits, planes, before, after, Bool(clock), Bool(calendar)
     )
     var mapped = zero_copy and scope.info()[2] < 0
     var rank = UInt32(0)
@@ -343,6 +355,7 @@ def short_window_order(
             start - base,
             count,
             times,
+            calendar=calendar,
             short_order=True,
             rank=rank,
             steps=steps,

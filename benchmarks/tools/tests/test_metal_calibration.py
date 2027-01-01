@@ -432,8 +432,31 @@ class MetalColdCaptureTests(unittest.TestCase):
         profile = checked_profile(self.records() + [skipped])
         self.assertEqual(profile["skipped"], [skipped])
 
+    def test_sparse_density_never_creates_a_price_or_hides_bad_measurements(self):
+        records = self.records()
+        sparse = dict(records[0], key="stable_topk:v2:score:density=7:gather")
+        trials = records + [sparse]
+        with self.assertRaisesRegex(ValueError, "three distinct scales"):
+            checked_profile(trials)
+        profile = checked_profile(trials, allow_sparse_density=True)
+        self.assertEqual(profile["capture_records"], trials)
+        self.assertEqual(profile["unpriced_density_scales"], {sparse["key"]: [sparse["rows"]]})
+        self.assertNotIn(sparse["key"], profile["regions"])
+        self.assertNotIn(sparse["key"], profile["operators"])
+        with self.assertRaisesRegex(ValueError, "three distinct scales"):
+            checked_profile([sparse], allow_sparse_density=True)
+        with self.assertRaisesRegex(ValueError, "three distinct scales"):
+            checked_profile(records + [dict(sparse, key="other")], allow_sparse_density=True)
+        with self.assertRaises(ValueError):
+            checked_profile(records + [dict(sparse, verified=False)], allow_sparse_density=True)
+        with self.assertRaisesRegex(ValueError, "multiple pipeline"):
+            checked_profile(trials + [dict(sparse, pipeline_key="pipeline:other")],
+                            allow_sparse_density=True)
+
     def test_relational_capture_selects_only_the_workloads_modes_and_layouts(self):
-        for workload, modes in (("topk", {0}), ("equijoin", {0, 1})):
+        for workload, modes in (
+            ("topk", {0}), ("filtered-topk", {1, 2, 3}), ("equijoin", {0, 1})
+        ):
             with self.subTest(workload=workload), tempfile.TemporaryDirectory() as directory:
                 binary = Path(directory) / "capture"
                 binary.write_bytes(b"fixture")

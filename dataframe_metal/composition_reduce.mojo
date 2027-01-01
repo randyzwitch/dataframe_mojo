@@ -72,6 +72,18 @@ from .accelerator.gpu.query_scope import (
 from .accelerator.gpu.target import METAL_TARGET, MetalContext
 
 
+@fieldwise_init
+struct _FloatCarry(Copyable, Movable):
+    """Unrounded Float32 sums and the evidence for the CPU order check."""
+
+    var bins: List[Int128]
+    var nan: Bool
+    var positive: Bool
+    var negative: Bool
+    var least: Int
+    var greatest: Int
+
+
 struct ComposedScan(Movable):
     var integers: List[Int128]
     var floating: List[Float64]
@@ -82,6 +94,7 @@ struct ComposedScan(Movable):
     # one non-finite flag per value. Integer values use two/four leading bins.
     var moment_data: List[List[Int128]]
     var moment_largest: List[UInt64]
+    var pending: Dict[Int, _FloatCarry]
 
     def __init__(
         out self,
@@ -98,6 +111,7 @@ struct ComposedScan(Movable):
         self.extrema = extrema^
         self.moment_data = moment_data^
         self.moment_largest = moment_largest^
+        self.pending = Dict[Int, _FloatCarry]()
 
 
 comptime _SubmitPartial = def(
@@ -257,6 +271,8 @@ def _scan[
     physical_int32s: Int = int32_fields,
     resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
     selection: Optional[DeviceBuffer[DType.uint32]] = None,
+    var carry: Optional[ComposedScan] = None,
+    last_window: Bool = True,
 ) raises -> ComposedScan:
     comptime assert not moments or (mixed and not native_mixed and not fast)
     comptime assert not native_mixed or (
@@ -332,6 +348,8 @@ def _scan[
         mean_proof_mask,
         resident,
         selection,
+        carry^,
+        last_window,
     )
 
 
@@ -351,6 +369,8 @@ def _scan_host(
     mean_proof_mask: UInt32 = UInt32.max,
     resident: Dict[String, NativeColumnAny] = Dict[String, NativeColumnAny](),
     selection: Optional[DeviceBuffer[DType.uint32]] = None,
+    var carry: Optional[ComposedScan] = None,
+    last_window: Bool = True,
 ) raises -> ComposedScan:
     var first_bin = 0 if mode.wide else 3
     var bin_count = 9 if mode.wide else 3
@@ -385,6 +405,34 @@ def _scan_host(
             extrema_out[field * 4] = Int64.max
             extrema_out[field * 4 + 1] = Int64.min
     var rows = resident[bundle.inputs[0]].length if resident else frame.height()
+    # Only the resident field grid continues across calls. Accumulate
+    # raw partials, including integer limbs and both Float32 exponents,
+    # before applying a division, rounding, or order check.
+    var pending = Dict[Int, _FloatCarry]()
+    if carry or not last_window:
+        if not (
+            resident
+            and mode.compound
+            and rows
+            and mode.mixed
+            and mode.wide
+            and mode.precise
+            and mode.trees
+        ):
+            raise Error("Invalid resident reduction window")
+        if carry:
+            ref previous = carry.value()
+            if (
+                len(previous.counts) != nf
+                or Bool(previous.moment_data) != mode.moments
+            ):
+                raise Error("Resident summary fields changed between windows")
+            swap(integers, previous.integers)
+            swap(counts_out, previous.counts)
+            swap(moment_data, previous.moment_data)
+            swap(moment_largest, previous.moment_largest)
+            swap(extrema_out, previous.extrema)
+            swap(pending, previous.pending)
     if rows == 0:
         return ComposedScan(
             integers^,
@@ -742,6 +790,14 @@ def _scan_host(
             var negative = False
             var least = 512
             var greatest = 0
+            if field in pending:
+                ref prior = pending[field]
+                swap(exact, prior.bins)
+                nan = prior.nan
+                positive = prior.positive
+                negative = prior.negative
+                least = prior.least
+                greatest = prior.greatest
             for part in range(total_parts):
                 var i = part * nf + field
                 counts_out[field] += Int(np[i])
@@ -771,34 +827,45 @@ def _scan_host(
                 if bundle.fields[field].dtype == DataType.FLOAT32 and (
                     not mode.fast or field < mode.float_fields
                 ):
-                    floating[field] = finish_float_bins(
-                        exact, nan, positive, negative
-                    )
-                    # Exact bins can expose small residuals that the CPU's
-                    # Float64 accumulation loses after extreme cancellation.
-                    # Prove the CPU additions exact when possible; otherwise
-                    # let it adjudicate ill-conditioned data in its own order.
-                    var growth = 0
-                    var n = max(1, counts_out[field]) - 1
-                    while n:
-                        growth += 1
-                        n >>= 1
-                    if (
-                        not nan
-                        and not positive
-                        and not negative
-                        and least < 512
-                        and greatest - least + 1 + growth > 53
-                        and (
-                            not mode.moments
-                            or Bool(
-                                mean_proof_mask & (UInt32(1) << UInt32(field))
+                    if not last_window:
+                        pending[field] = _FloatCarry(
+                            exact.copy(),
+                            nan,
+                            positive,
+                            negative,
+                            least,
+                            greatest,
+                        )
+                    else:
+                        floating[field] = finish_float_bins(
+                            exact, nan, positive, negative
+                        )
+                        # Exact bins can expose small residuals that the CPU's
+                        # Float64 accumulation loses after extreme cancellation.
+                        # Prove the CPU additions exact when possible; otherwise
+                        # let it adjudicate ill-conditioned data in its own order.
+                        var growth = 0
+                        var n = max(1, counts_out[field]) - 1
+                        while n:
+                            growth += 1
+                            n >>= 1
+                        if (
+                            not nan
+                            and not positive
+                            and not negative
+                            and least < 512
+                            and greatest - least + 1 + growth > 53
+                            and (
+                                not mode.moments
+                                or Bool(
+                                    mean_proof_mask
+                                    & (UInt32(1) << UInt32(field))
+                                )
                             )
-                        )
-                    ):
-                        raise data_fault(
-                            "float32 mean needs CPU accumulation order"
-                        )
+                        ):
+                            raise data_fault(
+                                "float32 mean needs CPU accumulation order"
+                            )
             if mode.moments:
                 if moment_mask & (UInt32(1) << UInt32(field)):
                     ref data = moment_data[field]
@@ -847,7 +914,7 @@ def _scan_host(
                     extrema_out[field * 4 + 2] += hp[at + 2]
                     extrema_out[field * 4 + 3] |= hp[at + 3]
         timings.finish_ns = Int(perf_counter_ns()) - started
-        return ComposedScan(
+        var result = ComposedScan(
             integers^,
             floating^,
             counts_out^,
@@ -855,6 +922,27 @@ def _scan_host(
             moment_data^,
             moment_largest^,
         )
+        if not last_window:
+            result.pending = pending^
+        return result^
+
+
+def resident_scan_bytes(
+    bundle: Composition, program: PredicateProgram, moments: Bool, rows: Int
+) raises -> Int:
+    """Device reservation for one precise resident field grid and its placeholder."""
+    var metadata = META_WORDS + predicate_program_words(program)
+    for field in bundle.fields:
+        metadata += value_program_words(field.tree, field.conditions)
+    # Each partial has five high words, nine exact bins, six special
+    # flags, a field fault, and low/sum/compensation/count buffers.
+    var high = 5 + (MOMENT_PARTIAL_WORDS if moments else 0)
+    var partial = high * 8 + 9 * 8 + 6 * 4 + 4 + 20
+    return (
+        1
+        + 8 * metadata
+        + partial * len(bundle.fields) * _chunk_partials(rows, rows)
+    )
 
 
 def _run[
