@@ -2474,6 +2474,27 @@ def check_partitions() raises -> Int:
         "bucket_dense",
         dense_bucket.lazy().group_by_dynamic("t", "2d").agg(x.sum()),
     )
+    var wide_windows = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "amount",
+                Column[Int64]([Int64.max, Int64.max, Int64.min, Int64.min, 17]),
+            ),
+        ]
+    )
+    fails += check(
+        "rolling_int64_mean",
+        wide_windows.lazy()
+        .rolling("t", "2d", offset="0d")
+        .agg(col("amount").mean()),
+    )
+    fails += check(
+        "dynamic_int64_sum",
+        wide_windows.lazy()
+        .group_by_dynamic("t", "1y")
+        .agg(col("amount").sum()),
+    )
     var bool_windows = DataFrame(
         [
             observations.column("t"),

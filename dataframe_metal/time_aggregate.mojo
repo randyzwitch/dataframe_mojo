@@ -153,13 +153,10 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
             return None
         var values = frame.column(source)
         if values.is_chunked() or (
-            values.dtype() not in [DataType.INT32, DataType.BOOL]
+            values.dtype()
+            not in [DataType.INT32, DataType.BOOL, DataType.INT64]
             and not (
-                expr._nodes[1].op in [MIN, MAX]
-                and (
-                    values.dtype().is_temporal()
-                    or values.dtype() == DataType.INT64
-                )
+                expr._nodes[1].op in [MIN, MAX] and values.dtype().is_temporal()
             )
         ):
             return None
@@ -389,7 +386,7 @@ def _plan_direct_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
             or (len(time) and time.null_count() != 0)
         ):
             return None
-        # Packed Bool and wide extrema use the actual time bounds even
+        # Packed Bool and wide values use the actual time bounds even
         # for a tumbling grid. The peer projection expects Int32 measures.
         var range_measure = False
         for expr in root.exprs:
@@ -397,9 +394,8 @@ def _plan_direct_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
                 ref field = expr._nodes[0].text
                 if field in frame.columns():
                     var kind = frame.column(field).dtype()
-                    if kind == DataType.BOOL or (
-                        expr._nodes[1].op in [MIN, MAX]
-                        and (kind.is_temporal() or kind == DataType.INT64)
+                    if kind in [DataType.BOOL, DataType.INT64] or (
+                        expr._nodes[1].op in [MIN, MAX] and kind.is_temporal()
                     ):
                         range_measure = True
                         break

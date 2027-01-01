@@ -15,6 +15,7 @@ from dataframe.expr import (
     Expr,
 )
 from dataframe.storage.boolean import BoolColumn
+from .accelerator.faults import data_fault
 from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from dataframe.kernels.temporal import Truncation
@@ -31,7 +32,11 @@ from dataframe.time.windows import (
     truncate_time,
     _position,
 )
-from .accelerator.gpu.dynamic_ranges import reduce_dynamic_ranges
+from .accelerator.gpu.dynamic_ranges import (
+    reduce_dynamic_ranges,
+    RANGE_TILE,
+    RANGE_COUNT_BITS,
+)
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
@@ -108,14 +113,8 @@ def _range_fields(
                 return False
         elif top.op not in [SUM, MIN, MAX, MEAN] or (
             (
-                values.dtype() != DataType.INT32
-                and not (
-                    top.op in [MIN, MAX]
-                    and (
-                        values.dtype() == DataType.INT64
-                        or values.dtype().is_temporal()
-                    )
-                )
+                values.dtype() not in [DataType.INT32, DataType.INT64]
+                and not (top.op in [MIN, MAX] and values.dtype().is_temporal())
             )
             or values.is_chunked()
             or (len(values) and not _physical_predicate_buffers(values))
@@ -553,6 +552,8 @@ def execute_dynamic_ranges(
         var cursor = Int(pairs[0]) if rows else 0
         var finished = 0
         var value = Int64(0)
+        var exact = logical == DataType.INT64 and top.op in [SUM, MEAN]
+        var total = Int128(0)
         var count = Int64(0)
         var bounds = List[UInt32]()
         while window < rows:
@@ -561,7 +562,7 @@ def execute_dynamic_ranges(
             var hi = cursor
             while window < rows:
                 var end = Int(pairs[2 * window + 1])
-                var stop = min(cursor + 4096, end)
+                var stop = min(cursor + RANGE_TILE, end)
                 var start = min(lo, cursor)
                 if budget >= 0:
                     # Allow for data and validity plus 48 bytes per
@@ -630,8 +631,16 @@ def execute_dynamic_ranges(
                 )
             var started = Int(perf_counter_ns())
             for i in range(len(bounds) // 2):
-                var seen = page[2 * i + 1]
-                if seen:
+                var word = page[2 * i + 1]
+                var seen = word & ((1 << RANGE_COUNT_BITS) - 1)
+                if exact:
+                    # Reconstruct before rounding, applying min_count or
+                    # checking overflow. Different pages can cancel.
+                    total += (Int128(word >> RANGE_COUNT_BITS) << 32) + Int128(
+                        page[2 * i]
+                    )
+                    count += seen
+                elif seen:
                     var part = page[2 * i]
                     if packed:
                         value += part
@@ -645,7 +654,26 @@ def execute_dynamic_ranges(
                     count += seen
                 if bounds[2 * i + 1] != pairs[2 * finished + 1]:
                     continue
-                if packed:
+                if exact:
+                    if top.op == MEAN:
+                        valid.append(count > 0)
+                        means.append(
+                            total.cast[DType.float64]()
+                            / Float64(count) if count else Float64(0)
+                        )
+                    else:
+                        var present = count >= Int64(top.min_count)
+                        # CPU gather and bounds reductions can check
+                        # overflow on different sides of min_count.
+                        # Let the executor decide even for masked sums.
+                        if total < Int128(Int64.min) or total > Int128(
+                            Int64.max
+                        ):
+                            raise data_fault("Int64 expression sum overflow")
+                        valid.append(present)
+                        integers.append(Int64(total) if present else Int64(0))
+                    total = 0
+                elif packed:
                     integers.append(value)
                     integers.append(count)
                 elif top.op == SUM:
@@ -669,7 +697,7 @@ def execute_dynamic_ranges(
         if packed:
             columns.append(_bool_result(expr, pairs, integers))
             boolean_counts[field] = integers^
-        elif top.op == SUM or wide:
+        elif top.op == SUM or (wide and top.op != MEAN):
             var result = Series(expr._name, Column[Int64](integers^, valid))
             if logical.is_temporal():
                 result = result.with_dtype(logical)

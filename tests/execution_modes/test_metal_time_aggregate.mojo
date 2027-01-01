@@ -746,10 +746,10 @@ def test_metal_dynamic_temporal_extrema() raises:
         assert_true(
             execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
         )
-        var unsupported = (
+        var summed = (
             frame.lazy().group_by_dynamic("t", "2ms", period="4ms").agg(v.sum())
         )
-        assert_false(Bool(plan_time_aggregate(unsupported)))
+        assert_equal(Bool(plan_time_aggregate(summed)), dtype == DataType.INT64)
 
     var grid = (
         base.lazy()
@@ -1084,4 +1084,125 @@ def test_metal_boolean_time_ranges() raises:
     )
     assert_true(
         execute_time_aggregate(mixed)[0].equals(mixed.collect(engine="cpu"))
+    )
+
+
+# requires: metal
+def test_metal_int64_time_windows() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var a = col("amount")
+    var fields: List[Expr] = [
+        a.sum().alias("total"),
+        a.sum(min_count=8193).alias("threshold"),
+        a.mean().alias("avg"),
+        a.max().alias("largest"),
+    ]
+    # The first tile sums far above Int64.max. The next tile cancels it.
+    for negative_first in [False, True]:
+        var clock = List[Int64]()
+        var amounts = List[Int64]()
+        for i in range(8192):
+            clock.append(Int64(i // 4096))
+            amounts.append(
+                Int64.min if (i < 4096) == negative_first else Int64.max
+            )
+        var frame = DataFrame(
+            [
+                Series("t", Column[Int64](clock^)).with_dtype(DataType.DATE),
+                Series("amount", Column[Int64](amounts^)),
+            ]
+        )
+        var q = frame.lazy().group_by_dynamic("t", "2d").agg(fields)
+        var expected = q.collect(engine="cpu")
+        assert_equal(expected.item(0, "total").int64(), Int64(-4096))
+        assert_true(expected.item(0, "threshold").is_null())
+        for mapped in [True, False]:
+            assert_true(execute_time_aggregate(q, mapped)[0].equals(expected))
+        var actual, report = q.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=8192)
+        )
+        assert_true(actual.equals(expected))
+        var last = report.height() - 1
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_true(report.item(last, "peak_reserved_bytes").int64() <= 8192)
+        assert_true(
+            report.item(last, "gpu_completed_launches").int64()
+            > Int64(len(fields))
+        )
+        var overflow = frame.lazy().group_by_dynamic("t", "1d").agg(a.sum())
+        with assert_raises(contains="expression sum overflow"):
+            _ = overflow.collect(engine="cpu")
+        with assert_raises(contains="expression sum overflow"):
+            _ = execute_time_aggregate(overflow)
+        var masked = (
+            frame.lazy()
+            .group_by_dynamic("t", "1d")
+            .agg([a.sum(min_count=4097).alias("skip"), a.mean().alias("avg")])
+        )
+        with assert_raises(contains="expression sum overflow"):
+            _ = overflow.collect(accelerator=runtime)
+        # The CPU gathers the two disjoint ranges. A gathered sum
+        # checks overflow before masking a short group.
+        with assert_raises(contains="expression sum overflow"):
+            _ = masked.collect(engine="cpu")
+        with assert_raises(contains="expression sum overflow"):
+            _ = masked.collect(accelerator=runtime)
+        # With overlapping windows the CPU can use prefix sums and
+        # skip checking invalid results. Only the second range overflows.
+        var overlap = (
+            frame.lazy()
+            .group_by_dynamic("t", "1d", period="2d")
+            .agg(a.sum(min_count=8193).alias("skip"))
+        )
+        var reference = overlap.collect(engine="cpu")
+        assert_equal(reference.height(), 2)
+        assert_true(reference.item(1, "skip").is_null())
+        var checked, trace = overlap.profile(accelerator=runtime)
+        assert_true(checked.equals(reference))
+        var reasons = trace.column("fallback_reason").string()
+        var adjudicated = False
+        for i in range(trace.height()):
+            adjudicated = adjudicated or (
+                reasons.is_valid(i)
+                and reasons.value(i) == "data_fault_adjudication"
+            )
+        assert_true(adjudicated)
+    var base = _clock_frame()
+    var data = DataFrame(
+        [
+            base.column("t"),
+            Series(
+                "amount",
+                Column[Int64](
+                    [
+                        0,
+                        Int64.max,
+                        Int64.max,
+                        Int64.min,
+                        Int64.min,
+                        -4294967297,
+                        31,
+                    ],
+                    [True, True, False, True, False, True, True],
+                ),
+            ).slice(1, 6),
+            Series("g", Column[Int32]([2, 1, 2, 1, 2, 1])),
+        ]
+    )
+    var expr = data.lazy().select(a.mean().rolling("t", "3ms", offset="-1ms"))
+    var output, report = expr.profile(accelerator=runtime)
+    assert_true(output.equals(expr.collect(engine="cpu")))
+    assert_equal(
+        report.item(report.height() - 1, "result_device").string(), "metal"
+    )
+    var groups = data.lazy().rolling("t", "2ms", group_by="g").agg(fields)
+    assert_true(
+        execute_time_aggregate(groups)[0].equals(groups.collect(engine="cpu"))
+    )
+    var empty = data.clear().lazy().group_by_dynamic("t", "2ms").agg(fields)
+    assert_true(
+        execute_time_aggregate(empty)[0].equals(empty.collect(engine="cpu"))
     )
