@@ -128,7 +128,7 @@ def test_metal_text_summary_preflight_and_fallback() raises:
     assert_true(
         not plan_text_summary(
             frame.lazy()
-            .filter(col("s").str().contains("(ab){40}"))
+            .filter(col("s").str().contains("(a|cd){129}"))
             .select(col("v").sum())
         )
     )

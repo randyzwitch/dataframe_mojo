@@ -641,3 +641,184 @@ def test_metal_resident_double_reductions_sensitive_totals() raises:
             )
         )
         assert_equal(snapshot.memory_info().live_reserved, live)
+
+
+# requires: metal
+def test_resident_mixed_float64_shares_packed_counts() raises:
+    from dataframe_metal.resident import ResidentFrame
+    from std.testing import assert_raises
+
+    _ = require_metal()
+    var values = List[Float64]()
+    var valid = List[Bool]()
+    var seen = List[Bool]()
+    for i in range(1030):
+        values.append(Float64(i % 37 - 19) * 0.125)
+        valid.append(i % 5 != 2)
+        seen.append(i % 7 != 0)
+    var frame = DataFrame(
+        [
+            Series("x", Column[Float64](values^, valid)),
+            Series("id", Column[Int32](List[Int32](length=1030, fill=2), seen)),
+        ]
+    ).slice(3, 1025)
+    var x = col("x")
+    var outputs = _summary_extrema(x)
+    outputs.append(col("id").null_count().alias("unseen"))
+    outputs.append(x.mean().alias("mean"))
+    var keep = x.is_not_null()
+    var expected = (
+        frame.lazy().filter(keep).select_exprs(outputs).collect(engine="cpu")
+    )
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    # One dummy byte, a single 32-row mask word, two 40-byte partials.
+    var exact = ResidentFrame(frame, memory_limit_bytes=live + 85)
+    var before = exact.transfers()
+    _check_extrema(exact.filter(keep).select(outputs), expected)
+    var after = exact.transfers()
+    # 33 windows, one predicate, one Float64 scan and one count each.
+    assert_equal(after[2] - before[2], 33 * 3)
+    assert_equal(after[1] - before[1], 33 * (40 + 8))
+    assert_equal(after[0], before[0])
+    assert_equal(exact.memory_info().live_reserved, live)
+    assert_true(exact.memory_info().peak_reserved <= live + 85)
+    var refused = ResidentFrame(frame, memory_limit_bytes=live + 84)
+    var launches = refused.transfers()[2]
+    with assert_raises(contains="budget"):
+        _ = refused.filter(keep).select(outputs)
+    assert_equal(refused.transfers()[2], launches)
+    with assert_raises(contains="Duplicate"):
+        _ = refused.select(
+            [x.max().alias("same"), col("id").sum().alias("same")]
+        )
+    assert_equal(refused.transfers()[2], launches)
+    assert_equal(refused.memory_info().live_reserved, live)
+    _check_extrema(
+        refused.select(outputs),
+        frame.lazy().select_exprs(outputs).collect(engine="cpu"),
+    )
+    var empty = ResidentFrame(frame.clear(), memory_limit_bytes=0)
+    _check_extrema(
+        empty.filter(keep).select(outputs),
+        frame.clear().lazy().select_exprs(outputs).collect(engine="cpu"),
+    )
+
+
+# requires: metal
+def test_resident_mixed_float64_numeric_text_and_pairs() raises:
+    from dataframe import StringColumn, cov
+    from dataframe_metal.resident import ResidentFrame
+    from std.testing import assert_raises
+
+    _ = require_metal()
+    var a = List[Int32]()
+    var b = List[Int32]()
+    var f = List[Float32]()
+    var d = List[Float64]()
+    var valid = List[Bool]()
+    var seen = List[Bool]()
+    var labels = List[String]()
+    for i in range(5006):
+        a.append(Int32(i % 19 - 7))
+        b.append(Int32(i % 19 + 2))
+        f.append(Float32(i % 9 - 3))
+        d.append(Float64(i % 113 - 11) * 0.125)
+        valid.append(i % 9 != 0)
+        seen.append(i % 13 != 3)
+        labels.append("ok" if i % 3 else "skip")
+    # Tied winners in different windows. Selected positions include nulls.
+    d[2180] = 500
+    d[4951] = 500
+    var frame = DataFrame(
+        [
+            Series("s", StringColumn(labels^, seen)),
+            Series("x", Column[Int32](a^, valid)),
+            Series("y", Column[Int32](b^)),
+            Series("f", Column[Float32](f^, seen)),
+            Series("d", Column[Float64](d^, valid)),
+        ]
+    ).slice(3, 5003)
+    var x = col("x")
+    var y = col("y")
+    var price = col("d")
+    var label = col("s")
+    var mixed: List[Expr] = [
+        price.arg_max().alias("winner"),
+        x.sum().alias("units"),
+        price.mean().alias("avg"),
+        col("f").min().alias("low"),
+        label.null_count().alias("unknown"),
+        price.sum(min_count=5004).alias("masked"),
+        price.null_count().alias("missing"),
+        price.max().alias("peak"),
+        (x + y).sum().alias("combined"),
+    ]
+    var keep = label.str().starts_with("ok")
+    var numeric = y > 3
+    var wanted = (
+        frame.lazy()
+        .filter(keep)
+        .filter(numeric)
+        .select_exprs(mixed)
+        .collect(engine="cpu")
+    )
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        assert_true(
+            snapshot.select(mixed).equals(
+                frame.lazy().select_exprs(mixed).collect(engine="cpu")
+            )
+        )
+        var actual = snapshot.filter(keep).select(
+            mixed, predicate=numeric.copy()
+        )
+        assert_true(actual.equals(wanted))
+        assert_true(
+            snapshot.filter(y > 90)
+            .select(mixed)
+            .equals(
+                frame.clear().lazy().select_exprs(mixed).collect(engine="cpu")
+            )
+        )
+        assert_equal(snapshot.memory_info().live_reserved, live)
+    var live = ResidentFrame(frame).memory_info().live_reserved
+    var limited = ResidentFrame(frame, memory_limit_bytes=live + 8192)
+    var before = limited.transfers()
+    var actual = limited.filter(keep).select(mixed, predicate=numeric.copy())
+    assert_true(actual.equals(wanted))
+    assert_true(limited.transfers()[2] - before[2] > 10)
+    var pairs: List[Expr] = [
+        price.sum().alias("amount"),
+        cov(x, y, ddof=0).alias("cov"),
+        price.arg_min().alias("min_row"),
+        label.count().alias("labels"),
+    ]
+    var selected = limited.filter(keep)
+    for phase in range(2):
+        if phase:
+            pairs.append(col("f").var(0).alias("variance"))
+        var reference = (
+            frame.lazy().filter(keep).select_exprs(pairs).collect(engine="cpu")
+        )
+        var got = selected.select(pairs)
+        assert_equal(got.columns(), reference.columns())
+        for name in got.columns():
+            if name == "cov" or name == "variance":
+                assert_true(
+                    abs(
+                        got.item(0, name).float64()
+                        - reference.item(0, name).float64()
+                    )
+                    < 1e-10
+                )
+            else:
+                assert_true(got.column(name).equals(reference.column(name)))
+    assert_equal(limited.memory_info().live_reserved, live)
+    assert_true(limited.memory_info().peak_reserved <= live + 8192)
+    var tiny = ResidentFrame(frame, memory_limit_bytes=live + 128)
+    var launches = tiny.transfers()[2]
+    with assert_raises(contains="budget"):
+        _ = tiny.filter(label.is_not_null()).select(mixed)
+    assert_equal(tiny.transfers()[2], launches)
+    assert_equal(tiny.memory_info().live_reserved, live)
