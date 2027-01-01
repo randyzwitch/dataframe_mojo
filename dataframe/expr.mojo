@@ -2482,17 +2482,22 @@ struct Expr(Copyable):
         last: String,
         descending: Bool,
         position: Int = 0,
+        quantile: Float64 = 0.5,
     ) -> Self:
         """`function` of this expression over each row's frame: the rows
         whose `key` lies between the edges `first` and `last` measured from
         the row's own key (see window_range.mojo for the edges and
         functions). The rows must be in order of `key` within each
         partition, nulls together at one end, as the SQL window frames
-        that use this arrange."""
+        that use this arrange. `position` is nth_value's row, or the delta
+        degrees of freedom of "std" and "var"; `quantile` is the fraction
+        of the quantile functions."""
         var result = self._binary(key, RANGE_FRAME)
         ref node = result._nodes[len(result._nodes) - 1]
         node.text = function
         node.text2 = first + ";" + last
+        if function.startswith("quantile"):
+            node.text2 += ";" + _float_bits(quantile)
         node.integer = Int64(position)
         node.min_count = Int(descending)
         return result^
@@ -4329,7 +4334,9 @@ struct Expr(Copyable):
     def quantile(
         self, quantile: Float64, interpolation: String = "linear"
     ) -> Self:
-        """Interpolation: nearest, lower, higher, midpoint, or linear. The
+        """Interpolation: nearest, lower, higher, midpoint, linear, or
+        equiprobable (the smallest value with at least the fraction
+        `quantile` of the values at or below it). The
         result is Float32 or Float16 for an input of that type, Float64 for
         other numbers."""
         return self._quantile(QUANTILE, quantile, interpolation)
