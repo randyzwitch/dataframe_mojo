@@ -113,6 +113,11 @@ def _gather[
                 for i in range(count):
                     if valid[i] and Int(values[i]) >= len(labels[]):
                         raise Error("Categorical code outside its dictionary")
+                    comptime if D == DType.uint32:
+                        if valid[i] and labels[].canonical:
+                            values[i] = (
+                                labels[].canonical[Int(values[i])].cast[D]()
+                            )
         comptime if D.is_floating_point():
             for i in range(count):
                 if valid[i]:

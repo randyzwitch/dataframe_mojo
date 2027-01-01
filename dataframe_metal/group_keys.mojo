@@ -108,7 +108,7 @@ def compile_group_keys(
                 if not dtype.has_dictionary():
                     return None
                 var labels = dtype.dictionary()
-                if labels[].grows or labels[].canonical:
+                if labels[].grows:
                     return None
             dtype = dtype.physical()
         if group_key_tag(dtype) < 0:

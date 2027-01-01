@@ -452,7 +452,12 @@ owners. Group on one to four Boolean, integer, Float16, Float32, Float64,
 temporal, Decimal32, Decimal64, categorical or enum columns. Each key keeps
 its logical dtype, including the time zone, decimal scale or dictionary.
 The grouping kernel treats both signs of zero as equal and emits one
-canonical NaN key. Only settled dictionaries with unique labels qualify.
+canonical NaN key. Categorical dictionaries must have stopped growing.
+Repeated labels form one group even when their stored codes differ. The
+result uses the first dictionary code for each label and keeps unused labels.
+Collecting the snapshot still returns its original codes. Each aliased key
+adds a length word and two codes per 64-bit word to the group metadata.
+The alias tables together may use up to 32 MiB across host and device.
 An out-of-range code in a selected group raises an error.
 
 Key equality uses the physical storage of the column. This does not
