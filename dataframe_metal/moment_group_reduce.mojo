@@ -9,10 +9,7 @@ from std.time import perf_counter_ns
 from std.math import sqrt
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.expr import VAR, STD, SUM, MEAN
-from .group_plan import GroupedComposition
-from .predicate_plan import PredicateComposition
 from .moment_plan import (
-    MomentOutput,
     MomentPlan,
     plan_moments,
     moment_output_sources,
@@ -24,10 +21,10 @@ from .moment_compatibility import (
     require_cpu_moment_compatibility,
     require_cpu_moment_precision,
 )
-from .group_layout import GROUP_VALUE_WORDS, GROUP_MOMENT_WORDS
+from .group_layout import GROUP_MOMENT_WORDS
 from .group_partials import GroupedPartials
 from .group_general_reduce import general_partials
-from .group_finish import finish_grouped
+from .group_finish import append_group_values, gather_group_keys
 from .group_output import group_order
 from .multi_plan import ReductionOutput
 from .accelerator.gpu.group_moments import (
@@ -54,25 +51,26 @@ def finish_grouped_moments_math(
 ) raises -> DataFrame:
     if not plan.grouped:
         raise Error("Grouped moment finishing requires grouped states")
-    return _finish_bound_grouped_moments(
-        plan.selected,
-        plan.grouped.value(),
-        plan.outputs,
-        frame,
-        partials,
-        cpu_compatible,
+    var order = group_order(partials.first)
+    var keys = gather_group_keys(
+        plan.grouped.value(), frame, order, Span(partials.first)
+    )
+    return finish_bound_grouped_moments(
+        plan, partials, order, keys^, cpu_compatible
     )
 
 
-def _finish_bound_grouped_moments(
-    selected: PredicateComposition,
-    group_binding: GroupedComposition,
-    outputs: List[MomentOutput],
-    frame: DataFrame,
+def finish_bound_grouped_moments(
+    plan: MomentPlan,
     partials: GroupedPartials,
+    order: List[Int],
+    var keys: List[Series],
     cpu_compatible: Bool,
 ) raises -> DataFrame:
-    var grouped = group_binding.copy()
+    """Finish ordered key columns from a host frame or a resident key gather."""
+    ref selected = plan.selected
+    ref outputs = plan.outputs
+    var grouped = plan.grouped.value().copy()
     var nf = len(grouped.selected.bundle.fields)
     var capacity = len(partials.first)
     var blocks = partials.blocks
@@ -101,33 +99,23 @@ def _finish_bound_grouped_moments(
             )
             if output.field >= 0 and (output.op == SUM or output.op == MEAN):
                 grouped.selected.bundle.fields[output.field].needs_sum = True
-    # Key ordering and row counts need no per-value state. Moment-only and
-    # moment-plus-LEN queries avoid both compaction and ordinary decoding.
-    var ordinary_states = List[UInt32]()
-    if ordinary_fields:
-        ordinary_states = List[UInt32](
-            length=entries * GROUP_VALUE_WORDS, fill=0
-        )
-        for entry in range(entries):
-            for word in range(GROUP_VALUE_WORDS):
-                ordinary_states[
-                    entry * GROUP_VALUE_WORDS + word
-                ] = partials.states[entry * GROUP_MOMENT_WORDS + word]
-    else:
+    # The ordinary state is the prefix of every moment record. Decode
+    # it in place without a second capacity-sized copy of the hash table.
+    if not ordinary_fields:
         grouped.selected.bundle.fields.clear()
-    var ordinary = finish_grouped(
+    append_group_values[GROUP_MOMENT_WORDS](
+        keys,
         grouped,
-        frame,
+        Span(order),
         blocks,
-        partials.first,
-        partials.rows,
-        ordinary_states,
+        Span(partials.rows),
+        Span(partials.states),
         partials.extrema,
     )
+    var ordinary = DataFrame(keys^)
     var columns = List[Series]()
     for name in grouped.keys.names:
-        columns.append(ordinary.column(name).copy())
-    var order = group_order(partials.first)
+        columns.append(ordinary.column(name))
     var sources = moment_output_sources(outputs)
     var shared = List[Bool](length=len(outputs), fill=False)
     for i in range(len(sources)):

@@ -402,3 +402,162 @@ def test_metal_resident_grouped_dictionary_boundaries() raises:
     assert_equal(invalid.memory_info().live_reserved, live)
     var kept = invalid.filter(col("v") < 3).group_by("k").agg(col("v").sum())
     assert_equal(kept.height(), 2)
+
+
+# requires: metal
+def test_metal_resident_grouped_moments_reuse_scan() raises:
+    from dataframe import DataType
+
+    var data = _group_input()
+    var key = Series(
+        "when", Column[Int64](List[Int64](length=data.height(), fill=7))
+    ).with_dtype(DataType.datetime("us", "UTC"))
+    var frame = data.with_column(key^)
+    var keys: List[String] = ["when", "key"]
+    var x = col("x")
+    var f = col("f")
+    var keep = col("wide") > 0
+    var fields: List[Expr] = [
+        f.var(0).alias("population"),
+        x.null_count().alias("missing"),
+        x.std(1).alias("sample_sd"),
+        f.sum().alias("sum"),
+        f.std(0).alias("sd"),
+        x.min().alias("first"),
+        f.var(0).alias("again"),
+        x.var(1).alias("sample"),
+        x.len().alias("rows"),
+        col("wide").max().alias("largest"),
+    ]
+    for mapped in [False, True]:
+        var snapshot = ResidentFrame(frame, map_input=mapped)
+        var live = snapshot.memory_info().live_reserved
+        for drop in [False, True]:
+            var expected = (
+                frame.lazy()
+                .filter(keep)
+                .group_by(keys, maintain_order=True, drop_null_keys=drop)
+                .agg(fields)
+                .collect(engine="cpu")
+            )
+            var grouped = snapshot.filter(keep).group_by(
+                keys, maintain_order=True, drop_null_keys=drop
+            )
+            var before = snapshot.transfers()
+            var actual = grouped.agg(fields)
+            var after = snapshot.transfers()
+            # Table initialization, the group scan, an Int64 extrema
+            # resolver and two gathers. Aliases need no separate launches.
+            assert_equal(after[2] - before[2], 5)
+            assert_true(after[0] - before[0] < 4096)
+            assert_equal(actual.columns(), expected.columns())
+            assert_equal(actual.height(), expected.height())
+            for name in actual.columns():
+                if name in ["population", "sample_sd", "sd", "again", "sample"]:
+                    for row in range(actual.height()):
+                        # The Float32 measure and key share a validity mask.
+                        # The null-key group has no valid Float32 values.
+                        var missing = expected.item(row, name).is_null()
+                        assert_equal(actual.item(row, name).is_null(), missing)
+                        if missing:
+                            continue
+                        assert_true(
+                            abs(
+                                actual.item(row, name).float64()
+                                - expected.item(row, name).float64()
+                            )
+                            < 1e-10
+                        )
+                else:
+                    assert_true(
+                        actual.column(name).equals(expected.column(name)), name
+                    )
+            assert_equal(snapshot.memory_info().live_reserved, live)
+        var none = snapshot.filter(x > 200).group_by(keys).agg(fields)
+        assert_true(
+            none.equals(
+                frame.clear()
+                .lazy()
+                .group_by(keys)
+                .agg(fields)
+                .collect(engine="cpu")
+            )
+        )
+    var empty = ResidentFrame(frame.clear(), memory_limit_bytes=0)
+    assert_true(
+        empty.group_by(keys)
+        .agg(fields)
+        .equals(
+            frame.clear()
+            .lazy()
+            .group_by(keys)
+            .agg(fields)
+            .collect(engine="cpu")
+        )
+    )
+    assert_equal(empty.transfers()[2], 0)
+
+
+# requires: metal
+def test_metal_resident_grouped_moment_limits_and_faults() raises:
+    var frame = DataFrame(
+        [
+            Series("key", Column[UInt16]([4, 4, 1, 1, 2, 3, 3])),
+            Series(
+                "v",
+                Column[Int64](
+                    [2, 6, 1, 7, 17, 0, 0],
+                    [True, True, True, True, True, False, False],
+                ),
+            ),
+        ]
+    )
+    var v = col("v")
+    var fields: List[Expr] = [
+        v.std(0).alias("sd"),
+        v.var(1).alias("sample"),
+        v.var(0).alias("pop"),
+        v.len().alias("rows"),
+    ]
+    var snapshot = ResidentFrame(frame)
+    var live = snapshot.memory_info().live_reserved
+    var expected = (
+        frame.lazy()
+        .group_by("key", maintain_order=True)
+        .agg(fields)
+        .collect(engine="cpu")
+    )
+    var got = snapshot.group_by("key", maintain_order=True).agg(fields)
+    assert_true(got.equals(expected))
+    assert_equal(got.item(0, "sd").float64(), Float64(2))
+    assert_equal(got.item(0, "sample").float64(), Float64(8))
+    assert_true(got.item(2, "sample").is_null())
+    assert_true(got.item(3, "pop").is_null())
+    var peak = snapshot.memory_info().peak_reserved
+    var exact = ResidentFrame(frame, memory_limit_bytes=peak)
+    assert_true(
+        exact.group_by("key", maintain_order=True).agg(fields).equals(expected)
+    )
+    var short = ResidentFrame(frame, memory_limit_bytes=peak - 1)
+    var launches = short.transfers()[2]
+    with assert_raises(contains="budget"):
+        _ = short.group_by("key").agg(fields)
+    assert_equal(short.transfers()[2], launches)
+    assert_equal(short.memory_info().live_reserved, live)
+    assert_equal(short.group_by("key").agg(v.sum()).height(), 4)
+    var offset = Int64(1) << 54
+    var unstable = ResidentFrame(
+        DataFrame(
+            [
+                Series("k", Column[Int32]([1, 1, 1])),
+                Series("v", Column[Int64]([offset, offset + 1, offset + 2])),
+            ]
+        )
+    )
+    var retained = unstable.memory_info().live_reserved
+    with assert_raises(contains="CPU adjudication"):
+        _ = unstable.group_by("k").agg(v.var(0))
+    assert_equal(unstable.memory_info().live_reserved, retained)
+    assert_equal(
+        unstable.group_by("k").agg(v.count()).item(0, "v").int64(), Int64(3)
+    )
