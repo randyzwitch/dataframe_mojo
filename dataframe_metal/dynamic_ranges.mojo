@@ -21,6 +21,7 @@ from .accelerator.faults import data_fault
 from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from dataframe.kernels.temporal import Truncation
+from dataframe.kernels.binary import _validity_bytes
 from dataframe.time.temporal import parse_interval, zone_of
 from dataframe.time.timezone import TimeZone
 from dataframe.time.windows import (
@@ -111,6 +112,15 @@ def _range_fields(
                 top.op
                 not in [SUM, MEAN, MIN, MAX, ANY, ALL, COUNT, NULL_COUNT, LEN]
                 or values.is_chunked()
+            ):
+                return False
+        elif top.op in [COUNT, NULL_COUNT, LEN]:
+            var dtype = values.dtype()
+            if not (
+                dtype.is_numeric()
+                or dtype.is_temporal()
+                or dtype == DataType.STRING
+                or dtype.is_binary()
             ):
                 return False
         elif top.op not in [SUM, MIN, MAX, ARG_MIN, ARG_MAX, MEAN] or (
@@ -529,21 +539,36 @@ def execute_dynamic_ranges(
         times.context_ns = Int(perf_counter_ns()) - started
     var live, _, budget = scope.info()
     ref pairs = plan.pairs
-    var boolean_counts = Dict[String, List[Int64]]()
+    var packed_counts = Dict[String, List[Int64]]()
     for expr in region._plan._nodes[1].exprs:
         ref field = expr._nodes[0].text
-        if field in boolean_counts:
-            columns.append(_bool_result(expr, pairs, boolean_counts[field]))
-            continue
+        ref top = expr._nodes[1]
         var source = frame.column(field)
+        var validity_only = source.dtype() != DataType.BOOL and top.op in [
+            COUNT,
+            NULL_COUNT,
+            LEN,
+        ]
+        var packed = validity_only or source.dtype() == DataType.BOOL
+        if packed and field in packed_counts:
+            columns.append(_bool_result(expr, pairs, packed_counts[field]))
+            continue
+        if validity_only:
+            # Keep payloads off the device. Even the stable sort below
+            # only permutes the packed validity of an ungrouped measure.
+            var mask = _validity_bytes(source, len(source))
+            source = Series(
+                field,
+                BoolColumn(
+                    values=mask^, bits=List[UInt8](), length=len(source)
+                ),
+            )
         if plan.order:
             source = source.take(plan.order)
         var logical = source.dtype()
-        var packed = logical == DataType.BOOL
         var wide = not packed and logical != DataType.INT32
         if logical.is_temporal():
             source = source.with_dtype(DataType.INT64)
-        ref top = expr._nodes[1]
         var valid = List[Bool](capacity=rows)
         var integers = List[Int64]()
         var means = List[Float64]()
@@ -696,7 +721,9 @@ def execute_dynamic_ranges(
                     position = 0
                 elif packed:
                     integers.append(value)
-                    integers.append(count)
+                    # On a validity bitmap the true count is the
+                    # non-null count of the original measure.
+                    integers.append(value if validity_only else count)
                 elif top.op == SUM:
                     valid.append(count >= Int64(top.min_count))
                     integers.append(value)
@@ -717,7 +744,7 @@ def execute_dynamic_ranges(
             times.finish_ns += Int(perf_counter_ns()) - started
         if packed:
             columns.append(_bool_result(expr, pairs, integers))
-            boolean_counts[field] = integers^
+            packed_counts[field] = integers^
         elif arg:
             columns.append(
                 Series(expr._name, Column[UInt32](positions^, valid))

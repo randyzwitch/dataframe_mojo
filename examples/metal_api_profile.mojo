@@ -2542,6 +2542,22 @@ def check_partitions() raises -> Int:
         .group_by_dynamic("t", "2d")
         .agg(col("amount").arg_max()),
     )
+    fails += check(
+        "rolling_null_count",
+        observations.lazy().select(x.null_count().rolling("t", "2d")),
+    )
+    fails += check(
+        "dynamic_valid_counts",
+        wide_windows.lazy()
+        .group_by_dynamic("t", "2d")
+        .agg(
+            [
+                col("amount").count().alias("valid"),
+                col("amount").len().alias("rows"),
+                col("amount").null_count().alias("missing"),
+            ]
+        ),
+    )
     var bool_windows = DataFrame(
         [
             observations.column("t"),
