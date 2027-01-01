@@ -170,8 +170,17 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
             values.dtype()
             not in [DataType.INT32, DataType.BOOL, DataType.INT64]
             and not (
-                expr._nodes[1].op in [MIN, MAX, ARG_MIN, ARG_MAX]
-                and values.dtype().is_temporal()
+                (
+                    expr._nodes[1].op in [MIN, MAX, ARG_MIN, ARG_MAX]
+                    and values.dtype().is_temporal()
+                )
+                or (
+                    expr._nodes[1].op in [COUNT, NULL_COUNT, LEN]
+                    and (
+                        values.dtype().is_numeric()
+                        or values.dtype().is_temporal()
+                    )
+                )
             )
         ):
             return None
@@ -412,7 +421,7 @@ def _plan_direct_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
                     var op = expr._nodes[1].op
                     if (
                         kind in [DataType.BOOL, DataType.INT64]
-                        or op in [ARG_MIN, ARG_MAX]
+                        or op in [ARG_MIN, ARG_MAX, COUNT, NULL_COUNT, LEN]
                         or (op in [MIN, MAX] and kind.is_temporal())
                     ):
                         range_measure = True
