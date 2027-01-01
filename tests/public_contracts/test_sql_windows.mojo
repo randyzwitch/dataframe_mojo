@@ -859,14 +859,8 @@ def test_window_forms_not_supported_yet_are_named() raises:
         "SELECT sum(v) OVER (ORDER BY v RANGE BETWEEN v PRECEDING AND"
         " CURRENT ROW) FROM t",
         46,
-        "a RANGE frame offset other than a number or INTERVAL literal is"
-        " not supported yet",
-    )
-    _fails(
-        "SELECT sum(v) OVER (ORDER BY v GROUPS BETWEEN 1.5 PRECEDING AND"
-        " CURRENT ROW) FROM t",
-        47,
-        "a frame's offset must be a whole number",
+        "a frame offset that reads a column (a different offset for each"
+        " row) is not supported yet",
     )
     _fails(
         "SELECT product(v) OVER (ORDER BY id) FROM t",
@@ -899,5 +893,32 @@ def test_window_forms_not_supported_yet_are_named() raises:
         "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN id PRECEDING AND"
         " CURRENT ROW) FROM t",
         46,
-        "a frame's offset must be a whole number",
+        "a frame offset that reads a column (a different offset for each"
+        " row) is not supported yet",
+    )
+
+
+def test_frame_offsets_from_constant_expressions() raises:
+    # A fraction of rows or groups rounds to the nearest whole number.
+    _gives(
+        "SELECT id, sum(v) OVER (ORDER BY id ROWS BETWEEN 1 + 1 PRECEDING AND"
+        " CURRENT ROW) AS a, count(*) OVER (ORDER BY id ROWS BETWEEN 0.5"
+        " PRECEDING AND CURRENT ROW) AS b, sum(v) OVER (ORDER BY v RANGE"
+        " BETWEEN 2 * 5 PRECEDING AND CURRENT ROW) AS c, count(*) OVER (ORDER"
+        " BY g GROUPS BETWEEN 1.5 PRECEDING AND CURRENT ROW) AS d FROM t"
+        " ORDER BY id",
+        "id,a,b,c,d / 1,10,1,22,3 / 2,30,2,50,3 / 3,50,2,50,3 / 4,40,2,,5 /"
+        " 5,25,2,5,5 / 6,12,2,12,6",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 0 - 1 PRECEDING AND"
+        " CURRENT ROW) FROM t",
+        46,
+        "a frame's offset cannot be negative",
+    )
+    _fails(
+        "SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN NULL PRECEDING AND"
+        " CURRENT ROW) FROM t",
+        46,
+        "a frame's offset cannot be NULL",
     )
