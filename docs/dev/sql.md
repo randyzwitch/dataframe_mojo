@@ -184,8 +184,13 @@ joins. Two tables are paired row by row only when no equality connects them.
   and is planned the same way against the groups. A subquery inside a
   subquery may read the outermost query too, at any depth: the outer rows
   are numbered and paired with the middle query's rows, and the inner
-  subquery reads each pair as it would read one row. Some shapes have no
-  such plan yet and [raise an error](#subqueries-that-read-the-outer-query).
+  subquery reads each pair as it would read one row. A subquery tied to the
+  outer query by equalities alone may have `LIMIT`, `OFFSET`, windows,
+  `QUALIFY` and `DISTINCT ON`, which apply to the rows of each outer row:
+  it is computed once for every value of the compared columns, which join
+  its windows' partitions, its groups and its `DISTINCT ON`, and the first
+  rows of each value are kept by number. Some shapes have no such plan yet
+  and [raise an error](#subqueries-that-read-the-outer-query).
 
 ### Set operations, ORDER BY and LIMIT
 
@@ -331,13 +336,16 @@ Tracked in [#1902](https://github.com/randyzwitch/dataframe_mojo/issues/1902).
 - After `GROUP BY`, a subquery with an aggregate of the outer query's
   columns, as `(SELECT count(*) FROM u WHERE u.i < max(t.i))`. Reading the
   grouping keys works.
-- `EXISTS` whose subquery has `OFFSET`, `GROUP BY ALL` or grouping sets.
-- `IN` or `ANY`/`ALL` whose subquery has `LIMIT`, `OFFSET`, `GROUP BY` or
-  `HAVING`. One aggregate without those works.
-- A subquery with window functions, `QUALIFY` or `DISTINCT ON`, and one
-  without `FROM` that has `GROUP BY`, `HAVING`, `LIMIT` or an aggregate.
-- A value subquery with `GROUP BY ALL` or grouping sets, with a `LIMIT`
-  other than 1, or whose `GROUP BY` or `ORDER BY` reads the outer query, or
+- A subquery with `GROUP BY ALL` or grouping sets.
+- `LIMIT`, `OFFSET`, window functions, `QUALIFY` or `DISTINCT ON` in a
+  subquery tied to the outer query other than by equalities alone (in
+  `WHERE`, between its own columns and the outer query's), or whose windows
+  read the outer query. With equalities alone they work: they apply to the
+  rows of each outer row apart, and so do `GROUP BY` and `HAVING` under `IN`
+  and `ANY`/`ALL`.
+- A subquery without `FROM` that has `GROUP BY`, `HAVING`, `LIMIT` or an
+  aggregate.
+- A value subquery whose `GROUP BY` or `ORDER BY` reads the outer query, or
   whose `HAVING` does with `GROUP BY`.
 - A value subquery that compares the outer query other than by `=`, or
   selects its columns, and also has `GROUP BY`, `HAVING` or `LIMIT`.

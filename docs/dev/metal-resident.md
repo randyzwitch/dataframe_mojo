@@ -121,8 +121,9 @@ serve as numeric ranking keys or arithmetic operands.
 
 A single `select` can summarize up to four Float64 columns with direct
 `sum`, `mean`, `min`, `max`, `nan_min`, `nan_max`, `arg_min`, `arg_max`,
-`count`, `len` and `null_count` expressions. Use a separate select for
-other measurement types. Positions refer to the filtered result and
+`count`, `len` and `null_count` expressions. These can share one result with
+Int32, Int64 and Float32 summaries, supported covariance and correlation
+pairs, and direct counts on any snapshot field. Positions refer to the filtered result and
 include selected null rows. Equal extrema keep the first position.
 
 ```mojo
@@ -132,8 +133,21 @@ var stats = snapshot.filter(col("units") > 0).select(
 )
 ```
 
-Metal shares a packed selection across fields and sends back partial
-results for at most 128 rows each. The largest partial uses five
+For example, a single call can return both a price and a unit count.
+
+```mojo
+var report = snapshot.filter(col("units") > 0).select([
+    price.mean().alias("mean_price"),
+    col("units").sum().alias("units_sold"),
+    price.null_count().alias("missing_prices"),
+])
+```
+
+Metal computes each selection once per window. Float64 fields, direct
+counts and pairs can share a packed selection. If the query also needs
+the ordinary numeric grid, each consumer reads the same UInt32 flags.
+The window budget covers the selection and the largest sequential
+consumer. Float64 returns partial results for at most 128 rows each. The largest partial uses five
 64-bit words on the device and five on the host. Windows shrink to fit
 the remaining budget. No measurement column is downloaded.
 
@@ -347,6 +361,17 @@ but cannot be a numeric measure itself.
 
 Both forms also accept a supported numeric `predicate` on a summary-compatible column. A single
 sum with a range on the same column retains the specialized sum kernel.
+When the full set of partial sums would exceed the memory limit, this
+kernel reuses the same device columns in windows. A single 256-row block
+needs 41 bytes of scratch for Int32 or Int64 and 25 bytes for Float32,
+including host staging. The final result applies the minimum valid count
+and the Int64 range check across all windows.
+
+Multi-field numeric summaries also use smaller windows when needed,
+including with a filter on a separate numeric column. The field grid
+evaluates the numeric predicate directly and carries the accumulated
+counts, extrema, sums and moment data across windows.
+
 General summaries upload query metadata and read partials for host finishing.
 They reuse the device columns. If precision checks require CPU evaluation,
 the snapshot raises an error. Use the original frame for CPU evaluation.
@@ -404,6 +429,39 @@ counts and the selected positions. Filtering uses windows of up to
 Positions refer to the original snapshot, even after several windows or
 filters. The final host list can still contain one index per source row.
 Calling this method without predicates returns all positions on the host.
+
+## Grouping retained columns
+
+Use `group_by` followed by `agg` to summarize a snapshot without collecting
+the filtered rows. For example, with Int32 columns named `store` and
+`units` and an Int64 column named `sales`, run
+
+```mojo
+var by_store = snapshot.filter(col("units") > 0).group_by(
+    "store", maintain_order=True
+)
+var result = by_store.agg([
+    col("sales").sum().alias("total"),
+    col("sales").null_count().alias("missing"),
+    col("units").len().alias("rows"),
+])
+```
+
+A grouped view retains the original device columns and any mapped input
+owners. It supports one to four Int32, Int64 or Boolean keys. The numeric
+group planner accepts up to four distinct Int32, Int64 or Float32 measures.
+Use supported numeric filters, sums, means, extrema, counts, null counts
+and lengths. Null keys form groups unless `drop_null_keys=True`. The
+result follows first occurrence when `maintain_order=True`.
+
+Metal scans the retained buffers, starting with room for 256 groups.
+On capacity exhaustion it doubles the table and retries up to 65,536
+groups. The query uploads program metadata, reads table partials for host
+finishing and sends the ordered first-row positions back for key gathering.
+It never uploads the input columns again. Budget for the hash table and its
+readback as well as the snapshot. Insufficient space, unsupported plans,
+excess cardinality and uncertain floating-point accumulation raise errors.
+The snapshot cannot replay input rows on CPU.
 
 ## Correlation and covariance
 

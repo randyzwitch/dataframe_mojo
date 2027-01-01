@@ -196,3 +196,91 @@ def regex_program_bytes(
     except:
         pass
     return List[UInt8]()
+
+
+def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
+    """Lower exact literals or a repeated choice of equal-width literals."""
+    from regex_mojo.syntax import (
+        NODE_LITERAL,
+        NODE_CONCAT,
+        NODE_GROUP,
+        NODE_ALTERNATE,
+    )
+    from unicode_mojo.utf8 import unsafe_append_codepoint
+
+    if pattern.byte_length() > 256:
+        return List[UInt8]()
+    try:
+        var tree = parse(pattern)
+        # Only ignore captures for whole-match predicates. An alternation
+        # must be the complete body of an exact, positive repetition.
+        var root = tree.root
+        while tree.kind[root] == NODE_GROUP:
+            root = tree.kid(root, 0)
+        var choice = -1
+        var copies = tree.a[root]
+        if (
+            tree.kind[root] == NODE_REPEAT
+            and copies > 0
+            and copies == tree.b[root]
+        ):
+            var body = tree.kid(root, 0)
+            while tree.kind[body] == NODE_GROUP:
+                body = tree.kid(body, 0)
+            if tree.kind[body] == NODE_ALTERNATE:
+                choice = body
+        # Children precede parents. Bound every intermediate, including
+        # nested repeats, before duplicating its bytes.
+        var parts = List[List[UInt8]]()
+        for node in range(len(tree.kind)):
+            var kind = tree.kind[node]
+            var part = List[UInt8]()
+            if node == choice:
+                var branches = tree.count[node]
+                var width = len(parts[tree.kid(node, 0)])
+                if (
+                    not width
+                    or branches < 2
+                    or branches > 16
+                    or copies > 256 // width
+                    or branches > 252 // width
+                ):
+                    return List[UInt8]()
+                # No valid compiled program has zero instructions. This
+                # header uses the other bytes for count, width and repeat.
+                var table: List[UInt8] = [
+                    0,
+                    UInt8(branches),
+                    UInt8(width - 1),
+                    UInt8(copies - 1),
+                ]
+                for i in range(branches):
+                    ref arm = parts[tree.kid(node, i)]
+                    if len(arm) != width:
+                        return List[UInt8]()
+                    table.extend(arm.copy())
+                alternatives = True
+                return table^
+            if kind == NODE_LITERAL:
+                unsafe_append_codepoint(part, tree.a[node])
+            elif kind == NODE_REPEAT:
+                var count = tree.a[node]
+                if count < 1 or count != tree.b[node]:
+                    return List[UInt8]()
+                ref child = parts[tree.kid(node, 0)]
+                if not child or count > 256 // len(child):
+                    return List[UInt8]()
+                for _ in range(count):
+                    part.extend(child.copy())
+            elif kind == NODE_GROUP or kind == NODE_CONCAT:
+                for i in range(tree.count[node]):
+                    ref segment = parts[tree.kid(node, i)]
+                    if len(part) + len(segment) > 256:
+                        return List[UInt8]()
+                    part.extend(segment.copy())
+            else:
+                return List[UInt8]()
+            parts.append(part^)
+        return parts[tree.root].copy()
+    except:
+        return List[UInt8]()

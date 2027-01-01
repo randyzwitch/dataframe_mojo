@@ -873,3 +873,184 @@ def test_grouped_float_bins_preserve_proven_sums_and_replay_boundary() raises:
     for flags in [UInt32(1), 2, 4, 6]:
         with assert_raises(contains=GROUP_NONFINITE_FLOAT):
             _ = _finish_group_float(empty, 1, 0, 52, flags)
+
+
+# requires: metal
+def test_metal_direct_group_spills_source_positions_under_budget() raises:
+    from std.memory import ArcPointer
+    from std.testing import assert_raises
+    from dataframe.execution_observation import DeviceObservation
+    from dataframe_metal.handoff import execute_timed
+    from dataframe_metal.metal import MetalRuntime
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    # The full owners exceed the budget. Keys differ only in high bits
+    # and validity. Every group recurs in several input pages.
+    var groups = List[Int64]()
+    var present = List[Bool]()
+    var amounts = List[Int64]()
+    var valid = List[Bool]()
+    for i in range(9000):
+        groups.append(Int64(212 - i % 213) << 39)
+        present.append(i % 37 != 1)
+        amounts.append((Int64(i % 5 - 2) << 39) + Int64(i))
+        valid.append(i % 213 != 17 and i % 19 != 0)
+    var input = DataFrame(
+        [
+            Series("g", Column[Int64](groups^, present)),
+            Series("v", Column[Int64](amounts^, valid)),
+        ]
+    ).slice(5, 1901)
+    var q = (
+        input.lazy()
+        .group_by("g", maintain_order=True)
+        .agg(
+            [
+                col("v").min().alias("low"),
+                col("v").max().alias("high"),
+                col("v").sum(min_count=1).alias("total"),
+                col("v").len().alias("rows"),
+                col("v").count().alias("valid"),
+                col("v").null_count().alias("missing"),
+            ]
+        )
+    )
+    var expected = q.collect(engine="cpu", streaming=False, optimize=False)
+    var obs = ArcPointer(DeviceObservation())
+    q._plan._device_observation = obs
+    q._plan._device_memory_limit = 8192
+    var result, times = execute_timed(q)
+    assert_true(result.equals(expected))
+    assert_equal(result.height(), 214)
+    assert_true(times.group_spill_bytes >= 4 * input.height())
+    assert_equal(times.join_spill_bytes, 0)
+    assert_true(obs[].peak_reserved_bytes.load() <= 8192)
+    assert_true(obs[].completed_launches.load() > 0)
+    assert_equal(obs[].completed_launches.load(), obs[].launches.load())
+    var answer, report = q.profile(
+        accelerator=MetalRuntime(memory_limit_bytes=8192),
+        streaming=False,
+        optimize=False,
+    )
+    assert_true(answer.equals(expected))
+    var last = report.height() - 1
+    assert_equal(report.item(last, "result_device").string(), "metal")
+    assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    q._plan._device_memory_limit = 1
+    with assert_raises(contains="memory budget"):
+        _ = execute_timed(q)
+
+
+# requires: metal
+def test_metal_direct_group_beyond_one_table_in_input_order() raises:
+    from dataframe_metal.group_layout import GENERAL_GROUP_LIMIT
+    from dataframe_metal.handoff import execute_timed
+    from tests.support.metal_outcomes import require_metal
+
+    _ = require_metal()
+    var n = GENERAL_GROUP_LIMIT + 1
+    var labels = List[Int32](capacity=n)
+    for i in range(n):
+        labels.append(Int32(n - i))
+    var input = DataFrame(
+        [
+            Series("k", Column[Int32](labels^)),
+            Series("v", Column[Int32](List[Int32](length=n, fill=-3))),
+        ]
+    )
+    var query = (
+        input.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").sum().alias("s"),
+                col("v").count().alias("n"),
+            ]
+        )
+    )
+    var expected = query.collect(engine="cpu", streaming=False, optimize=False)
+    query._plan._device_memory_limit = 1048576
+    var result, times = execute_timed(query)
+    assert_true(result.equals(expected))
+    assert_equal(result.height(), n)
+    assert_true(times.group_spill_bytes >= 4 * n)
+    assert_equal(result.item(0, "k").int32(), Int32(n))
+    assert_equal(result.item(n - 1, "k").int32(), Int32(1))
+
+
+# requires: metal
+def test_metal_grouped_null_counts_share_selected_validity() raises:
+    from dataframe_metal.handoff import execute_timed, region_key
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    var input = DataFrame(
+        [
+            Series(
+                "k",
+                Column[Int32](
+                    [4, 0, 4, 9, 9, 0, 4, 4],
+                    [True, False, True, True, True, False, True, True],
+                ),
+            ),
+            Series("keep", Column[Int32]([1, 1, 0, 0, 1, 1, 1, 1])),
+            Series(
+                "v",
+                Column[Int64](
+                    [1, 7, 0, 4, 0, 2, 9, 1],
+                    [True, False, False, True, False, True, True, False],
+                ),
+            ),
+        ]
+    )
+    var grouped = (
+        input.lazy().filter(col("keep") > 0).group_by("k", maintain_order=True)
+    )
+    var outputs: List[Expr] = [
+        col("v").null_count().alias("missing"),
+        col("v").count().alias("valid"),
+        col("v").len().alias("n"),
+        col("v").null_count().alias("again"),
+        col("v").sum(min_count=1).alias("s"),
+    ]
+    var q = grouped.agg(outputs)
+    var planned = plan_grouped(q)
+    assert_true(Bool(planned))
+    assert_equal(len(planned.value().selected.bundle.fields), 1)
+    var count = plan_grouped(grouped.agg(col("v").count()))
+    var nulls = grouped.agg(col("v").null_count())
+    var missing = plan_grouped(nulls)
+    assert_true(grouped_key(count.value()) != grouped_key(missing.value()))
+    assert_true(":null_count" in region_key(q))
+    assert_true("logical_reductions" not in region_key(q))
+    var expected = q.collect(engine="cpu")
+    for mapped in [False, True]:
+        var actual = execute_timed(q, mapped)[0].copy()
+        assert_true(actual.equals(expected))
+        assert_equal(actual.item(0, "missing").int64(), Int64(1))
+        assert_equal(actual.item(0, "n").int64(), Int64(3))
+        assert_equal(actual.item(1, "valid").int64(), Int64(1))
+        assert_equal(actual.item(2, "valid").int64(), Int64(0))
+        assert_equal(actual.item(2, "missing").int64(), Int64(1))
+        assert_true(actual.item(2, "s").is_null())
+    for query in [
+        q.copy(),
+        nulls.copy(),
+        grouped.agg((col("v") + 1).null_count().alias("derived")),
+        input.lazy()
+        .group_by("k", maintain_order=True)
+        .agg(
+            [
+                col("v").var(0).alias("variance"),
+                col("v").null_count().alias("missing"),
+            ]
+        ),
+    ]:
+        var answer, report = query.profile(accelerator=runtime, streaming=False)
+        assert_true(answer.equals(query.collect(engine="cpu", streaming=False)))
+        var last = report.height() - 1
+        assert_equal(report.item(last, "result_device").string(), "metal")
+        assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
+    var empty = input.clear().lazy().group_by("k").agg(outputs)
+    assert_true(execute_timed(empty)[0].equals(empty.collect(engine="cpu")))

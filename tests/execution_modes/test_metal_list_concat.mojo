@@ -42,7 +42,20 @@ def test_metal_list_concat_slices_and_nulls() raises:
     )
     # A null list is one null child. It must not null the parent or
     # splice the other operand into a flat result.
-    for expr in [list("x", "y"), list("x"), list("a", "b", "a")]:
+    var nested = frame.lazy().select(list("x", "y").alias("nested"))
+    var packed = execute_list_concat(nested, False)[0].copy()
+    assert_true(packed.equals(nested.collect(engine="cpu")))
+    var outer = packed.column("nested").list_column()
+    assert_true(outer.null_count() == 0)
+    var inner = outer.child().list_column()
+    assert_true(len(inner) == 6 and inner.null_count() == 2)
+    assert_true(inner._valid(1) and inner._start(1) == inner._end(1))
+    assert_false(inner._valid(3))
+    assert_false(inner._valid(4))
+    assert_true(inner.child().null_count() == 1)
+    assert_false(plan_list_concat(frame.lazy().select(list("x", "a"))))
+    assert_false(plan_list_concat(frame.lazy().select(list("a", "x"))))
+    for expr in [list("x"), list("a", "b", "a")]:
         var unsupported = frame.lazy().select(expr.alias("packed"))
         assert_false(plan_list_concat(unsupported))
         var fallback, report = unsupported.profile(accelerator=runtime)
@@ -63,6 +76,9 @@ def test_metal_list_concat_slices_and_nulls() raises:
         list(col("a"), col("b")),
         list("b", "a"),
         list("a", "a"),
+        list("x", "y"),
+        list([col("y"), col("x")]),
+        list(col("x"), col("x")),
         concat_list([col("x"), col("a")]),
     ]:
         var query = frame.lazy().select(expr.alias("joined"))
@@ -120,6 +136,14 @@ def test_metal_list_concat_empty_and_declines() raises:
             Series("x", Column[Int32]([1, 2])),
         ]
     )
+    for empty_lists in [half.copy(), half.clear()]:
+        var duplicated = empty_lists.lazy().select(list("xs", "xs"))
+        assert_true(plan_list_concat(duplicated))
+        assert_true(
+            execute_list_concat(duplicated)[0].equals(
+                duplicated.collect(engine="cpu")
+            )
+        )
     for expr in [
         concat_list([col("xs"), col("x")]),
         concat_list([col("x"), col("xs")]),

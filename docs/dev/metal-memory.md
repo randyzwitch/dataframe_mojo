@@ -387,9 +387,18 @@ an exact label lookup for that pair. The lookup charges the UTF-8 byte
 length plus 32 bytes per distinct label against a 32 MiB allowance.
 This limits bytes and cardinality. The allocator and hash table can use
 additional host memory. Exceeding the allowance requests CPU replay.
-Materialized joins encode both inputs as nullable Int32 IDs, so the
-host arrays scale with the combined row count. Match tickets and
-payload gathers can be much larger when keys repeat.
+The whole-input route uses nullable Int32 IDs for both inputs. With
+a finite device budget, [windowed joins](#duplicate-key-joins) use the
+same label allowance per String field. Each field has its own lookup.
+When the build fits, its labels define the lookup once. When both sides
+are sliced, each probe slice defines a fresh lookup for all build slices
+it visits. The other side can only look up IDs. Labels absent from the
+lookup receive a reserved ID that cannot match the defining side.
+
+The windowed route reads the actual UTF-8 values even for dictionary
+chunks. Codes local to one chunk are never compared with codes from
+another. This can add host work when the dictionaries already agree.
+Only the current slices need temporary ID arrays.
 
 For semi and anti joins, only build labels enter the lookup. Each probe
 window uses those IDs, reserving a separate value for an unknown label.
@@ -640,12 +649,106 @@ at a time into output column chunks, reusing the ticket arrays. Small
 device batches share a page to avoid creating a chunk for every row.
 The two host ticket arrays together use at most 512 KiB on this path.
 
-The input keys, sort buffers, prefix data and at least one output pair must
-fit on the device. The final columns and the matched build bitmap of a full
-join still need host memory. Grouped consumers retain the complete ticket
-vectors. There is no join spill to disk. See the
+For materialized joins on supported keys, the probe input can itself
+exceed the device budget. When the build fits, the device encodes and sorts
+it once. Each successive slice of the probe reuses that order. The host
+restores global probe positions before gathering. Right joins probe from
+the right. Full joins defer the unmatched build tail until all slices have
+finished. Uniqueness validation still runs over the original inputs.
+
+This route budgets for both UInt64 comparison planes per field, native
+uploads and bitmaps, both build sort buffers, a probe slice, its scan
+scratch and at least one output pair.
+
+The planner also accounts for native inputs while encoding the build.
+If that peak or the cost of keeping the build alongside one probe row
+exceeds the device budget, the join can slice both inputs. For each probe slice
+Metal visits build slices in reverse order, sorting each one and locating
+matching ranges. A [temporary file](../../dataframe_metal/join_ranges.mojo)
+holds the build positions for each slice with hits and a 20-byte link for
+each matching probe and slice. Each probe keeps just one link in memory.
+Reading those links restores ascending build order. The host gathers up
+to 4,096 pairs at once and emits an unmatched probe only after checking
+every build slice. The file closes before the next probe slice.
+
+This path trades repeated sorting, disk I/O and additional launches for
+bounded intermediate storage. It needs space for one probe slice's file,
+at most four bytes per build row plus 20 bytes per probe in that slice
+per build slice. Both input frames, the final columns and a full join's
+matched build bitmap still need host memory. There is a UInt32 output
+limit. See the
 [batch boundary tests](../../tests/execution_modes/test_metal_equijoin_pairs.mojo)
 and the [64 KiB join test](../../tests/execution_modes/test_metal_equijoin.mojo).
+
+## Grouping join results
+
+For an eligible inner join followed immediately by a grouped reduction,
+the unlimited path reads both original inputs through row indices.
+A finite device budget enables [paged replay](../../dataframe_metal/join_group_pages.mojo).
+The same join windows used for materialized output produce validated
+pairs in join order. A single page stays in memory. Larger selections
+use two anonymous files, four bytes per match on each side. This is in
+addition to any match-range file used during the join.
+
+After the join releases its buffers, the host gathers just the referenced
+keys and measurements from up to 4,096 pairs at a time. The page size
+decreases with the budget and number of inputs. Each page updates the
+same GPU group table, including exact Float32 sum bins. The earliest
+position for each group is relative to the entire join. Replaying those
+positions recovers the group labels in first-seen order.
+
+Retained selections and grouped inner joins share the same reduction
+kernels. A measurement can supply a sum, mean, minimum, maximum, count,
+null count and length. The host divides the wide total by the valid
+count for a mean. An all-null group has a null mean and null extrema.
+A sum below its minimum count is null even when the mean is valid.
+
+Int64 extrema require a second pass over the same rows. Metal first
+finds the winning signed high words, then compares unsigned low words
+only for matching high words. This can double page reads and uploads.
+The second pass looks up existing groups and leaves counts and sums
+unchanged. Ambiguous Float32 rounding, NaN payloads and signed-zero
+ties follow the same CPU adjudication rules as ordinary grouping.
+
+The first table has up to 64 slots. If that fills, the reducer clears the
+partial state, doubles capacity and replays the input, up to the largest
+table that fits alongside a page. Each table supports at most 65,536
+distinct groups. If a larger table would exceed either limit, the host
+partitions the tickets and runs a fresh table for each part.
+
+A partition boundary uses a differing bit of an integer key or its
+validity. Equal keys always go to the same child, including nulls.
+This avoids splitting a sum across parts or merging rounded results.
+Children record the original join position alongside both tickets,
+using 12 bytes per pair when spilled. The smaller child runs first.
+The host restores first-seen order by sorting one position per output
+group. This also works when the total number of groups exceeds one
+table's limit.
+
+The joined row count must be less than Int32.max. The host needs both
+input frames, the final results and their ordering, and disk space for
+temporary tickets. Partitioning can repeat I/O and GPU uploads. While
+splitting, the old files can coexist with both new ones. The budget
+must still hold one table slot, one input page and dispatch metadata.
+
+## Standalone grouping
+
+When a finite budget blocks the ordinary group table or a full-table
+retry, a direct numeric scan can reuse the paged reducer. It also retries
+a table with more than 65,536 groups. The initial scan generates row
+positions on demand. A split stores only the input row position, which
+also determines first-seen order. Temporary files use four bytes per
+row per spilled partition level. The internal `group_spill_bytes` timing
+counter tracks those writes separately from join files.
+
+This retry requires an accepted unfiltered group plan, one or two
+Int32 or Int64 keys, and up to four direct Int32, Int64 or Float32
+measurements in supported single-chunk host columns. It supports the
+same summaries as the paged reducer when the ordinary planner accepts
+them. The host holds the source and the final result. The device still
+needs room for one page, one slot and dispatch metadata. Other layouts,
+arithmetic errors and unsupported expressions retain their existing
+behavior.
 
 ## Diagnosing a rejected readback
 
