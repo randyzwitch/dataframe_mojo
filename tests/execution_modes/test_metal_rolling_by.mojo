@@ -45,7 +45,7 @@ def test_metal_rolling_by_int32_duplicates_closed_edges_and_nulls() raises:
 
 
 # requires: metal
-def test_metal_rolling_by_declines_unsorted_and_mixed_calendar_windows() raises:
+def test_metal_rolling_by_declines_unsorted_and_accepts_mixed_calendar_windows() raises:
     from tests.support.metal_outcomes import require_metal
 
     var runtime = require_metal()
@@ -73,7 +73,7 @@ def test_metal_rolling_by_declines_unsorted_and_mixed_calendar_windows() raises:
     var calendar = sorted.lazy().select(
         col("x").rolling_sum_by("t", "2mo1d").alias("sum")
     )
-    assert_false(Bool(plan_rolling_by(calendar)))
+    assert_true(Bool(plan_rolling_by(calendar)))
     assert_true(
         calendar.collect(accelerator=runtime).equals(
             calendar.collect(engine="cpu")
@@ -106,7 +106,9 @@ def test_metal_rolling_by_naive_datetime_and_key_limits() raises:
     var zoned = DataFrame(
         [time.with_dtype(DataType.datetime("ms", "UTC")), values.copy()]
     )
-    assert_false(Bool(plan_rolling_by(zoned.lazy().select(expr))))
+    var utc = zoned.lazy().select(expr)
+    assert_true(Bool(plan_rolling_by(utc)))
+    assert_true(execute_rolling_by(utc)[0].equals(answer[0]))
     var missing = DataFrame(
         [
             Series(
@@ -488,7 +490,6 @@ def test_metal_rolling_sum_by_calendar_month() raises:
     for key in [
         Series("t", Column[Int64]([Int64.min])).with_dtype(DataType.DATE),
         Series("t", Column[Int64]([0], [False])).with_dtype(DataType.DATE),
-        Series("t", Column[Int64]([0])).with_dtype(DataType.datetime("us")),
     ]:
         var rejected = DataFrame([key.copy(), Series("x", Column[Int32]([1]))])
         assert_false(Bool(plan_rolling_by(rejected.lazy().select(expr))))
@@ -928,3 +929,192 @@ def test_metal_short_clock_order_tiles_and_duplicates() raises:
             tiled[1].item(end, "download_bytes").int64(),
             Int64(12 * data.height()),
         )
+
+
+# requires: metal
+def test_metal_zoned_calendar_and_elapsed_windows() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.handoff import region_key
+    from std.testing import assert_equal
+
+    var runtime = require_metal()
+    for spring in [True, False]:
+        # 16:00 UTC on the day before each New York clock change.
+        # The last observation is local noon on the transition day.
+        var start = Int64(1710000000) if spring else Int64(1730563200)
+        var end = Int64(1710086400) if spring else Int64(1730653200)
+        for unit in ["ms", "us", "ns"]:
+            var dtype = DataType.datetime(unit, "America/New_York")
+            var mult = dtype.per_second()
+            var stamps = List[Int64]()
+            for tick in [
+                start - 3600,
+                start,
+                start + 1800,
+                start + 3600,
+                start + 7200,
+                end,
+                end + 3600,
+            ]:
+                stamps.append(tick * mult + 1)
+            var frame = DataFrame(
+                [
+                    Series("t", Column[Int64](stamps^))
+                    .with_dtype(dtype)
+                    .slice(1, 5),
+                    Series("x", Column[Int32]([1, 2, 4, 8, 16])),
+                ]
+            )
+            var x = col("x")
+            var day = frame.lazy().select(
+                x.rolling_sum_by("t", "1d").alias("s")
+            )
+            var hours = frame.lazy().select(
+                x.rolling_sum_by("t", "24h").alias("s")
+            )
+            assert_true(region_key(day) != region_key(hours))
+            for q in [day.copy(), hours.copy()]:
+                var public = q.profile(accelerator=runtime)
+                assert_true(public[0].equals(q.collect(engine="cpu")))
+                var last = public[1].height() - 1
+                assert_equal(
+                    public[1].item(last, "result_device").string(), "metal"
+                )
+                assert_true(
+                    public[1].item(last, "gpu_completed_launches").int64() > 0
+                )
+            var local_sum = (
+                execute_rolling_by(day, False)[0].item(4, "s").int64()
+            )
+            var fixed_sum = (
+                execute_rolling_by(hours, False)[0].item(4, "s").int64()
+            )
+            assert_equal(local_sum, Int64(24 if spring else 30))
+            assert_equal(fixed_sum, Int64(30 if spring else 24))
+            if unit == "ms":
+                for closed in ["left", "right", "both", "none"]:
+                    for expr in [
+                        x.rolling_sum_by("t", "1d", closed, 0),
+                        x.rolling_mean_by("t", "1d", closed, 1),
+                        x.rolling_min_by("t", "1d", closed, 1),
+                        x.rolling_max_by("t", "1d", closed, 1),
+                        x.rolling_median_by("t", "1d", closed, 1),
+                        x.rolling_quantile_by(
+                            "t", "1mo2d", 0.25, "linear", closed, 1
+                        ),
+                    ]:
+                        var q = frame.lazy().select(expr.alias("r"))
+                        assert_true(
+                            execute_rolling_by(q, False)[0].equals(
+                                q.collect(engine="cpu")
+                            )
+                        )
+                var ranked = frame.lazy().select(
+                    x.rolling_rank_by("t", "1d", "dense")
+                )
+                assert_true(
+                    execute_rolling_by(ranked)[0].equals(
+                        ranked.collect(engine="cpu")
+                    )
+                )
+                var groups = (
+                    frame.lazy()
+                    .rolling("t", "1d")
+                    .agg([x.sum().alias("sum"), x.max().alias("max")])
+                )
+                var report = groups.profile(accelerator=runtime)
+                assert_true(report[0].equals(groups.collect(engine="cpu")))
+                assert_equal(
+                    report[1]
+                    .item(report[1].height() - 1, "result_device")
+                    .string(),
+                    "metal",
+                )
+
+
+# requires: metal
+def test_metal_calendar_clock_tiles_index_and_budget() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    _ = require_metal()
+    var ticks = List[Int64]()
+    var prices = List[Float64]()
+    for i in range(144):
+        # The spring change occurs between observations.
+        ticks.append((Int64(1709856000) + Int64(i // 2) * 7200) * 1000)
+        prices.append(Float64(i % 17))
+    var raw = Series("x", Column[Float64](prices^))
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^)).with_dtype(
+                DataType.datetime("ms", "America/New_York")
+            ),
+            raw.slice(0, 41).append(raw.slice(41, 103)),
+        ]
+    )
+    var x = col("x")
+    for expr in [
+        x.rolling_min_by("t", "1d", "both"),
+        x.rolling_median_by("t", "1d"),
+    ]:
+        var query = frame.lazy().select(expr.alias("v"))
+        var answer = query.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=4096)
+        )
+        assert_true(answer[0].equals(query.collect(engine="cpu")))
+        var last = answer[1].height() - 1
+        assert_true(answer[1].item(last, "result_device").string() == "metal")
+        assert_true(answer[1].item(last, "gpu_completed_launches").int64() > 2)
+        assert_true(answer[1].item(last, "peak_reserved_bytes").int64() <= 4096)
+        query._plan._device_memory_limit = 64
+        with assert_raises(contains="budget"):
+            _ = execute_rolling_by(query, False)
+    for expr in [
+        x.rolling_rank_by("t", "1w", "min"),
+        x.rolling_median_by("t", "1mo"),
+    ]:
+        var q = frame.lazy().select(expr.alias("v"))
+        assert_true(plan_rolling_by(q).value().order_width > 32)
+        assert_true(
+            execute_rolling_by(q, False)[0].equals(q.collect(engine="cpu"))
+        )
+
+
+# requires: metal
+def test_metal_rolling_repeated_hour_and_clamped_timestamps() raises:
+    from tests.support.metal_outcomes import require_metal
+    from std.testing import assert_equal
+
+    var runtime = require_metal()
+    # New York 01:59 EDT followed by 01:00 EST. The earlier two points
+    # are yesterday at 01:15 and 01:45, both inside just the second window.
+    for zoned in [True, False]:
+        var dtype = DataType.datetime("ms", "America/New_York" if zoned else "")
+        # March 30 at 22:00 and March 31 at 01:00 both shift to February
+        # 29. The two earlier observations lie between those clock times.
+        var ticks: List[Int64] = [
+            1730524500000,
+            1730526300000,
+            1730613540000,
+            1730613600000,
+        ]
+        if not zoned:
+            ticks = [1709200800000, 1709204400000, 1711836000000, 1711846800000]
+        var frame = DataFrame(
+            [
+                Series("t", Column[Int64](ticks^)).with_dtype(dtype),
+                Series("x", Column[Int32]([1, 2, 4, 8])),
+            ]
+        )
+        var period = String("1d" if zoned else "1mo")
+        var q = frame.lazy().select(
+            col("x").rolling_sum_by("t", period).alias("total")
+        )
+        var result = q.profile(accelerator=runtime)
+        assert_equal(
+            result[1].item(result[1].height() - 1, "result_device").string(),
+            "metal",
+        )
+        assert_equal(result[0].item(2, "total").int64(), Int64(4))
+        assert_equal(result[0].item(3, "total").int64(), Int64(15))

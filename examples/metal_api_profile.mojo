@@ -591,6 +591,39 @@ def check_analytics() raises -> Int:
             Series("v", Column[Int32]([4, 7, 9, 10])),
         ]
     )
+    var floating_left = DataFrame(
+        [Series("k", Column[Float64]([0, 1.25, -2, 0.25]))]
+    )
+    var floating_right = DataFrame(
+        [
+            Series("k", Column[Float64]([1.5, -2, 0.5])),
+            Series("id", Column[Int32]([9, 8, 7])),
+        ]
+    )
+    fails += check(
+        "asof_floating_nearest",
+        floating_left.lazy().join_asof(
+            floating_right.lazy(),
+            on="k",
+            strategy="nearest",
+            tolerance=Float64(0.25),
+        ),
+    )
+    var large_ticks = DataFrame(
+        [Series("k", Column[UInt64]([0, UInt64.max - 1]))]
+    )
+    var ticks_right = DataFrame(
+        [
+            Series("k", Column[UInt64]([0, UInt64.max])),
+            Series("id", Column[Int32]([7, 9])),
+        ]
+    )
+    fails += check(
+        "asof_unsigned_forward",
+        large_ticks.lazy().join_asof(
+            ticks_right.lazy(), on="k", strategy="forward", tolerance=1
+        ),
+    )
     fails += check("asof", times.lazy().join_asof(timed.lazy(), on="t"))
     fails += check(
         "asof_forward",
@@ -1169,6 +1202,9 @@ def check_ticks_and_nested() raises -> Int:
             ).with_dtype(DataType.datetime("ms", "America/New_York"))
         ]
     )
+    fails += check("zoned_local_hour", ny_source.lazy().select(x.dt().hour()))
+    fails += check("zoned_local_date", ny_source.lazy().select(x.dt().date()))
+    fails += check("zoned_iso_week", ny_source.lazy().select(x.dt().week()))
     fails += check(
         "drop_zone", ny_source.lazy().select(x.dt().replace_time_zone(""))
     )
@@ -1363,6 +1399,10 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check("date_truncate", weeks.lazy().select(x.dt().truncate("1w")))
+    fails += check("date_round_month", weeks.lazy().select(x.dt().round("1mo")))
+    fails += check(
+        "time_round_quarter", buckets.lazy().select(x.dt().round("1q"))
+    )
     fails += check("date_round", weeks.lazy().select(x.dt().round("1w")))
     fails += check(
         "time_truncate", buckets.lazy().select(x.dt().truncate("15m"))
@@ -1655,6 +1695,30 @@ def check_partitions() raises -> Int:
             Series("y", Column[UInt64]([UInt64.max, 4, 3, 4, 2])),
             Series("z", Column[Float32]([1.125, 1.375, -2, 6, 1.375])),
         ]
+    )
+    var ny = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        1710000000000,
+                        1710001800000,
+                        1710003600000,
+                        1710007200000,
+                        1710086400000,
+                    ]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            observations.column("x"),
+        ]
+    )
+    fails += check("local_day", ny.lazy().select(x.rolling_sum_by("t", "1d")))
+    fails += check(
+        "elapsed_day", ny.lazy().select(x.rolling_sum_by("t", "24h"))
+    )
+    fails += check(
+        "local_month", ny.lazy().select(x.rolling_median_by("t", "1mo"))
     )
     fails += check(
         "double_window_min", quotes_window.lazy().select(x.rolling_min(3, 1))
@@ -2380,10 +2444,35 @@ def check_partitions() raises -> Int:
         "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
     )
     fails += check("row_list_pair", times.lazy().select(list("x", "t")))
-    fails += check("row_list_nested_cpu", seq.lazy().select(list(x, x)), False)
+    fails += check("row_list_nested", seq.lazy().select(list(x, x)))
     fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
+    )
+    var zoned_observations = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        1710046800000,
+                        1710054000000,
+                        1710129599999,
+                        1710129600000,
+                        1710129600001,
+                    ]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            observations.column("x"),
+        ]
+    )
+    fails += check(
+        "bucket_zoned_day",
+        zoned_observations.lazy().group_by_dynamic("t", "1d").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_calendar_month",
+        observations.lazy().group_by_dynamic("t", "1mo").agg(x.mean()),
     )
     fails += check(
         "bucket_sum",
@@ -3173,6 +3262,19 @@ def check_public_forms() raises -> Int:
     var x = col("x")
     var y = col("y")
     var rows = nums.lazy()
+    fails += check("typed_int_bound", rows.filter(x > lit(Int32(0))))
+    var bounds = DataFrame(
+        [
+            Series("i64", Column[Int64]([-2, 0, 3])),
+            Series("f32", Column[Float32]([0, 0.1, 0.5])),
+        ]
+    ).lazy()
+    fails += check(
+        "typed_long_bound", bounds.filter(lit(Int64(0)) <= col("i64"))
+    )
+    fails += check(
+        "typed_float_bound", bounds.filter(col("f32") > lit(Float32(0.1)))
+    )
     fails += check("api_named_eq", rows.filter(x.eq(y)))
     fails += check("api_named_ne", rows.filter(x.ne(y)))
     fails += check("api_named_ne_missing", rows.filter(x.ne_missing(y)))
@@ -3225,6 +3327,23 @@ def check_public_forms() raises -> Int:
     fails += check(
         "rolling_float_sum_alias",
         readings.lazy().select(col("f").rolling_sum(3, 1).alias("total")),
+    )
+    var wide_samples = List[Float16]()
+    for row in range(521):
+        wide_samples.append(Float16(row % 37 - 18) * Float16(0.25))
+    var wide_wave = DataFrame([Series("h", Column[Float16](wide_samples^))])
+    fails += check(
+        "rolling_wide_half",
+        wide_wave.lazy().select_exprs(
+            [
+                col("h").rolling_sum(256, 1, center=True).alias("s"),
+                col("h").rolling_mean(256, 19, center=True).alias("m"),
+            ]
+        ),
+    )
+    fails += check(
+        "rolling_wide_double",
+        readings.lazy().select(col("d").rolling_mean(4096, 1)),
     )
     fails += check(
         "rolling_float_mean",

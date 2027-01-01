@@ -8,6 +8,8 @@ from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from dataframe.kernels.binary import _validity_bytes
 from .row_selection import gather_row_tickets
 from dataframe.window import _narrow_sum
+from dataframe.window_weights import window_bounds
+from .float_ranges import _bytes as _range_bytes, _run_tile as _range_tile
 from .accelerator.faults import data_fault
 from .accelerator.gpu.query_scope import (
     Scope,
@@ -493,6 +495,106 @@ def _execute_row_moment(
     return (result^, times^)
 
 
+# A window can first contain a complete second-level node at 16 * 16.
+comptime _TREE_WIDTH = 256
+
+
+def _tree_tile_rows(scope: Scope, rows: Int, size: Int) raises -> Int:
+    # For a fixed length, a tile starting at zero maximizes the number
+    # of complete nodes at every level. This also gives the exact maximum
+    # single-frame reservation, including a frame wider than the source.
+    var live, _, budget = scope.info()
+    var width = min(rows, _RESULT_TILE_ROWS)
+    if budget < 0:
+        return width
+    _ = scope.check(_range_bytes(0, min(rows, size), 1))
+    var lo = 1
+    while lo < width:
+        var mid = (lo + width + 1) // 2
+        if _range_bytes(0, min(rows, size + mid - 1), mid) <= budget - live:
+            lo = mid
+        else:
+            width = mid - 1
+    return lo
+
+
+def _tree_windows(
+    source: Series,
+    plan: RowRolling,
+    index: Int,
+    scope: Scope,
+    mut times: HandoffTimings,
+    mut results: List[Optional[Series]],
+) raises:
+    ref spec = plan.outputs[index]
+    var rows = len(source)
+    var width = _tree_tile_rows(scope, rows, spec.size)
+    var indices = List[Int]()
+    var outputs = List[_Windows[DType.float64]]()
+    for i in range(index, len(plan.outputs)):
+        ref other = plan.outputs[i]
+        if (
+            other.field == spec.field
+            and other.size == spec.size
+            and other.center == spec.center
+        ):
+            indices.append(i)
+            outputs.append(_Windows[DType.float64](rows))
+    # Only the output columns grow with the frame. Bounds, partials and
+    # input staging are local to a tile, aligned to source positions.
+    for first in range(0, rows, width):
+        var started = Int(perf_counter_ns())
+        var n = min(rows - first, width)
+        var begins = List[Int](capacity=n)
+        var ends = List[Int](capacity=n)
+        for row in range(first, first + n):
+            var left, right = window_bounds(
+                row, 0, rows, spec.size, spec.center
+            )
+            begins.append(left)
+            ends.append(right)
+        var sums = List[Float64](capacity=n)
+        var counts = List[Int](capacity=n)
+        times.upload_ns += Int(perf_counter_ns()) - started
+        _range_tile(
+            source,
+            begins,
+            ends,
+            0,
+            n,
+            begins[0],
+            ends[n - 1],
+            scope,
+            times,
+            sums,
+            counts,
+        )
+        started = Int(perf_counter_ns())
+        for slot in range(len(indices)):
+            ref output = outputs[slot]
+            ref request = plan.outputs[indices[slot]]
+            for j in range(n):
+                var count = counts[j]
+                var valid = count > 0 and count >= request.needed
+                output.nulls |= not valid
+                output.valid.append(valid)
+                output.values.append(
+                    sums[j] / Float64(count) if request.mean
+                    and count else sums[j]
+                )
+        times.finish_ns += Int(perf_counter_ns()) - started
+    var finish = Int(perf_counter_ns())
+    for i in indices:
+        ref request = plan.outputs[i]
+        var value = outputs.pop(0).finish(request.name)
+        if not request.mean and source.dtype() != DataType.FLOAT64:
+            value = _narrow_sum(value, source.dtype().sum_type()).rename(
+                request.name.copy()
+            )
+        results[i] = value^
+    times.finish_ns += Int(perf_counter_ns()) - finish
+
+
 def _float_tile_rows(scope: Scope, rows: Int, size: Int) raises -> Int:
     # Two 64-bit words per row on both host and device. Reserve for all
     # neighboring input rows even when a particular edge tile clips them.
@@ -591,7 +693,7 @@ def execute_row_rolling(
         var matched = plan_row_rolling(region)
         if not matched:
             raise Error(
-                "Metal unsupported [handoff]: expected native integer row rolling"
+                "Metal unsupported [handoff]: expected native row rolling"
             )
         var plan = matched.take()
         if len(plan.outputs) == 1 and plan.outputs[0].moment:
@@ -638,7 +740,10 @@ def execute_row_rolling(
         if src.height() and not plan.fill:
             for spec in plan.outputs:
                 if spec.field >= 0 and plan.types[spec.field].is_float():
-                    _ = _float_tile_rows(scope, src.height(), spec.size)
+                    if spec.size >= _TREE_WIDTH:
+                        _ = _tree_tile_rows(scope, src.height(), spec.size)
+                    else:
+                        _ = _float_tile_rows(scope, src.height(), spec.size)
         for field in range(
             len(plan.fields) if src.height() and not plan.fill else 0
         ):
@@ -647,7 +752,18 @@ def execute_row_rolling(
                 if plan.types[field] == DataType.of(D):
                     for i in range(len(plan.outputs)):
                         ref spec = plan.outputs[i]
-                        if spec.field == field:
+                        if spec.field != field or results[i]:
+                            continue
+                        if spec.size >= _TREE_WIDTH:
+                            _tree_windows(
+                                src.column(spec.source),
+                                plan,
+                                i,
+                                scope,
+                                times,
+                                results,
+                            )
+                        else:
                             results[i] = _float_windows[D](
                                 src.column(spec.source), spec, scope, times
                             )

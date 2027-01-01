@@ -22,6 +22,14 @@ def _outputs() -> List[Expr]:
     return [
         col("value").sum(min_count=1).alias("total"),
         col("value").count().alias("present"),
+        col("value").mean().alias("average"),
+        col("value").min().alias("smallest"),
+        col("value").max().alias("largest"),
+        col("value").len().alias("rows"),
+        col("value").null_count().alias("missing"),
+        col("floating").mean().alias("float_average"),
+        col("floating").min().alias("float_min"),
+        col("floating").max().alias("float_max"),
         col("floating").sum(min_count=1).alias("float_total"),
     ]
 
