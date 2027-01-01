@@ -285,14 +285,37 @@ def test_metal_row_regex_patterns() raises:
         var variable = (
             DataFrame(
                 [
-                    Series("s", StringColumn(["ab"])),
-                    Series("p", StringColumn(["(a|cd){40}"])),
+                    Series(
+                        "s",
+                        StringColumn(
+                            [
+                                String("acd") * 20,
+                                "ab",
+                                String("a") * 41,
+                                String("猫") * 39,
+                            ]
+                        ),
+                    ),
+                    Series(
+                        "p",
+                        StringColumn(
+                            [
+                                "(a|cd){40}",
+                                "(a|cd){40}",
+                                "(aa|a){40}",
+                                "(猫|a){40}",
+                            ]
+                        ),
+                    ),
                 ]
             )
             .lazy()
             .select(body.contains(col("p"), strict=strict_mode))
         )
-        assert_false(Bool(plan_row_text(variable)))
+        assert_true(Bool(plan_row_text(variable)))
+        assert_true(
+            execute_row_text(variable)[0].equals(variable.collect(engine="cpu"))
+        )
         assert_true(
             large.collect(accelerator=runtime).equals(
                 large.collect(engine="cpu")

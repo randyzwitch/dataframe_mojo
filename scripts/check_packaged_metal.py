@@ -279,6 +279,8 @@ def contracts():
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_find_trailing_dot":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
+        "test_metal_regex_variable_choices":
+            "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_regex_repeated_choices":
             "tests.execution_modes.test_metal_utf8_literal_predicate",
         "test_metal_fixed_regex_literals":

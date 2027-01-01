@@ -795,14 +795,17 @@ a single literal when the program exceeds the instruction limit.
 Literal scalars, groups, concatenation and positive exact repeats qualify.
 Every intermediate result must fit in 256 UTF-8 bytes.
 
-For a pattern such as `(ab|cd){40}`, Metal stores the alternatives once
-and matches exactly 40 consecutive choices. Every branch must be a nonempty
-literal of the same UTF-8 byte width. The matcher accepts 2 to 16 branches,
-a table of at most 256 bytes including its four-byte header, and a complete
-match of at most 256 bytes. It returns the earliest byte position for
-`find` and counts non-overlapping matches. The same shortcut supports
-per-row containment, including a single fixed literal. An oversized
-program such as `(a|cd){40}` has different branch widths and stays on CPU.
+For exact repetitions such as `(ab|cd){40}` and `(a|cd){40}`, Metal
+stores 2 to 16 nonempty literal branches in a table of at most 256 bytes,
+including the header and any byte offsets. The longest possible match
+must fit in 256 bytes. For example, `(a|cd){129}` can reach 258 bytes and
+stays on CPU when it exceeds the instruction limit.
+
+If one alternative is a prefix of another, the matcher respects branch
+order. When the first path fails, it checks which suffixes can complete
+the required repetitions. On 120 copies of `a`, `(a|aa){40}` matches
+three times and `(aa|a){40}` matches twice. This applies to containment,
+byte positions and non-overlapping counts, including per-row containment.
 Capture extraction uses the original program with byte offsets.
 Splitting and replacement have separate eligibility rules. There is no new
 automatic cost estimate. See [storage](metal-memory.md#regex-program-storage).
