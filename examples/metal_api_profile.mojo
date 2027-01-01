@@ -3,7 +3,7 @@ from std.sys import argv
 from std.memory import bitcast
 from std.collections import Dict
 from dataframe.storage.nested import StructColumn
-from dataframe import concat_list
+from dataframe import concat_list, list
 from dataframe import (
     Expr,
     max_horizontal,
@@ -1218,6 +1218,24 @@ def check_ticks_and_nested() raises -> Int:
         ]
     )
     fails += check(
+        "zoned_truncate_hour", ny_source.lazy().select(x.dt().truncate("1h"))
+    )
+    fails += check(
+        "zoned_round_day", ny_source.lazy().select(x.dt().round("1d"))
+    )
+    fails += check(
+        "zoned_round_quarter", ny_source.lazy().select(x.dt().round("1q"))
+    )
+    fails += check("zoned_local_hour", ny_source.lazy().select(x.dt().hour()))
+    fails += check("zoned_local_date", ny_source.lazy().select(x.dt().date()))
+    fails += check(
+        "zoned_month_start", ny_source.lazy().select(x.dt().month_start())
+    )
+    fails += check(
+        "zoned_month_end", ny_source.lazy().select(x.dt().month_end())
+    )
+    fails += check("zoned_iso_week", ny_source.lazy().select(x.dt().week()))
+    fails += check(
         "drop_zone", ny_source.lazy().select(x.dt().replace_time_zone(""))
     )
     fails += check(
@@ -1411,6 +1429,10 @@ def check_partitions() raises -> Int:
         ]
     )
     fails += check("date_truncate", weeks.lazy().select(x.dt().truncate("1w")))
+    fails += check("date_round_month", weeks.lazy().select(x.dt().round("1mo")))
+    fails += check(
+        "time_round_quarter", buckets.lazy().select(x.dt().round("1q"))
+    )
     fails += check("date_round", weeks.lazy().select(x.dt().round("1w")))
     fails += check(
         "time_truncate", buckets.lazy().select(x.dt().truncate("15m"))
@@ -2377,6 +2399,23 @@ def check_partitions() raises -> Int:
         "rolling_totals", observations.lazy().rolling("t", "2d").agg(x.sum())
     )
     fails += check(
+        "rolling_forward",
+        observations.lazy()
+        .rolling("t", "2d", offset="0d", closed="left")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "rolling_shifted_expr",
+        observations.lazy().select(x.mean().rolling("t", "2d", offset="-1d")),
+    )
+    fails += check(
+        "rolling_unsorted",
+        observations.take([2, 0, 1, 4, 3])
+        .lazy()
+        .rolling("t", "2d", offset="1d", closed="both")
+        .agg(x.max()),
+    )
+    fails += check(
         "rolling_frame",
         observations.lazy()
         .rolling("t", "2d", closed="both", group_by=None)
@@ -2451,9 +2490,159 @@ def check_partitions() raises -> Int:
     fails += check(
         "word_count", fixed_text.lazy().select(x.arr().count_matches(lit("a")))
     )
+    fails += check("row_list_pair", times.lazy().select(list("x", "t")))
+    fails += check("row_list_nested", seq.lazy().select(list(x, x)))
     fails += check("list_concat", seq.lazy().select(x.list().concat(x)))
     fails += check(
         "scalar_concat", times.lazy().select(concat_list([x.copy(), col("t")]))
+    )
+    var dense_clock = List[Int64]()
+    var dense_values = List[Int32]()
+    for row in range(4097):
+        dense_clock.append(Int64(row // 4096))
+        dense_values.append(Int32(row))
+    var dense_bucket = DataFrame(
+        [
+            Series("t", Column[Int64](dense_clock^)).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](dense_values^)),
+        ]
+    )
+    fails += check(
+        "bucket_dense",
+        dense_bucket.lazy().group_by_dynamic("t", "2d").agg(x.sum()),
+    )
+    var wide_windows = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "amount",
+                Column[Int64]([Int64.max, Int64.max, Int64.min, Int64.min, 17]),
+            ),
+        ]
+    )
+    fails += check(
+        "rolling_int64_mean",
+        wide_windows.lazy()
+        .rolling("t", "2d", offset="0d")
+        .agg(col("amount").mean()),
+    )
+    fails += check(
+        "dynamic_int64_sum",
+        wide_windows.lazy()
+        .group_by_dynamic("t", "1y")
+        .agg(col("amount").sum()),
+    )
+    var bool_windows = DataFrame(
+        [
+            observations.column("t"),
+            Series(
+                "ok",
+                Column[Bool](
+                    [True, False, True, True, False],
+                    [True, True, False, True, False],
+                ),
+            ),
+        ]
+    )
+    var ok_flag = col("ok")
+    fails += check(
+        "rolling_bool",
+        bool_windows.lazy()
+        .rolling("t", "2d", offset="-1d")
+        .agg(
+            [
+                ok_flag.any(False).alias("any_ok"),
+                ok_flag.all(False).alias("all_ok"),
+                ok_flag.sum().alias("n"),
+            ]
+        ),
+    )
+    fails += check(
+        "dynamic_bool",
+        bool_windows.lazy()
+        .group_by_dynamic("t", "2d")
+        .agg(
+            [
+                ok_flag.mean().alias("rate"),
+                ok_flag.min().alias("lo"),
+                ok_flag.max().alias("hi"),
+            ]
+        ),
+    )
+    var zoned_observations = DataFrame(
+        [
+            Series(
+                "t",
+                Column[Int64](
+                    [
+                        1710046800000,
+                        1710054000000,
+                        1710129599999,
+                        1710129600000,
+                        1710129600001,
+                    ]
+                ),
+            ).with_dtype(DataType.datetime("ms", "America/New_York")),
+            observations.column("x"),
+        ]
+    )
+    fails += check(
+        "bucket_zoned_extrema",
+        zoned_observations.lazy()
+        .group_by_dynamic("t", "1d", period="2d")
+        .agg(
+            [
+                col("t").min().alias("earliest"),
+                col("t").max().alias("latest"),
+                x.sum().alias("total"),
+            ]
+        ),
+    )
+    fails += check(
+        "bucket_rolling_months",
+        observations.lazy()
+        .group_by_dynamic("t", "1mo", period="2mo")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "bucket_rolling_days",
+        zoned_observations.lazy()
+        .group_by_dynamic("t", "1d", period="2d", label="right")
+        .agg(x.mean()),
+    )
+    fails += check(
+        "bucket_overlap",
+        observations.lazy()
+        .group_by_dynamic("t", "1d", period="3d")
+        .agg(x.sum()),
+    )
+    fails += check(
+        "bucket_right",
+        observations.lazy()
+        .group_by_dynamic("t", "2d", closed="right", label="right")
+        .agg(x.min()),
+    )
+    fails += check(
+        "bucket_first",
+        observations.lazy()
+        .group_by_dynamic("t", "2d", offset="-1d", label="datapoint")
+        .agg(x.mean()),
+    )
+    fails += check(
+        "bucket_elapsed_day",
+        zoned_observations.lazy().group_by_dynamic("t", "24h").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_elapsed_hour",
+        zoned_observations.lazy().group_by_dynamic("t", "1h").agg(x.mean()),
+    )
+    fails += check(
+        "bucket_zoned_day",
+        zoned_observations.lazy().group_by_dynamic("t", "1d").agg(x.sum()),
+    )
+    fails += check(
+        "bucket_calendar_month",
+        observations.lazy().group_by_dynamic("t", "1mo").agg(x.mean()),
     )
     fails += check(
         "bucket_sum",
@@ -3097,40 +3286,68 @@ def check_partitions() raises -> Int:
     var body_text = col("body").str()
     var part_text = col("part")
     fails += check(
-        "row_prefix_cpu",
+        "row_prefix",
         row_text.lazy().select(body_text.starts_with(part_text)),
-        False,
     )
     fails += check(
-        "row_suffix_cpu",
+        "row_suffix",
         row_text.lazy().select(body_text.ends_with(part_text)),
-        False,
     )
     fails += check(
-        "row_contains_cpu",
+        "row_contains",
         row_text.lazy().select(body_text.contains(part_text, literal=True)),
-        False,
     )
     fails += check(
-        "row_regex_cpu",
+        "row_contains_filter",
+        row_text.lazy().filter(body_text.contains(part_text, literal=True)),
+    )
+    fails += check(
+        "row_regex",
         row_text.lazy().select(body_text.contains(part_text)),
-        False,
     )
     fails += check(
-        "row_replace_cpu",
+        "row_regex_filter",
+        row_text.lazy().filter(
+            body_text.contains(part_text, strict=False).not_()
+        ),
+    )
+    fails += check(
+        "row_replace",
         row_text.lazy().select(body_text.replace("b", part_text, literal=True)),
-        False,
     )
     fails += check(
-        "row_replace_all_cpu",
+        "row_replace_all",
         row_text.lazy().select(
             body_text.replace_all("b", part_text, literal=True)
         ),
-        False,
+    )
+    fails += check(
+        "row_regex_replace",
+        row_text.lazy().select(body_text.replace_all("a+", part_text)),
+    )
+    fails += check(
+        "row_regex_template",
+        row_text.lazy().select(body_text.replace("([a-z])", part_text)),
+    )
+    fails += check(
+        "regex_fixed_repeat",
+        text.lazy().select(s.contains("(ab){40}")),
+    )
+    fails += check(
+        "regex_repeat_choice",
+        text.lazy().select(s.contains("(ab|cd){40}")),
+    )
+    fails += check(
+        "regex_variable_choice",
+        text.lazy().select(s.contains("(a|cd){40}")),
+    )
+    fails += check(
+        "regex_priority_choice",
+        text.lazy().select(s.count_matches("(aa|a){40}")),
     )
     fails += check(
         "regex_large_program_cpu",
-        text.lazy().select(s.contains("(ab){40}")),
+        text.lazy().select(s.contains("(a|cd){129}")),
         False,
     )
     fails += check(
@@ -3215,6 +3432,19 @@ def check_public_forms() raises -> Int:
     var x = col("x")
     var y = col("y")
     var rows = nums.lazy()
+    fails += check("typed_int_bound", rows.filter(x > lit(Int32(0))))
+    var bounds = DataFrame(
+        [
+            Series("i64", Column[Int64]([-2, 0, 3])),
+            Series("f32", Column[Float32]([0, 0.1, 0.5])),
+        ]
+    ).lazy()
+    fails += check(
+        "typed_long_bound", bounds.filter(lit(Int64(0)) <= col("i64"))
+    )
+    fails += check(
+        "typed_float_bound", bounds.filter(col("f32") > lit(Float32(0.1)))
+    )
     fails += check("api_named_eq", rows.filter(x.eq(y)))
     fails += check("api_named_ne", rows.filter(x.ne(y)))
     fails += check("api_named_ne_missing", rows.filter(x.ne_missing(y)))

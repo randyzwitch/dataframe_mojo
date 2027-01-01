@@ -1,0 +1,710 @@
+"""Bounded integer reductions for dynamic and rolling time ranges."""
+from std.time import perf_counter_ns
+from dataframe import Column, DataFrame, DataType, LazyFrame, Series
+from dataframe.expr import (
+    COL,
+    SUM,
+    MIN,
+    MAX,
+    MEAN,
+    ANY,
+    ALL,
+    COUNT,
+    NULL_COUNT,
+    LEN,
+    Expr,
+)
+from dataframe.storage.boolean import BoolColumn
+from .accelerator.faults import data_fault
+from max.gpu.host import DeviceBuffer
+from .accelerator.gpu.packed_bool_input import place_packed_bool
+from dataframe.kernels.temporal import Truncation
+from dataframe.time.temporal import parse_interval, zone_of
+from dataframe.time.timezone import TimeZone
+from dataframe.time.windows import (
+    closed_sides,
+    check_time_index,
+    sort_time_groups,
+    positive_period,
+    search_time,
+    negate_period,
+    shift_time,
+    truncate_time,
+    _position,
+)
+from .accelerator.gpu.dynamic_ranges import (
+    reduce_dynamic_ranges,
+    RANGE_TILE,
+    RANGE_COUNT_BITS,
+)
+from .accelerator.gpu.query_scope import Scope, shared_service
+from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
+from .accelerator.gpu.target import METAL_TARGET
+from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
+from .row_filter_plan import _physical_predicate_buffers
+from .row_selection_layout import row_scan_frame
+
+
+@fieldwise_init
+struct DynamicRanges(Copyable, Movable):
+    var labels: Series
+    var pairs: List[UInt32]
+    var key: String
+    var order: List[Int]
+
+
+def _fixed(text: String, dtype: DataType) raises -> Bool:
+    var parts = parse_interval(text)
+    return (
+        parts[0] == 0
+        and not (parts[1] and dtype.time_zone())
+        and not (parts[2] and dtype.is_date())
+    )
+
+
+def _calendar_start(
+    origin: Int64,
+    k: Int,
+    amount: Int64,
+    unit: String,
+    dtype: DataType,
+    zone: TimeZone,
+) raises -> Int64:
+    # Always shift the original boundary. Adding months to the previous
+    # start would carry February's shorter month into March.
+    if not k:
+        return origin
+    var scale = Int64(abs(k))
+    if amount > 999999999999999999 // scale:
+        raise Error("Calendar interval exceeds the supported range")
+    var text = String("-") if k < 0 else String()
+    text += String(amount * scale) + unit
+    return shift_time(origin, dtype, text, zone)
+
+
+def _range_fields(
+    region: LazyFrame, frame: DataFrame, time: Series, mut key: String
+) raises -> Bool:
+    ref root = region._plan._nodes[1]
+    var names: List[String] = [time.name()]
+    for expr in root.exprs:
+        if (
+            len(expr._nodes) != 2
+            or expr._nodes[0].op != COL
+            or expr._name in names
+        ):
+            return False
+        ref top = expr._nodes[1]
+        ref field = expr._nodes[0].text
+        if (
+            top.left != 0
+            or top.right >= 0
+            or (top.op == SUM and top.min_count < 0)
+            or field not in frame.columns()
+        ):
+            return False
+        var values = frame.column(field)
+        if values.dtype() == DataType.BOOL:
+            if (
+                top.op
+                not in [SUM, MEAN, MIN, MAX, ANY, ALL, COUNT, NULL_COUNT, LEN]
+                or values.is_chunked()
+            ):
+                return False
+        elif top.op not in [SUM, MIN, MAX, MEAN] or (
+            (
+                values.dtype() not in [DataType.INT32, DataType.INT64]
+                and not (top.op in [MIN, MAX] and values.dtype().is_temporal())
+            )
+            or values.is_chunked()
+            or (len(values) and not _physical_predicate_buffers(values))
+        ):
+            return False
+        names.append(expr._name.copy())
+        key += ":" + String(top.op) + "/" + String(top.min_count)
+        if values.dtype() != DataType.INT32:
+            key += "/" + values.dtype().name()
+        if top.op in [ANY, ALL]:
+            key += "/" + String(top.integer)
+    return True
+
+
+def plan_rolling_ranges(
+    region: LazyFrame, frame: DataFrame, time: Series
+) raises -> Optional[DynamicRanges]:
+    """Keep labels in input order while reducing over stable time order."""
+    ref root = region._plan._nodes[1]
+    var dtype = time.dtype()
+    if (
+        root.window_label() != "datapoint"
+        or not (dtype.is_date() or dtype.is_datetime())
+        or time.is_chunked()
+        or len(time) > 65536
+        or (len(time) and not _physical_predicate_buffers(time))
+    ):
+        return None
+    ref period = root.window_period()
+    ref offset = root.window_offset()
+    var key = (
+        String("rolling_ranges:v1:")
+        + dtype.name()
+        + ":"
+        + period
+        + ":"
+        + offset
+        + ":"
+        + root.window_closed()
+    )
+    if not _range_fields(region, frame, time, key):
+        return None
+    positive_period(period)
+    _ = parse_interval(offset)
+    var sides = closed_sides(root.window_closed())
+    var zone = zone_of(dtype)
+    var trailing = offset == negate_period(period)
+    var ids = List[Int](capacity=len(time))
+    for i in range(len(time)):
+        ids.append(i)
+    var groups: List[List[Int]] = [ids^]
+    var ordered = check_time_index(time, groups)
+    if not ordered:
+        sort_time_groups(time, groups)
+        key += ":reordered"
+    var pairs = List[UInt32](capacity=len(time) * 2)
+    ref clock = time._data[Column[Int64]]
+    var visits = 0
+    for row in range(len(time)):
+        var tick = clock._get(row)
+        var start = shift_time(tick, dtype, offset, zone)
+        # As in the CPU time-window sink, subtraction and addition of
+        # calendar months need not be inverses at the end of a month.
+        var end = tick if trailing else shift_time(start, dtype, period, zone)
+        var lo = search_time(clock, groups[0], start, not sides[0])
+        var hi = search_time(clock, groups[0], end, sides[1])
+        if hi < lo:
+            return None
+        visits += hi - lo
+        if visits > 32000000:
+            return None
+        pairs.append(UInt32(lo))
+        pairs.append(UInt32(hi))
+    var order = List[Int]()
+    if not ordered:
+        order = groups.pop()
+    return DynamicRanges(time.copy(), pairs^, key^, order^)
+
+
+def plan_dynamic_ranges(
+    region: LazyFrame, frame: DataFrame, time: Series
+) raises -> Optional[DynamicRanges]:
+    """The caller has checked the frame shape and clock length and nulls."""
+    ref root = region._plan._nodes[1]
+    ref every = root.window_every()
+    ref period = root.window_period()
+    ref label = root.window_label()
+    ref offset = root.window_offset()
+    var dtype = time.dtype()
+    if label not in ["left", "right", "datapoint"]:
+        return None
+    var fixed = _fixed(every, dtype) and _fixed(period, dtype)
+    var parts = parse_interval(every)
+    if (
+        not fixed
+        and Int(parts[0] != 0) + Int(parts[1] != 0) + Int(parts[2] != 0) != 1
+    ):
+        return None
+    var amount = max(parts[0], max(parts[1], parts[2]))
+    var unit = String("mo") if parts[0] else String("d") if parts[
+        1
+    ] else String("ns")
+    var stride = Truncation(dtype, every)
+    var width = Truncation(dtype, period)
+    var step = stride.step
+    var span = width.step
+    if (
+        (step <= 0 and stride.months <= 0)
+        or (span <= 0 and width.months <= 0)
+        or step > Int64.max - span
+    ):
+        return None
+    var sides = closed_sides(root.window_closed())
+    var key = (
+        String("dynamic_ranges:v1:")
+        + dtype.name()
+        + ":"
+        + every
+        + ":"
+        + period
+        + ":"
+        + offset
+        + ":"
+        + root.window_closed()
+        + ":"
+        + label
+    )
+    if not _range_fields(region, frame, time, key):
+        return None
+    var labels = List[Int64]()
+    var pairs = List[UInt32]()
+    if len(time):
+        var ticks = time.with_dtype(DataType.INT64)
+        if not _physical_predicate_buffers(ticks):
+            return None
+        ref clock = ticks._data[Column[Int64]]
+        for i in range(1, len(time)):
+            if clock._get(i) < clock._get(i - 1):
+                return None
+        var first = clock._get(0)
+        var last = clock._get(len(time) - 1)
+        var margin = (
+            Int64(0) if dtype.is_date() else dtype.per_second() * 172800
+        )
+        if Int128(first) <= Int128(Int64.min) + Int128(step) + Int128(
+            stride.origin
+        ) + Int128(margin) or Int128(last) >= Int128(Int64.max) - Int128(
+            step + span
+        ) - Int128(
+            margin
+        ):
+            return None
+        var zone = zone_of(dtype)
+        var start = shift_time(
+            truncate_time(first, dtype, every, zone), dtype, offset, zone
+        )
+        if (
+            abs(Int128(start) - Int128(first)) > Int128(Int64.max)
+            or Int128(last) - Int128(start) > Int128(Int64.max)
+            or start > Int64.max - span
+        ):
+            return None
+        # Match the CPU's first candidate. At an open left edge the
+        # preceding window may still contain the first observation.
+        var origin = start
+        var k = 0
+        var visited = 0
+        if fixed and start > first:
+            start -= (start - first) // step * step
+        while start > first or (start == first and not sides[0]):
+            if fixed:
+                if start <= Int64.min + step:
+                    return None
+                start -= step
+            else:
+                if visited == 65536:
+                    return None
+                visited += 1
+                k -= 1
+                var previous = _calendar_start(
+                    origin, k, amount, unit, dtype, zone
+                )
+                if previous >= start:
+                    return None
+                start = previous
+        if Int128(last) - Int128(start) > Int128(Int64.max):
+            return None
+        var pairs_read = 0
+        var low = 0
+        while start <= last:
+            low = _position(
+                clock._ptr(), low, len(time), start + Int64(not sides[0])
+            )
+            var end: Int64
+            var following: Int64
+            if fixed:
+                if low == len(time):
+                    break
+                # Skip empty strides but keep a possible right-edge tie.
+                var gap = clock._get(low) - start
+                if gap > step + span:
+                    start += ((gap - span) // step) * step
+                end = start + span
+                following = start + step
+            else:
+                if visited == 65536:
+                    return None
+                visited += 1
+                end = shift_time(start, dtype, period, zone)
+                k += 1
+                following = _calendar_start(
+                    origin, k, amount, unit, dtype, zone
+                )
+                if following <= start or end <= start or end == Int64.max:
+                    return None
+            var high = _position(
+                clock._ptr(), low, len(time), end + Int64(sides[1])
+            )
+            if low < high:
+                pairs_read += high - low
+                if pairs_read > 32000000 or len(labels) >= 65536:
+                    return None
+                labels.append(
+                    start if label
+                    == "left" else end if label
+                    == "right" else clock._get(low)
+                )
+                pairs.append(UInt32(low))
+                pairs.append(UInt32(high))
+            start = following
+    return DynamicRanges(
+        Series(time.name(), Column[Int64](labels^)).with_dtype(dtype),
+        pairs^,
+        key^,
+        List[Int](),
+    )
+
+
+def _page[
+    dtype: DType
+](
+    scope: Scope,
+    source: Series,
+    pairs: List[UInt32],
+    lo: Int,
+    hi: Int,
+    op: Int,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> List[Int64]:
+    comptime if not METAL_TARGET:
+        raise Error("Dynamic ranges require Metal")
+    else:
+        var started = Int(perf_counter_ns())
+        var ctx = scope.context()
+        var groups = len(pairs) // 2
+        var bytes = groups * 24
+        var hold = _NativeReservation(
+            scope, bytes * 2 + 1, owned=bytes + 1, staging=bytes
+        )
+        # A page of empty rolling ranges still emits one reduction
+        # per input row. Bind a nonempty slice for the unused buffer.
+        var base = min(lo, len(source) - 1)
+        var piece = source.slice(base, max(1, hi - base))
+        var owners = List[NativeColumnAny]()
+        var data: DeviceBuffer[dtype]
+        var bitmap: DeviceBuffer[DType.uint8]
+        var value_offset: UInt64
+        var bit_offset: UInt64
+        var nullable: UInt32
+        comptime if dtype == DType.uint8:
+            var views = place_packed_bool(
+                piece,
+                scope,
+                zero_copy and _physical_predicate_buffers(piece),
+                owners,
+                True,
+            )
+            ref view = views[0]
+            data = rebind[DeviceBuffer[dtype]](view.values.copy())
+            bitmap = view.bits.copy()
+            value_offset = UInt64(view.value_bit_offset)
+            bit_offset = UInt64(view.bit_offset)
+            nullable = UInt32(view.nullable)
+        else:
+            var input = _place[dtype](scope, piece, zero_copy)
+            var bits = input.validity()
+            data = input.values()
+            bitmap = bits.take() if bits else ctx.enqueue_create_buffer[
+                DType.uint8
+            ](1)
+            value_offset = UInt64(input.value_offset)
+            bit_offset = UInt64(input.validity_bit_offset)
+            nullable = UInt32(input.has_validity())
+            owners.append(NativeColumnAny(input))
+        var bounds = ctx.enqueue_create_buffer[DType.uint32](2 * groups)
+        var output = ctx.enqueue_create_buffer[DType.int64](2 * groups)
+        var results = List[Int64](length=2 * groups, fill=0)
+        times.upload_ns += Int(perf_counter_ns()) - started
+        started = Int(perf_counter_ns())
+        try:
+            scope.enqueue_upload(ctx, bounds, pairs.unsafe_ptr())
+            ctx.enqueue_function[reduce_dynamic_ranges[dtype]](
+                data,
+                bitmap,
+                bounds,
+                UInt32(base),
+                UInt32(groups),
+                value_offset,
+                bit_offset,
+                nullable,
+                UInt32(op == MIN or op == MAX),
+                UInt32(op == MAX),
+                output,
+                grid_dim=(groups + 127) // 128,
+                block_dim=128,
+            )
+            scope.record_launches()
+            scope.enqueue_download(ctx, output, results.unsafe_ptr())
+            scope.synchronize()
+        except error:
+            try:
+                scope.synchronize()
+            except:
+                pass
+            _ = (
+                piece^,
+                owners^,
+                data^,
+                bitmap^,
+                bounds^,
+                output^,
+                hold^,
+                results^,
+            )
+            raise error^
+        _ = (piece^, owners^, data^, bitmap^, bounds^, output^, hold^)
+        times.kernel_ns += Int(perf_counter_ns()) - started
+        return results^
+
+
+def _bool_result(
+    expr: Expr, pairs: List[UInt32], counts: List[Int64]
+) raises -> Series:
+    # One reduction per source counts both true and non-null values.
+    # Finish all requested aggregates after merging every partial.
+    ref top = expr._nodes[1]
+    var valid = List[Bool]()
+    var flags = List[Bool]()
+    var sums = List[UInt32]()
+    var means = List[Float64]()
+    var totals = List[Int64]()
+    for i in range(len(counts) // 2):
+        var yes = counts[2 * i]
+        var present = counts[2 * i + 1]
+        var rows = Int64(pairs[2 * i + 1] - pairs[2 * i])
+        if top.op == SUM:
+            sums.append(UInt32(yes))
+            valid.append(present >= Int64(top.min_count))
+        elif top.op == MEAN:
+            means.append(
+                Float64(yes) / Float64(present) if present else Float64(0)
+            )
+            valid.append(present > 0)
+        elif top.op in [LEN, COUNT, NULL_COUNT]:
+            totals.append(
+                rows if top.op
+                == LEN else present if top.op
+                == COUNT else rows - present
+            )
+        else:
+            var some = top.op == ANY or top.op == MAX
+            var value = yes > 0 if some else yes == present
+            flags.append(value)
+            if top.op == MIN or top.op == MAX:
+                valid.append(present > 0)
+            else:
+                # Under Kleene logic a true settles any and a false
+                # settles all, even when some values are missing.
+                valid.append(
+                    Bool(top.integer) or present == rows or value == some
+                )
+    if top.op == SUM:
+        return Series(expr._name, Column[UInt32](sums^, valid))
+    if top.op == MEAN:
+        return Series(expr._name, Column[Float64](means^, valid))
+    if top.op in [LEN, COUNT, NULL_COUNT]:
+        return Series(expr._name, Column[Int64](totals^))
+    return Series(expr._name, BoolColumn(flags^, valid))
+
+
+def execute_dynamic_ranges(
+    region: LazyFrame, plan: DynamicRanges, zero_copy: Bool
+) raises -> Tuple[DataFrame, HandoffTimings]:
+    var times = HandoffTimings()
+    var frame = row_scan_frame(region, 0)
+    var columns: List[Series] = [plan.labels.copy()]
+    var scope = Scope(
+        budget=region._plan.device_memory_limit(),
+        service=shared_service(),
+        observation=region._plan._device_observation,
+    )
+    var rows = len(plan.labels)
+    if rows:
+        var started = Int(perf_counter_ns())
+        _ = scope.context()
+        times.context_ns = Int(perf_counter_ns()) - started
+    var live, _, budget = scope.info()
+    ref pairs = plan.pairs
+    var boolean_counts = Dict[String, List[Int64]]()
+    for expr in region._plan._nodes[1].exprs:
+        ref field = expr._nodes[0].text
+        if field in boolean_counts:
+            columns.append(_bool_result(expr, pairs, boolean_counts[field]))
+            continue
+        var source = frame.column(field)
+        if plan.order:
+            source = source.take(plan.order)
+        var logical = source.dtype()
+        var packed = logical == DataType.BOOL
+        var wide = not packed and logical != DataType.INT32
+        if logical.is_temporal():
+            source = source.with_dtype(DataType.INT64)
+        ref top = expr._nodes[1]
+        var valid = List[Bool](capacity=rows)
+        var integers = List[Int64]()
+        var means = List[Float64]()
+        var extrema = List[Int32]()
+        # Stream bounds in window order. A large window can have several
+        # partials on a page or continue on the next page. Overlap can
+        # move the next start backwards after a split, so track both
+        # ends of the actual slice covered by this batch.
+        var width = 9 if wide else 5
+        var window = 0
+        var cursor = Int(pairs[0]) if rows else 0
+        var finished = 0
+        var value = Int64(0)
+        var exact = logical == DataType.INT64 and top.op in [SUM, MEAN]
+        var total = Int128(0)
+        var count = Int64(0)
+        var bounds = List[UInt32]()
+        while window < rows:
+            bounds.clear()
+            var lo = cursor
+            var hi = cursor
+            while window < rows:
+                var end = Int(pairs[2 * window + 1])
+                var stop = min(cursor + RANGE_TILE, end)
+                var start = min(lo, cursor)
+                if budget >= 0:
+                    # Allow for data and validity plus 48 bytes per
+                    # partial for bounds and results on both sides.
+                    var available = (
+                        budget - live - 1 - 48 * (len(bounds) // 2 + 1)
+                    )
+                    var span = max(1, max(hi, stop) - start)
+                    # Device and staging each hold two packed bitmaps.
+                    var required = (
+                        4 * ((span + 7) // 8) if packed else span * width
+                    )
+                    if required > available:
+                        if bounds:
+                            break
+                        # The exact reservation in _page decides whether
+                        # even a single input and its validity fit.
+                        var fits = (
+                            (available // 4)
+                            * 8 if packed else available
+                            // width
+                        )
+                        stop = min(stop, cursor + max(1, fits))
+                lo = start
+                hi = max(hi, stop)
+                bounds.append(UInt32(cursor))
+                bounds.append(UInt32(stop))
+                cursor = stop
+                if cursor == end:
+                    window += 1
+                    if window < rows:
+                        cursor = Int(pairs[2 * window])
+            var page: List[Int64]
+            if packed:
+                page = _page[DType.uint8](
+                    scope,
+                    source,
+                    bounds,
+                    lo,
+                    hi,
+                    SUM,
+                    zero_copy and budget < 0,
+                    times,
+                )
+            elif wide:
+                page = _page[DType.int64](
+                    scope,
+                    source,
+                    bounds,
+                    lo,
+                    hi,
+                    top.op,
+                    zero_copy and budget < 0,
+                    times,
+                )
+            else:
+                page = _page[DType.int32](
+                    scope,
+                    source,
+                    bounds,
+                    lo,
+                    hi,
+                    top.op,
+                    zero_copy and budget < 0,
+                    times,
+                )
+            var started = Int(perf_counter_ns())
+            for i in range(len(bounds) // 2):
+                var word = page[2 * i + 1]
+                var seen = word & ((1 << RANGE_COUNT_BITS) - 1)
+                if exact:
+                    # Reconstruct before rounding, applying min_count or
+                    # checking overflow. Different pages can cancel.
+                    total += (Int128(word >> RANGE_COUNT_BITS) << 32) + Int128(
+                        page[2 * i]
+                    )
+                    count += seen
+                elif seen:
+                    var part = page[2 * i]
+                    if packed:
+                        value += part
+                    elif top.op == MIN:
+                        value = min(value, part) if count else part
+                    elif top.op == MAX:
+                        value = max(value, part) if count else part
+                    else:
+                        # At most 65,536 Int32 observations per window.
+                        value += part
+                    count += seen
+                if bounds[2 * i + 1] != pairs[2 * finished + 1]:
+                    continue
+                if exact:
+                    if top.op == MEAN:
+                        valid.append(count > 0)
+                        means.append(
+                            total.cast[DType.float64]()
+                            / Float64(count) if count else Float64(0)
+                        )
+                    else:
+                        var present = count >= Int64(top.min_count)
+                        # CPU gather and bounds reductions can check
+                        # overflow on different sides of min_count.
+                        # Let the executor decide even for masked sums.
+                        if total < Int128(Int64.min) or total > Int128(
+                            Int64.max
+                        ):
+                            raise data_fault("Int64 expression sum overflow")
+                        valid.append(present)
+                        integers.append(Int64(total) if present else Int64(0))
+                    total = 0
+                elif packed:
+                    integers.append(value)
+                    integers.append(count)
+                elif top.op == SUM:
+                    valid.append(count >= Int64(top.min_count))
+                    integers.append(value)
+                elif wide:
+                    valid.append(count > 0)
+                    integers.append(value)
+                elif top.op == MEAN:
+                    valid.append(count > 0)
+                    means.append(
+                        Float64(value) / Float64(count) if count else Float64(0)
+                    )
+                else:
+                    valid.append(count > 0)
+                    extrema.append(Int32(value))
+                finished += 1
+                count = 0
+                value = 0
+            times.finish_ns += Int(perf_counter_ns()) - started
+        if packed:
+            columns.append(_bool_result(expr, pairs, integers))
+            boolean_counts[field] = integers^
+        elif top.op == SUM or (wide and top.op != MEAN):
+            var result = Series(expr._name, Column[Int64](integers^, valid))
+            if logical.is_temporal():
+                result = result.with_dtype(logical)
+            columns.append(result^)
+        elif top.op == MEAN:
+            columns.append(Series(expr._name, Column[Float64](means^, valid)))
+        else:
+            columns.append(Series(expr._name, Column[Int32](extrema^, valid)))
+    scope.mark_success()
+    return (DataFrame(columns^), times^)
