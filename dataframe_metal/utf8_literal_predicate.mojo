@@ -497,10 +497,10 @@ def plan_utf8_filter(region: LazyFrame) raises -> Optional[LiteralFilter]:
                 else:
                     # A fixed repeat can exceed the program limit yet
                     # still fit the literal kernel. Never fold captures.
-                    needle = fixed_regex_bytes(literal)
+                    needle = fixed_regex_bytes(literal, regex_program)
                     if not needle:
                         return None
-                    if op.op == STR_CONTAINS:
+                    if not regex_program and op.op == STR_CONTAINS:
                         mode = 2
             elif op.op == STR_CONTAINS and kind == 0:
                 mode = 2
@@ -667,6 +667,18 @@ def literal_key(plan: LiteralFilter) -> String:
             + String(len(plan.literal))
         )
     if plan.regex_program:
+        if not plan.literal[0]:
+            return (
+                String("utf8_repeat_choice:v1:")
+                + String(plan.options)
+                + ":arms="
+                + String(Int(plan.literal[1]))
+                + ":width="
+                + String(1 + Int(plan.literal[2]))
+                + ":repeat="
+                + String(Int(plan.literal[3]) + 1)
+                + (":select" if plan.project else ":filter")
+            )
         return (
             (
                 String("utf8_matches:v1:") if plan.all_matches() else String(
