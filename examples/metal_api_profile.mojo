@@ -53,13 +53,23 @@ from dataframe.dtype import CategoricalDictionary
 from dataframe_metal.metal import MetalRuntime
 
 
-def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
+def check(
+    label: String,
+    query: LazyFrame,
+    gpu: Bool = True,
+    *,
+    nonstreaming_budget: Int = -1,
+) -> Int:
     # Every case has one terminal output. A launch on an input node alone
     # cannot establish placement of the operation under examination.
     try:
-        var expected = query.collect(engine="cpu")
-        var automatic = query.profile(engine="auto")
-        var result = query.profile(accelerator=MetalRuntime())
+        var streaming = nonstreaming_budget < 0
+        var expected = query.collect(engine="cpu", streaming=streaming)
+        var automatic = query.profile(engine="auto", streaming=streaming)
+        var result = query.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=nonstreaming_budget),
+            streaming=streaming,
+        )
         var same = expected.equals(automatic[0]) and expected.equals(result[0])
         if label in [
             "exp",
@@ -193,6 +203,11 @@ def check(label: String, query: LazyFrame, gpu: Bool = True) -> Int:
             var submitted = report.item(i, "gpu_launches").int64()
             var completed = report.item(i, "gpu_completed_launches").int64()
             var reason = report.item(i, "fallback_reason").string()
+            if label == "bounded_grouped_join" and device == "metal":
+                same &= (
+                    report.item(i, "algorithm").string()
+                    == "handoff join aggregation"
+                )
             reached |= (
                 device == "metal"
                 and status == "completed"
@@ -3587,6 +3602,56 @@ def check_validity() raises -> Int:
     return fails
 
 
+def check_group_budgets() raises -> Int:
+    # At 8 KiB the ordinary table does not fit. Repeated keys must
+    # remain in the same partition across input pages.
+    var keys = List[Int32]()
+    var values = List[Int64]()
+    var valid = List[Bool]()
+    for i in range(339):
+        keys.append(Int32(112 - i % 113))
+        values.append((Int64(i % 3 - 1) << 38) + Int64(i))
+        valid.append(i % 113 != 4 and i % 7 != 0)
+    var left = DataFrame(
+        [
+            Series("id", Column[Int32](List[Int32](length=len(keys), fill=1))),
+            Series("k", Column[Int32](keys^)),
+            Series("v", Column[Int64](values^, valid)),
+        ]
+    )
+    var summaries: List[Expr] = [
+        col("v").mean().alias("avg"),
+        col("v").min().alias("lo"),
+        col("v").max().alias("hi"),
+        col("v").count().alias("present"),
+        col("v").len().alias("rows"),
+    ]
+    var fails = check(
+        "bounded_direct_groups",
+        left.lazy().group_by("k", maintain_order=True).agg(summaries),
+        nonstreaming_budget=8192,
+    )
+    # Repeated build keys force more than one page of pairs. Check the
+    # terminal algorithm as well as the device to catch a materialized join.
+    var right = DataFrame(
+        [
+            Series("id", Column[Int32]([1, 1, 1])),
+            Series("x", Column[Float32]([-2, 7, 8], [True, False, True])),
+        ]
+    )
+    summaries.append(col("x").null_count().alias("missing"))
+    summaries.append(col("x").mean().alias("x_mean"))
+    fails += check(
+        "bounded_grouped_join",
+        left.lazy()
+        .join(right.lazy(), on=["id"])
+        .group_by("id", maintain_order=True)
+        .agg(summaries),
+        nonstreaming_budget=16384,
+    )
+    return fails
+
+
 def run_audit() raises:
     var args = argv()
     if len(args) > 2 or (len(args) == 2 and String(args[1]) != "--strict"):
@@ -3595,6 +3660,7 @@ def run_audit() raises:
         "case parity auto_launches forced_device status submitted completed fallback_reason"
     )
     var failures = check_features()
+    failures += check_group_budgets()
     failures += check_validity()
     failures += check_analytics()
     failures += check_more()
