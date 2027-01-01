@@ -15,6 +15,15 @@ comptime NO_CHAR = 4
 comptime INSTRUCTION_BYTES = 6
 comptime INTERVAL_BYTES = 12
 comptime PATTERN_HEADER = 4
+# Zero instructions select a literal repetition. Arm counts use five bits;
+# flags identify an offset table, ambiguous prefixes and an optional
+# high count byte after the literal data.
+comptime VARIABLE_ARMS = 0x80
+comptime PREFIX_ARMS = 0x40
+comptime LONG_REPEAT = 0x20
+comptime REPEAT_BYTES = 4096
+comptime ARM_COUNT = 0x1F
+comptime CHOICE_LIMIT = 256
 comptime Bytes = Pointer[UInt8, UntrackedOrigin[mut=False]]
 
 
@@ -42,8 +51,162 @@ def _symbol(pattern: Bytes, table: Int, intervals: Int, cp: Int) -> Int:
 
 
 @always_inline
+def _arm_width(
+    text: Bytes, at: Int, end: Int, pattern: Bytes, arms: Int, arm: Int
+) -> Int:
+    var start = Int(pattern[unsafe_offset=5 + arm])
+    var width = Int(pattern[unsafe_offset=6 + arm]) - start
+    if width > end - at:
+        return 0
+    var first = 6 + arms + start
+    for i in range(width):
+        if text[unsafe_offset=at + i] != pattern[unsafe_offset=first + i]:
+            return 0
+    return width
+
+
+def _choice_endpoint(
+    text: Bytes,
+    pos: Int,
+    end: Int,
+    pattern: Bytes,
+    arms: Int,
+    copies: Int,
+    shortest: Int,
+    longest: Int,
+) -> Int:
+    # A shorter or longer alternative may rescue a dead end. For each
+    # suffix, keep its first successful endpoint relative to pos. Index
+    # each layer from its minimum possible offset, so only the spread
+    # (longest - shortest) * copies needs scratch. A transition advances
+    # by width - shortest >= 0, allowing left-to-right updates in place.
+    var endpoints = unsafe_stack_allocation[CHOICE_LIMIT + 1, UInt16]()
+    var limit = min(end - pos, longest * copies)
+    for at in range(copies * shortest, limit + 1):
+        endpoints[unsafe_offset=at - copies * shortest] = UInt16(at)
+    for depth in range(copies):
+        var left = copies - 1 - depth
+        var last = min(left * longest, limit - (depth + 1) * shortest)
+        for at in range(left * shortest, last + 1):
+            var index = at - left * shortest
+            var hit = UInt16(0)
+            for arm in range(arms):
+                var width = _arm_width(
+                    text,
+                    pos + at,
+                    pos + limit - depth * shortest,
+                    pattern,
+                    arms,
+                    arm,
+                )
+                if width:
+                    hit = endpoints[unsafe_offset=index + width - shortest]
+                    if hit:
+                        break
+            endpoints[unsafe_offset=index] = hit
+    return Int(endpoints[unsafe_offset=0])
+
+
+@always_inline
+def _repeat_count(pattern: Bytes, after: Int) -> Int:
+    var copies = Int(pattern[unsafe_offset=3]) + 1
+    if Int(pattern[unsafe_offset=1]) & LONG_REPEAT:
+        copies += Int(pattern[unsafe_offset=after]) << 8
+    return copies
+
+
+def _variable_choice(
+    text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int
+) -> UInt64:
+    var mode = Int(pattern[unsafe_offset=1])
+    var arms = mode & ARM_COUNT
+    var longest = Int(pattern[unsafe_offset=2]) + 1
+    var copies = _repeat_count(
+        pattern, 6 + arms + Int(pattern[unsafe_offset=5 + arms])
+    )
+    var shortest = Int(pattern[unsafe_offset=4]) + 1
+    var pos = start
+    var count = UInt64(0)
+    while pos <= end - shortest * copies:
+        # Try the ordered path first. With prefix-free alternatives
+        # there is at most one path, even when widths differ.
+        var at = pos
+        var consumed = 0
+        while consumed < copies:
+            var width = 0
+            for arm in range(arms):
+                width = _arm_width(text, at, end, pattern, arms, arm)
+                if width:
+                    break
+            if not width:
+                break
+            at += width
+            consumed += 1
+        var size = at - pos if consumed == copies else 0
+        if not size and consumed and mode & PREFIX_ARMS:
+            size = _choice_endpoint(
+                text, pos, end, pattern, arms, copies, shortest, longest
+            )
+        if size:
+            if op == STR_CONTAINS:
+                return 1
+            if op == STR_FIND:
+                return UInt64(pos - start)
+            count += 1
+            pos += size
+        else:
+            pos += 1
+    return UInt64(UInt32.max) if op == STR_FIND else count
+
+
+def _repeat_choice(
+    text: Bytes, start: Int, end: Int, pattern: Bytes, op: Int
+) -> UInt64:
+    if Int(pattern[unsafe_offset=1]) & VARIABLE_ARMS:
+        return _variable_choice(text, start, end, pattern, op)
+    # An arm is a complete UTF-8 literal and every arm has the same byte
+    # width. All successful paths therefore share both match endpoints.
+    var arms = Int(pattern[unsafe_offset=1]) & ARM_COUNT
+    var width = 1 + Int(pattern[unsafe_offset=2])
+    var length = width * _repeat_count(pattern, PATTERN_HEADER + arms * width)
+    var count = UInt64(0)
+    var pos = start
+    while pos <= end - length:
+        var at = pos
+        while at < pos + length:
+            var matched = False
+            for arm in range(arms):
+                var first = PATTERN_HEADER + arm * width
+                var i = 0
+                while (
+                    i < width
+                    and text[unsafe_offset=at + i]
+                    == pattern[unsafe_offset=first + i]
+                ):
+                    i += 1
+                if i == width:
+                    matched = True
+                    break
+            if not matched:
+                break
+            at += width
+        if at == pos + length:
+            if op == STR_CONTAINS:
+                return 1
+            if op == STR_FIND:
+                return UInt64(pos - start)
+            count += 1
+            pos = at
+        else:
+            # Every shorter suffix of a one-byte run would encounter
+            # the same mismatch. Wider arms may match at another alignment.
+            pos = at + 1 if width == 1 else pos + 1
+    return UInt64(UInt32.max) if op == STR_FIND else count
+
+
+@always_inline
 def _run[
-    capture: Bool, all_matches: Bool = False
+    capture: Bool, all_matches: Bool = False, output_type: DType = DType.uint32
 ](
     text: Bytes,
     start: Int,
@@ -51,9 +214,12 @@ def _run[
     pattern: Bytes,
     op: Int,
     slot: UInt32,
-    output: Pointer[UInt32, MutUntrackedOrigin],
+    output: Pointer[Scalar[output_type], MutUntrackedOrigin],
     row: Int,
 ) -> UInt64:
+    comptime if not capture and not all_matches:
+        if not pattern[unsafe_offset=0]:
+            return _repeat_choice(text, start, end, pattern, op)
     # Failure is zero and a split takes its first successful branch.
     # Normal states hold the non-overlapping count or max for an empty
     # success. Capture states hold two one-based byte positions. An
@@ -137,10 +303,14 @@ def _run[
             # Row i starts at byte offset + i so it owns a final boundary
             # even when the next row starts at the same byte offset.
             if slot == 1:
-                output[unsafe_offset=pos + row] = UInt32(UInt64(answer) >> 32)
+                output[unsafe_offset=pos + row] = Scalar[output_type](
+                    UInt64(answer) >> 32
+                )
             else:
-                output[unsafe_offset=2 * (pos + row)] = UInt32(answer)
-                output[unsafe_offset=2 * (pos + row) + 1] = UInt32(
+                output[unsafe_offset=2 * (pos + row)] = Scalar[output_type](
+                    answer
+                )
+                output[unsafe_offset=2 * (pos + row) + 1] = Scalar[output_type](
                     UInt64(answer) >> 32
                 )
         elif capture:
@@ -172,6 +342,37 @@ def _run[
         return selected
     else:
         return UInt64(found if op == STR_FIND else search)
+
+
+def row_regex_flags(
+    offsets: Pointer[Int64, UntrackedOrigin[mut=False]],
+    data: Bytes,
+    indices: Pointer[Int64, UntrackedOrigin[mut=False]],
+    programs: Bytes,
+    rows: UInt32,
+    flags: Pointer[UInt8, MutUntrackedOrigin],
+):
+    var row = global_idx.x
+    if row >= Int(rows):
+        return
+    var at = indices[unsafe_offset=row]
+    if at < 0:
+        flags[unsafe_offset=row] = 2
+        return
+    var start = Int(offsets[unsafe_offset=row] - offsets[])
+    var end = Int(offsets[unsafe_offset=row + 1] - offsets[])
+    flags[unsafe_offset=row] = UInt8(
+        _run[False, False, DType.uint8](
+            data,
+            start,
+            end,
+            programs.unsafe_offset(Int(at)),
+            STR_CONTAINS,
+            0,
+            flags,
+            row,
+        )
+    )
 
 
 def regex_flags(

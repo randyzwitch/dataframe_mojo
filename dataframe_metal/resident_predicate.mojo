@@ -2,7 +2,7 @@
 from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.target import MetalContext as DeviceContext
 from std.memory import ArcPointer
-from dataframe import DataFrame, Expr
+from dataframe import DataFrame, DataType, Expr
 from dataframe.expr import (
     AND,
     OR,
@@ -12,6 +12,7 @@ from dataframe.expr import (
     COL,
     IS_NULL,
     IS_NOT_NULL,
+    STR_MATCH_ROWS,
 )
 from .resident_plan import resident_region
 from .accelerator.gpu.erased_input import NumericView, resident_view
@@ -20,6 +21,7 @@ from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
 from .resident_counts import _validity
 from .accelerator.gpu.resident_predicate import (
     resident_text_flags,
+    resident_pair_flags,
     resident_validity_flags,
     combine_resident_flags,
 )
@@ -37,6 +39,13 @@ struct _NullTest(Copyable, Movable):
 
 
 @fieldwise_init
+struct _TextPair(Copyable, Movable):
+    var source: String
+    var pattern: String
+    var options: UInt32
+
+
+@fieldwise_init
 struct ResidentPredicate(Movable):
     var numeric: Optional[RowFilterPlan]
     var text: List[LiteralFilter]
@@ -47,6 +56,7 @@ struct ResidentPredicate(Movable):
     var code: List[Int]
     var masks: Int
     var validity: List[_NullTest]
+    var pairs: List[_TextPair]
 
     def metadata(self) -> Int:
         var size = 0
@@ -78,6 +88,7 @@ def _conjunction(
             List[Int](),
             1,
             List[_NullTest](),
+            List[_TextPair](),
         )
 
     # Only split conjunctions at the top level. A row survives an AND
@@ -132,6 +143,7 @@ def _conjunction(
         List[Int](),
         1,
         List[_NullTest](),
+        List[_TextPair](),
     )
 
 
@@ -139,6 +151,7 @@ comptime MASK_AND = -1
 comptime MASK_OR = -2
 comptime NUMERIC_LEAF = -3
 comptime VALIDITY_LEAF = -4
+comptime PAIR_LEAF = -5
 
 
 def resident_predicate(
@@ -153,6 +166,7 @@ def resident_predicate(
     var text = List[LiteralFilter]()
     var branches = List[RowFilterPlan]()
     var validity = List[_NullTest]()
+    var pairs = List[_TextPair]()
     var inputs = List[String]()
     var code = List[Int]()
     var depth = 0
@@ -192,7 +206,39 @@ def resident_predicate(
             leaves += 1
             if leaves > 16:
                 return None
-            if node.op == IS_NULL or node.op == IS_NOT_NULL:
+            if node.op == STR_MATCH_ROWS:
+                if (
+                    node.left < 0
+                    or node.right < 0
+                    or node.left >= at
+                    or node.right >= at
+                    or node.integer < 0
+                    or node.integer > 2
+                ):
+                    return None
+                ref source = predicate._nodes[node.left]
+                ref pattern = predicate._nodes[node.right]
+                if (
+                    source.op != COL
+                    or pattern.op != COL
+                    or source.text not in schema.columns()
+                    or pattern.text not in schema.columns()
+                ):
+                    return None
+                if (
+                    schema.column(source.text).dtype() != DataType.STRING
+                    or schema.column(pattern.text).dtype() != DataType.STRING
+                ):
+                    return None
+                pairs.append(
+                    _TextPair(
+                        source.text.copy(),
+                        pattern.text.copy(),
+                        UInt32(node.integer) | (UInt32(inverted) << 2),
+                    )
+                )
+                code.append(PAIR_LEAF)
+            elif node.op == IS_NULL or node.op == IS_NOT_NULL:
                 if node.left < 0 or node.left >= at:
                     return None
                 ref field = predicate._nodes[node.left]
@@ -230,10 +276,10 @@ def resident_predicate(
             # Chained filter calls intersect their completed expressions.
             code.append(MASK_AND)
             depth -= 1
-    if (not text and not validity) or depth != 1:
+    if (not text and not validity and not pairs) or depth != 1:
         return None
     return ResidentPredicate(
-        None, text^, inputs^, branches^, code^, maximum, validity^
+        None, text^, inputs^, branches^, code^, maximum, validity^, pairs^
     )
 
 
@@ -386,6 +432,7 @@ def _evaluate_logic[
     var depth = 0
     var branch = 0
     var test = 0
+    var pair = 0
     var input = 0
     var length = (rows + 31) // 32 if packed else rows
     for op in plan.code:
@@ -405,7 +452,35 @@ def _evaluate_logic[
         if depth < len(slots):
             target = slots[depth].copy()
         var next: FilterMask
-        if op == VALIDITY_LEAF:
+        if op == PAIR_LEAF:
+            ref spec = plan.pairs[pair]
+            pair += 1
+            ref a = text[spec.source][]
+            ref b = text[spec.pattern][]
+            var owned = 0 if target else 4 * length
+            var reservation = _NativeReservation(scope, owned, owned=owned)
+            var flags = (
+                target.value().copy() if target else ctx.enqueue_create_buffer[
+                    DType.uint32
+                ](length)
+            )
+            ctx.enqueue_function[resident_pair_flags[packed]](
+                a.directory,
+                a.payload,
+                UInt32(len(a.payload)),
+                b.directory,
+                b.payload,
+                UInt32(len(b.payload)),
+                spec.options,
+                UInt32(start),
+                UInt32(rows),
+                flags,
+                grid_dim=(rows + 63) // 64,
+                block_dim=64,
+            )
+            scope.record_launches()
+            next = FilterMask(reservation^, List[UInt64](), None, flags^)
+        elif op == VALIDITY_LEAF:
             next = _validity_mask[packed](
                 ctx,
                 scope,
@@ -461,6 +536,18 @@ def enqueue_resident_mask[
     var stages = List[FilterMask]()
     var length = (rows + 31) // 32 if packed else rows
     # Check the complete chain before submitting its first predicate.
+    for pair in plan.pairs:
+        ref a = text[pair.source][]
+        ref b = text[pair.pattern][]
+        if (
+            start < 0
+            or rows <= 0
+            or start + rows > min(a.length, b.length)
+            or start + rows >= min(len(a.directory), len(b.directory))
+        ):
+            raise Error("Invalid resident text pair window")
+        if a.max_width > 65536 or b.max_width > 256:
+            raise Error("Resident text comparison exceeds row byte limits")
     _ = scope.check(plan.metadata() + 4 * length * plan.masks)
     try:
         if plan.code:

@@ -1295,6 +1295,7 @@ struct DataFrame(Copyable, Sized, Writable):
                 "higher",
                 "nearest",
                 "midpoint",
+                "equiprobable",
             ]:
                 raise Error("Invalid quantile interpolation")
         var expressions = List[Expr](capacity=self.width())

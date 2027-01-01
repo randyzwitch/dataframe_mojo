@@ -21,6 +21,12 @@ Each edge is written as text: "u" for UNBOUNDED, or a sign and an amount:
 "-" for PRECEDING, "+" for FOLLOWING, so CURRENT ROW is "+0". The amount is
 a plain number ("5", "2.5"), or for date and timestamp keys a duration as
 `dt.offset_by` takes it ("1d", "36h", "3mo").
+
+The functions are named in `node.text`: counts, sums, means, extremes,
+values at a row of the frame, and the moments ("std" and "var", with the
+delta degrees of freedom in `node.integer`) and quantiles ("quantile_cont",
+which interpolates, and "quantile_disc", which picks a value of the frame;
+the fraction follows the edges in `node.text2`).
 """
 from std.math import isnan
 
@@ -30,7 +36,10 @@ from dataframe.expr import (
     ROLLING_MAX,
     ROLLING_MEAN,
     ROLLING_MIN,
+    ROLLING_STD,
     ROLLING_SUM,
+    ROLLING_VAR,
+    _bits_float,
 )
 from dataframe.kernels.binary import validity
 from dataframe.kernels.temporal import Offset
@@ -46,6 +55,7 @@ from dataframe.window import (
     _narrow_sum,
     _widen,
 )
+from dataframe.window_quantile import quantile_frames
 
 # What each row's key is: a value, NaN, or null.
 comptime _VALUE: UInt8 = 0
@@ -471,8 +481,10 @@ def _reduced(
     begins: List[Int],
     ends: List[Int],
     starts: List[Int],
+    quantile: Float64,
 ) raises -> Series:
-    """The function `node.text` names over each row's frame of `input`."""
+    """The function `node.text` names over each row's frame of `input`;
+    `quantile` is the fraction the quantile functions take."""
     var how = node.text
     var n = len(input)
     if how == "count_rows" or how == "count":
@@ -513,6 +525,18 @@ def _reduced(
                 k = hi - 1
             source[i] = places[k] if k >= lo and k < hi else -1
         return input.take_or_null(source)
+    if how == "std" or how == "var":
+        var spec = node.copy()
+        spec.op = ROLLING_STD if how == "std" else ROLLING_VAR
+        # The delta degrees of freedom: a frame needs more values than that.
+        spec.min_count = Int(node.integer)
+        return _frames(spec, input, begins, ends, starts, 1)
+    if how == "quantile_cont":
+        return quantile_frames(
+            input, begins, ends, starts, 1, quantile, "linear"
+        )
+    if how == "quantile_disc":
+        return _discrete_quantiles(input, begins, ends, starts, quantile)
     var op: Int
     if how == "sum":
         op = ROLLING_SUM
@@ -539,6 +563,41 @@ def _reduced(
     return _frames(spec, input, begins, ends, starts, 1)
 
 
+def _discrete_quantiles(
+    input: Series,
+    begins: List[Int],
+    ends: List[Int],
+    starts: List[Int],
+    quantile: Float64,
+) raises -> Series:
+    """Each frame's value at the fraction `quantile` of its sorted values,
+    without interpolation: the smallest value that at least that fraction
+    of the frame's values are at or below, so the position ceil(c * q) - 1
+    (at least 0) among the frame's c values in order. The value is one of
+    the frame's own, of any type that sorts: the quantile is taken of each
+    value's rank in sort order, and the rank is then read back as a row
+    that holds it."""
+    var ranks = input._sort_ranks(False, True)
+    var n = len(ranks)
+    var valid = validity(input)
+    var rank_column = List[Float64](capacity=n)
+    var row_of = List[Int](length=n + 2, fill=-1)
+    for i in range(n):
+        rank_column.append(Float64(ranks[i]))
+        if valid[i] and row_of[ranks[i]] < 0:
+            row_of[ranks[i]] = i
+    var as_ranks = Series("", Column[Float64](rank_column^, valid))
+    var picked = quantile_frames(
+        as_ranks, begins, ends, starts, 1, quantile, "equiprobable"
+    )
+    ref chosen = picked._data[Column[Float64]]
+    var source = List[Int](length=n, fill=-1)
+    for j in range(n):
+        if chosen._valid(j):
+            source[j] = row_of[Int(chosen._get(j))]
+    return input.take_or_null(source)
+
+
 def range_frame_op(
     node: Node, input: Series, key: Series, ids: List[Int]
 ) raises -> Series:
@@ -551,8 +610,11 @@ def range_frame_op(
         return range_frame_op(node, input.rechunk(), key.rechunk(), ids)
     var n = len(input)
     var edges = node.text2.split(";")
-    if len(edges) != 2:
+    if len(edges) != 2 and len(edges) != 3:
         raise Error("a frame needs two edges: " + node.text2)
+    var quantile = Float64(0.5)
+    if len(edges) == 3:
+        quantile = _bits_float(String(edges[2]))
     var descending = (node.min_count & 1) != 0
     var parts = _contiguous(n, ids)
     var values = input.copy()
@@ -563,7 +625,9 @@ def range_frame_op(
     var bounds = range_frame_bounds(
         keys, parts.starts, String(edges[0]), String(edges[1]), descending
     )
-    var result = _reduced(node, values, bounds[0], bounds[1], parts.starts)
+    var result = _reduced(
+        node, values, bounds[0], bounds[1], parts.starts, quantile
+    )
     if len(parts.order) == 0:
         return result^
     var inverse = List[Int](unsafe_uninit_length=n)

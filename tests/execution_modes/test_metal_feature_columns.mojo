@@ -82,7 +82,7 @@ def test_metal_mixed_feature_columns_read_original_fields() raises:
             frame.lazy().select_exprs([col("x").sqrt(), col("day").count()])
         )
     )
-    for pattern in [".*", "^(é|h).*"]:
+    for pattern in [".*", "^(é|h).*", "(ab){40}", "(ab|cd){40}", "(a|cd){129}"]:
         var query = frame.lazy().select_exprs(
             [col("x").sqrt(), col("s").str().contains(pattern)]
         )
@@ -97,7 +97,7 @@ def test_metal_mixed_feature_columns_read_original_fields() raises:
     assert_false(
         supports_features(
             frame.lazy().select_exprs(
-                [col("x").sqrt(), col("s").str().contains("(ab){40}")]
+                [col("x").sqrt(), col("s").str().contains("(a|aa){257}")]
             )
         )
     )

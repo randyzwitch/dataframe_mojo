@@ -1087,6 +1087,10 @@ def quantile_in(
         wanted = upper
     elif method == "nearest":
         wanted = min(Int(floor(position + 0.5)), n - 1)
+    elif method == "equiprobable":
+        # The smallest value with at least the fraction q of the values at
+        # or below it: the first of them in order once ceil(q * n) are.
+        wanted = min(max(Int(ceil(q * Float64(n))), 1) - 1, n - 1)
     if wanted < numbers:
         _select(ordered, wanted)
         if upper == wanted + 1 and upper < numbers:
@@ -1108,8 +1112,8 @@ def quantile_in(
         return ordered[lower]
     if method == "higher":
         return ordered[upper]
-    if method == "nearest":
-        return ordered[min(Int(floor(position + 0.5)), n - 1)]
+    if method == "nearest" or method == "equiprobable":
+        return ordered[wanted]
     # Two equal values give that value: interpolating between two equal
     # infinities would compute inf - inf, which is NaN.
     if lower == upper or fraction == 0 or ordered[lower] == ordered[upper]:
