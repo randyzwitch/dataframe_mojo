@@ -2,6 +2,12 @@
 from max.gpu import global_idx
 from std.memory import Pointer
 
+# The low 13 bits of the second output word fit the valid count on
+# one tile. The other bits hold the signed sum of the high halves
+# or the first winning offset within an extrema tile.
+comptime RANGE_TILE = 4096
+comptime RANGE_COUNT_BITS = 13
+
 
 def reduce_dynamic_ranges[
     dtype: DType
@@ -24,6 +30,7 @@ def reduce_dynamic_ranges[
     var lo = Int(bounds[unsafe_offset=2 * slot] - first)
     var hi = Int(bounds[unsafe_offset=2 * slot + 1] - first)
     var total = Int64(0)
+    var high = Int64(0)
     var count = Int64(0)
     for i in range(lo, hi):
         if nullable:
@@ -43,9 +50,16 @@ def reduce_dynamic_ranges[
         else:
             value = Int64(values[unsafe_offset=Int(value_offset) + i])
         if not extrema:
-            total += value
+            comptime if dtype == DType.int64:
+                # Each half sums exactly in 44 bits, even when the
+                # partial sum or a running prefix exceeds Int64.
+                total += value & Int64(0xFFFF_FFFF)
+                high += value >> 32
+            else:
+                total += value
         elif not count or (value > total if largest else value < total):
             total = value
+            high = Int64(i - lo)
         count += 1
     output[unsafe_offset=2 * slot] = total
-    output[unsafe_offset=2 * slot + 1] = count
+    output[unsafe_offset=2 * slot + 1] = (high << RANGE_COUNT_BITS) | count

@@ -6,6 +6,8 @@ from dataframe.expr import (
     SUM,
     MIN,
     MAX,
+    ARG_MIN,
+    ARG_MAX,
     MEAN,
     ANY,
     ALL,
@@ -15,6 +17,7 @@ from dataframe.expr import (
     Expr,
 )
 from dataframe.storage.boolean import BoolColumn
+from .accelerator.faults import data_fault
 from max.gpu.host import DeviceBuffer
 from .accelerator.gpu.packed_bool_input import place_packed_bool
 from dataframe.kernels.temporal import Truncation
@@ -31,7 +34,11 @@ from dataframe.time.windows import (
     truncate_time,
     _position,
 )
-from .accelerator.gpu.dynamic_ranges import reduce_dynamic_ranges
+from .accelerator.gpu.dynamic_ranges import (
+    reduce_dynamic_ranges,
+    RANGE_TILE,
+    RANGE_COUNT_BITS,
+)
 from .accelerator.gpu.query_scope import Scope, shared_service
 from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
@@ -106,15 +113,12 @@ def _range_fields(
                 or values.is_chunked()
             ):
                 return False
-        elif top.op not in [SUM, MIN, MAX, MEAN] or (
+        elif top.op not in [SUM, MIN, MAX, ARG_MIN, ARG_MAX, MEAN] or (
             (
-                values.dtype() != DataType.INT32
+                values.dtype() not in [DataType.INT32, DataType.INT64]
                 and not (
-                    top.op in [MIN, MAX]
-                    and (
-                        values.dtype() == DataType.INT64
-                        or values.dtype().is_temporal()
-                    )
+                    top.op in [MIN, MAX, ARG_MIN, ARG_MAX]
+                    and values.dtype().is_temporal()
                 )
             )
             or values.is_chunked()
@@ -427,8 +431,8 @@ def _page[
                 value_offset,
                 bit_offset,
                 nullable,
-                UInt32(op == MIN or op == MAX),
-                UInt32(op == MAX),
+                UInt32(op in [MIN, MAX, ARG_MIN, ARG_MAX]),
+                UInt32(op == MAX or op == ARG_MAX),
                 output,
                 grid_dim=(groups + 127) // 128,
                 block_dim=128,
@@ -544,6 +548,9 @@ def execute_dynamic_ranges(
         var integers = List[Int64]()
         var means = List[Float64]()
         var extrema = List[Int32]()
+        var arg = top.op == ARG_MIN or top.op == ARG_MAX
+        var positions = List[UInt32]()
+        var position = UInt32(0)
         # Stream bounds in window order. A large window can have several
         # partials on a page or continue on the next page. Overlap can
         # move the next start backwards after a split, so track both
@@ -553,6 +560,8 @@ def execute_dynamic_ranges(
         var cursor = Int(pairs[0]) if rows else 0
         var finished = 0
         var value = Int64(0)
+        var exact = logical == DataType.INT64 and top.op in [SUM, MEAN]
+        var total = Int128(0)
         var count = Int64(0)
         var bounds = List[UInt32]()
         while window < rows:
@@ -561,7 +570,7 @@ def execute_dynamic_ranges(
             var hi = cursor
             while window < rows:
                 var end = Int(pairs[2 * window + 1])
-                var stop = min(cursor + 4096, end)
+                var stop = min(cursor + RANGE_TILE, end)
                 var start = min(lo, cursor)
                 if budget >= 0:
                     # Allow for data and validity plus 48 bytes per
@@ -630,22 +639,62 @@ def execute_dynamic_ranges(
                 )
             var started = Int(perf_counter_ns())
             for i in range(len(bounds) // 2):
-                var seen = page[2 * i + 1]
-                if seen:
+                var word = page[2 * i + 1]
+                var seen = word & ((1 << RANGE_COUNT_BITS) - 1)
+                if exact:
+                    # Reconstruct before rounding, applying min_count or
+                    # checking overflow. Different pages can cancel.
+                    total += (Int128(word >> RANGE_COUNT_BITS) << 32) + Int128(
+                        page[2 * i]
+                    )
+                    count += seen
+                elif seen:
                     var part = page[2 * i]
                     if packed:
                         value += part
-                    elif top.op == MIN:
-                        value = min(value, part) if count else part
-                    elif top.op == MAX:
-                        value = max(value, part) if count else part
+                    elif arg or top.op == MIN or top.op == MAX:
+                        var largest = top.op == MAX or top.op == ARG_MAX
+                        if not count or (
+                            part > value if largest else part < value
+                        ):
+                            value = part
+                            if arg:
+                                # Count every preceding row, including nulls.
+                                # Equal values keep the earlier tile's winner.
+                                var before = bounds[2 * i] - pairs[2 * finished]
+                                position = before + UInt32(
+                                    word >> RANGE_COUNT_BITS
+                                )
                     else:
                         # At most 65,536 Int32 observations per window.
                         value += part
                     count += seen
                 if bounds[2 * i + 1] != pairs[2 * finished + 1]:
                     continue
-                if packed:
+                if exact:
+                    if top.op == MEAN:
+                        valid.append(count > 0)
+                        means.append(
+                            total.cast[DType.float64]()
+                            / Float64(count) if count else Float64(0)
+                        )
+                    else:
+                        var present = count >= Int64(top.min_count)
+                        # CPU gather and bounds reductions can check
+                        # overflow on different sides of min_count.
+                        # Let the executor decide even for masked sums.
+                        if total < Int128(Int64.min) or total > Int128(
+                            Int64.max
+                        ):
+                            raise data_fault("Int64 expression sum overflow")
+                        valid.append(present)
+                        integers.append(Int64(total) if present else Int64(0))
+                    total = 0
+                elif arg:
+                    valid.append(count > 0)
+                    positions.append(position)
+                    position = 0
+                elif packed:
                     integers.append(value)
                     integers.append(count)
                 elif top.op == SUM:
@@ -669,7 +718,11 @@ def execute_dynamic_ranges(
         if packed:
             columns.append(_bool_result(expr, pairs, integers))
             boolean_counts[field] = integers^
-        elif top.op == SUM or wide:
+        elif arg:
+            columns.append(
+                Series(expr._name, Column[UInt32](positions^, valid))
+            )
+        elif top.op == SUM or (wide and top.op != MEAN):
             var result = Series(expr._name, Column[Int64](integers^, valid))
             if logical.is_temporal():
                 result = result.with_dtype(logical)
