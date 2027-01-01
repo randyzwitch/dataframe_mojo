@@ -89,12 +89,12 @@ def test_metal_naive_datetime_fixed_buckets_match_cpu_near_signed_boundaries() r
 
 
 # requires: metal
-def test_metal_temporal_buckets_decline_calendar_round_and_zoned_periods() raises:
+def test_metal_temporal_buckets_accept_calendar_round_but_decline_zoned_periods() raises:
     var date = Series("d", Column[Int64]([0, 1])).with_dtype(DataType.DATE)
     var month = (
         DataFrame([date.copy()]).lazy().select(col("d").dt().round("2mo"))
     )
-    assert_false(Bool(plan_time_bucket(month)))
+    assert_true(Bool(plan_time_bucket(month)))
     var zone = DataType.datetime("us", "UTC")
     var zoned = Series("ts", Column[Int64]([0, 1])).with_dtype(zone)
     var query = DataFrame([zoned^]).lazy().select(col("ts").dt().round("1h"))
@@ -137,7 +137,7 @@ def test_metal_calendar_month_midnight() raises:
         assert_true(report.item(last, "result_used").bool())
         assert_true(report.item(last, "result_device").string() == "metal")
         assert_true(report.item(last, "gpu_completed_launches").int64() > 0)
-        assert_false(
+        assert_true(
             Bool(
                 plan_time_bucket(
                     frame.lazy().select(col("d").dt().round("1mo"))
@@ -201,3 +201,83 @@ def test_metal_calendar_bucket_underflow_replays() raises:
     assert_true(Bool(plan_time_bucket(query)))
     with assert_raises():
         _ = execute_time_bucket(query)
+
+
+# requires: metal
+def test_metal_calendar_round_cutoffs_limits_and_nulls() raises:
+    from std.testing import assert_equal, assert_raises
+    from tests.support.metal_outcomes import require_metal, same_outcome
+
+    var runtime = require_metal()
+    for dtype in [
+        DataType.DATE,
+        DataType.datetime("ms"),
+        DataType.datetime("us"),
+        DataType.datetime("ns"),
+    ]:
+        var day = Int64(1) if dtype.is_date() else dtype.per_second() * 86400
+        # February begins 31 days after the epoch. With the CPU's
+        # 14-day shift, day 17 rounds up and the preceding tick does not.
+        var cut = 17 * day
+        var series = (
+            Series(
+                "d",
+                Column[Int64](
+                    [
+                        0,
+                        cut - 1,
+                        cut,
+                        -14 * day - 1,
+                        -14 * day,
+                        11016 * day,
+                        Int64.max,
+                    ],
+                    [True, True, True, True, True, True, False],
+                ),
+            )
+            .with_dtype(dtype)
+            .slice(1, 6)
+        )
+        var frame = DataFrame(
+            [Series._from_chunks([series.slice(0, 2), series.slice(2, 4)])]
+        )
+        for interval in ["1mo", "2mo", "1q", "7mo", "1y"]:
+            var q = frame.lazy().select(
+                col("d").dt().round(interval).alias("rounded")
+            )
+            assert_true(Bool(plan_time_bucket(q)))
+            var expected = q.collect(engine="cpu")
+            q._plan._device_memory_limit = 100
+            for mapped in [False, True]:
+                var got = execute_time_bucket(q, mapped)[0].copy()
+                assert_true(got.equals(expected))
+                assert_true(got.column("rounded").dtype() == dtype)
+                assert_true(got.item(5, "rounded").is_null())
+                if interval == "1mo":
+                    var ticks = got.column("rounded").with_dtype(DataType.INT64)
+                    assert_equal(ticks.item(0).int64(), Int64(0))
+                    assert_equal(ticks.item(1).int64(), 31 * day)
+            var profile = q.profile(accelerator=runtime)
+            assert_true(profile[0].equals(expected))
+            assert_equal(
+                profile[1]
+                .item(profile[1].height() - 1, "result_device")
+                .string(),
+                "metal",
+            )
+        var extreme = Series("d", Column[Int64]([Int64.max])).with_dtype(dtype)
+        var overflow = (
+            DataFrame([extreme^]).lazy().select(col("d").dt().round("1mo"))
+        )
+        with assert_raises(contains="overflows Int64"):
+            _ = execute_time_bucket(overflow)
+        same_outcome(overflow)
+    var stamp = Series("d", Column[Int64]([0])).with_dtype(
+        DataType.datetime("ns")
+    )
+    var oversized = (
+        DataFrame([stamp^]).lazy().select(col("d").dt().round("10000mo"))
+    )
+    with assert_raises(contains="overflows Int64"):
+        _ = execute_time_bucket(oversized)
+    same_outcome(oversized)
