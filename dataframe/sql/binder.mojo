@@ -109,6 +109,8 @@ from dataframe.sql.windows import (
     keyed_extreme,
     keyed_from,
     keyed_mean,
+    keyed_moment,
+    keyed_quantile,
     keyed_sum,
     keyed_value,
     no_rows,
@@ -144,6 +146,18 @@ INTERVAL 1 MONTH is. Compared with dates it is that day."""
 
 comptime _NULL_IF_EITHER = " + - * / // % = != < <= > >= "
 """The operators whose result is null whenever either operand is."""
+
+comptime _FRAME_STATISTICS = (
+    " median quantile quantile_cont quantile_disc stddev stddev_samp"
+    " stddev_pop variance var_samp var_pop "
+)
+
+
+def _is_frame_statistic(name: String) -> Bool:
+    """Whether `name` is a quantile or a moment, which a window computes
+    over each row's frame as a run of rows."""
+    return (" " + name + " ") in _FRAME_STATISTICS
+
 
 comptime _USING = "USING"
 """The clause of a condition whose columns are positions, not names."""
@@ -5422,18 +5436,24 @@ struct _Binder(Movable):
         var what = name.upper()
         if node.flag:
             what += "(DISTINCT ...)"
-        if node.flag or name not in [
-            "count",
-            "sum",
-            "avg",
-            "mean",
-            "min",
-            "max",
-            "bool_and",
-            "bool_or",
-            "first",
-            "last",
-        ]:
+        var statistic = _is_frame_statistic(name)
+        if (
+            node.flag
+            or not statistic
+            and name
+            not in [
+                "count",
+                "sum",
+                "avg",
+                "mean",
+                "min",
+                "max",
+                "bool_and",
+                "bool_or",
+                "first",
+                "last",
+            ]
+        ):
             raise self.unsupported(
                 node.start,
                 what + " over a frame that is part of the partition is",
@@ -5453,10 +5473,25 @@ struct _Binder(Movable):
                 if keyed:
                     return keyed_count(counted, keyed.value(), columns)
                 return window_count(counted, frame, columns, steps)
-        self.argument_count(node, 1)
+        var quantile = Float64(0.5)
+        if name.startswith("quantile"):
+            self.argument_count(node, 2)
+            quantile = self.quantile_fraction(node, scope)
+        else:
+            self.argument_count(node, 1)
         var bound = self.bind(node.args[0], scope)
         self.check(bound.expr, node.args[0], scope)
         var dtype = self.dtype(bound, scope)
+        if statistic and name != "quantile" and name != "quantile_disc":
+            if not (dtype.is_numeric() or dtype == DataType.NULL):
+                raise self.unsupported(
+                    node.start,
+                    what
+                    + " of "
+                    + dtype.name()
+                    + " values over a frame that is part of the partition"
+                    " is",
+                )
         var value = bound.expr.copy()
         if reads_no_rows(value)[len(value._nodes) - 1]:
             # A constant has a value at every row of the frame, so SUM(1)
@@ -5470,9 +5505,16 @@ struct _Binder(Movable):
             value = self.at_every_row(value, node, scope)
         if keep:
             value = when(keep.value()).then(value).end()
+        if statistic and not keyed:
+            # Read over each row's frame as a run of rows: by row number
+            # for a frame with a row offset, else by group of peers.
+            var runs = keyed_from(frame, columns, steps)
+            return self.keyed_aggregate(
+                name, value, dtype, runs, columns, quantile
+            )
         if keyed:
             return self.keyed_aggregate(
-                name, value, dtype, keyed.value(), columns
+                name, value, dtype, keyed.value(), columns, quantile
             )
         if name == "first":
             return window_first(value, frame, columns)
@@ -5513,9 +5555,25 @@ struct _Binder(Movable):
         dtype: DataType,
         frame: KeyedFrame,
         columns: WindowColumns,
+        quantile: Float64 = 0.5,
     ) raises -> Expr:
         """An aggregate over a frame measured in key values or peer
-        groups."""
+        groups. `quantile` is the fraction of a quantile function."""
+        if name == "median" or name == "quantile_cont":
+            return keyed_quantile(
+                value, "quantile_cont", quantile, frame, columns
+            )
+        if name == "quantile" or name == "quantile_disc":
+            return keyed_quantile(
+                value, "quantile_disc", quantile, frame, columns
+            )
+        if name.startswith("stddev") or name.startswith("var"):
+            # The sample forms divide by one less than the count.
+            var ddof = 0 if name.endswith("_pop") else 1
+            var function = String("std") if name.startswith(
+                "stddev"
+            ) else String("var")
+            return keyed_moment(value, function, ddof, frame, columns)
         if name == "first":
             return keyed_value(value, "first", frame, columns)
         if name == "last":
@@ -5890,7 +5948,7 @@ struct _Binder(Movable):
                 return row_count()
         var two = name == "arg_max" or name == "arg_min"
         two = two or name == "max_by" or name == "min_by"
-        two = two or name == "quantile" or name == "quantile_cont"
+        two = two or name.startswith("quantile")
         self.argument_count(node, 2 if two else 1)
         var bound = self.bind(node.args[0], rows)
         var value = bound.expr.copy()
@@ -5943,28 +6001,23 @@ struct _Binder(Movable):
             return value.max()
         if name == "median":
             return value.median()
-        if name == "quantile" or name == "quantile_cont":
-            var at = self.bind(node.args[1], rows)
-            var fraction = Float64(0)
-            ref written = self.tree.exprs[node.args[1]]
-            if at.kind == _INTEGER or at.kind == _DECIMAL:
-                fraction = Float64(at.text)
-            elif written.kind == FLOAT_LITERAL:
-                # A float passed as a parameter: the same number as the
-                # digits that write it.
-                fraction = _float_value(written.text)
-            if (
-                at.kind != _INTEGER
-                and at.kind != _DECIMAL
-                and written.kind != FLOAT_LITERAL
-            ) or not (fraction >= 0 and fraction <= 1):
-                raise self.error(
-                    self.start(node.args[1]),
-                    "the quantile must be a number from 0 to 1",
+        if name.startswith("quantile"):
+            var fraction = self.quantile_fraction(node, rows)
+            var dtype = self.dtype(bound, rows)
+            if not (dtype.is_numeric() or dtype == DataType.NULL):
+                raise self.unsupported(
+                    node.start,
+                    name.upper() + " of " + dtype.name() + " values is",
                 )
-            return value.quantile(
-                fraction, "linear" if name == "quantile_cont" else "nearest"
-            )
+            if name == "quantile_cont":
+                return value.quantile(fraction, "linear")
+            # The discrete forms pick the smallest value that at least that
+            # fraction of the values are at or below: one of the values, so
+            # of their type.
+            var found = value.quantile(fraction, "equiprobable")
+            if dtype.is_integer():
+                found = found.cast(dtype)
+            return found^
         if name == "stddev" or name == "stddev_samp":
             return value.std()
         if name == "stddev_pop":
@@ -5994,6 +6047,31 @@ struct _Binder(Movable):
         if name == "arg_max" or name == "max_by":
             return value.max_by(by)
         return value.min_by(by)
+
+    def quantile_fraction(
+        mut self, node: SqlExpr, rows: _Scope
+    ) raises -> Float64:
+        """The fraction a quantile function's second argument writes: a
+        number from 0 to 1."""
+        var at = self.bind(node.args[1], rows)
+        var fraction = Float64(0)
+        ref written = self.tree.exprs[node.args[1]]
+        if at.kind == _INTEGER or at.kind == _DECIMAL:
+            fraction = Float64(at.text)
+        elif written.kind == FLOAT_LITERAL:
+            # A float passed as a parameter: the same number as the digits
+            # that write it.
+            fraction = _float_value(written.text)
+        if (
+            at.kind != _INTEGER
+            and at.kind != _DECIMAL
+            and written.kind != FLOAT_LITERAL
+        ) or not (fraction >= 0 and fraction <= 1):
+            raise self.error(
+                self.start(node.args[1]),
+                "the quantile must be a number from 0 to 1",
+            )
+        return fraction
 
     def at_every_row(
         self, constant: Expr, call: SqlExpr, rows: _Scope

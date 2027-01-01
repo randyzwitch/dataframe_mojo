@@ -1466,10 +1466,11 @@ def _reduction_dtype(node: Node, input: DataType) raises -> DataType:
                 and method != "lower"
                 and method != "higher"
                 and method != "midpoint"
+                and method != "equiprobable"
             ):
                 raise Error(
                     "interpolation must be nearest, lower, higher, midpoint,"
-                    " or linear"
+                    " linear or equiprobable"
                 )
         if (op == MEDIAN or op == QUANTILE) and input == DataType.FLOAT32:
             # A median or quantile lies among or between the values, so
@@ -2707,8 +2708,17 @@ def _bind(
                     dtype = DataType.INT64
                 elif node.text == "sum":
                     dtype = input.sum_type()
-                elif node.text == "mean":
+                elif (
+                    node.text == "mean"
+                    or node.text == "std"
+                    or node.text == "var"
+                ):
                     dtype = DataType.FLOAT64
+                elif node.text == "quantile_cont":
+                    # An interpolated value: a decimal and a Float32 keep
+                    # their type, other numbers are Float64.
+                    if not (input.is_decimal() or input == DataType.FLOAT32):
+                        dtype = DataType.FLOAT64
             if node.op == INTERPOLATE_BY:
                 if node.right < 0 or node.right >= i:
                     raise Error("Invalid interpolate_by input")

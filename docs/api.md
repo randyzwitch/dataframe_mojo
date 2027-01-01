@@ -1666,7 +1666,7 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def median(self) -> Self`
   The median of the valid values: Float32 or Float16 for an input of that type, Float64 for other numbers.
 - `def quantile(self, quantile: Float64, interpolation: String = "linear") -> Self`
-  Interpolation: nearest, lower, higher, midpoint, or linear. The result is Float32 or Float16 for an input of that type, Float64 for other numbers.
+  Interpolation: nearest, lower, higher, midpoint, linear, or equiprobable (the smallest value with at least the fraction `quantile` of the values at or below it). The result is Float32 or Float16 for an input of that type, Float64 for other numbers.
 - `def len(self) -> Self`
   Number of rows including nulls, as Int64.
 - `def sum(self, min_count: Int = Int(0)) -> Self`
