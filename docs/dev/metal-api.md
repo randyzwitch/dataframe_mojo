@@ -158,7 +158,7 @@ as a column-major copy. These interfaces do not share existing allocations.
 | Joins | Matching supported equality keys on two frame scans for inner, left, right, full and [membership joins](metal-memory.md#semi-and-anti-joins) | Nested as-of grouping keys, oversized cross joins and unsupported expression keys. Output size can dominate memory | [Equijoin](../../dataframe_metal/equijoin_plan.mojo) · [tests](../../tests/execution_modes/test_metal_equijoin.mojo) |
 | Sequential features | Integer fixed-row sums and means, plus [Float16, Float32 and Float64](metal-memory.md#floating-point-rolling-sums-and-means) including multi-level windows. [Native rolling extrema](#rolling-minimum-and-maximum). [Native rolling order statistics](#rolling-medians-quantiles-and-ranks) on fixed rows or sorted clocks. | General partitioning, arbitrary calendar windows and weights | [Rolling](../../dataframe_metal/row_rolling_plan.mojo) · [fixed tests](../../tests/execution_modes/test_metal_row_rolling.mojo) · [time tests](../../tests/execution_modes/test_metal_rolling_by.mojo) |
 | Reusing data | Eligible UTF-8, binary, numeric and null tests can share a selection for [numeric summaries](metal-memory.md#text-filtered-summaries) directly. Compatible filters and projections can also feed retained reductions. Explicit snapshots also support repeated queries | Arbitrary chains, incompatible layouts and general reuse across separate collections | [Retention](../../dataframe_metal/retained_placement.mojo) · [tests](../../tests/execution_modes/test_metal_retained_groups.mojo) |
-| Text, temporal and nested data | Plain and dictionary-backed string grouping, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, zoned month-boundary shifts, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
+| Text, temporal and nested data | Plain and dictionary-backed string grouping, bounded raw UTF-8 filters and lengths, binary byte sizes, gathering eligible payloads, separate fixed-width embedding search | General string transforms, arbitrary nested transformations and geospatial expressions | [Dictionary](../../dataframe_metal/dictionary_group.mojo) · [embedding tests](../../tests/execution_modes/test_metal_embeddings.mojo) |
 | Exchange and large inputs | Host Arrow interchange, CPU file scans, mapped native buffers, bounded device allocations, [disk-backed sort merges](metal-memory.md#device-limited-ordering) and [join ranges](metal-memory.md#duplicate-key-joins) | Device tensor exchange, spilling standalone group tables and arbitrary out-of-core GPU plans | [Arrow](arrow.md) · [memory scopes](metal-memory.md) |
 
 For equality joins on ordinary String columns, the host assigns IDs by
@@ -252,7 +252,7 @@ decoding occur on the CPU.
 | Ordered payloads | Stable GPU ordering with host gather for sort, top or bottom K, ordered first or last, and single-key min_by or max_by [#2024](https://github.com/randyzwitch/dataframe_mojo/pull/2024). | One projected payload and direct sortable keys. Skipping null payloads can require all tickets. Packed min_by and max_by keys decline. |
 | Directional fills | Forward or backward runs use a Metal prefix scan of valid positions and host gather [#2028](https://github.com/randyzwitch/dataframe_mojo/pull/2028). | Direct non-nested fields with ordinary validity buffers. Each column needs a packed bitmap, a UInt32 ticket per row, tile totals and host staging. Other frame strategies have no dedicated route. Public frame fills also require [#2042](https://github.com/randyzwitch/dataframe_mojo/pull/2042). |
 | Deduplication | Stable sorted tickets and host equality implement first, last, any or none for frame unique, and direct unique, unique_counts and mode [#2029](https://github.com/randyzwitch/dataframe_mojo/pull/2029). | Direct sortable keys without separate order_by. Counts follow first appearance. All modes are sorted with null last. Host winner storage grows with input size. Public frame unique also requires [#2042](https://github.com/randyzwitch/dataframe_mojo/pull/2042). |
-| Calendar and clock fields | ISO week and year, ordinal day, days in month, leap-year flag, century, millennium, subseconds, date and time [#2032](https://github.com/randyzwitch/dataframe_mojo/pull/2032). | Direct single-field projection on a native column. Date and Time results retain their logical dtype. Zoned timestamps support field extraction. Month boundaries require a Date or naive Datetime. |
+| Calendar and clock fields | ISO week and year, ordinal day, days in month, leap-year flag, century, millennium, subseconds, date and time [#2032](https://github.com/randyzwitch/dataframe_mojo/pull/2032). | Direct single-field projection on a native column. Date and Time results retain their logical dtype. Zoned timestamps support field extraction. Month boundaries preserve the input dtype. |
 | Binary predicates | The device compares bytes for starts_with, ends_with and contains [#2033](https://github.com/randyzwitch/dataframe_mojo/pull/2033). | Byte lists and UTF-8 literals up to 256 decoded bytes. Matches never require valid UTF-8 in the input. |
 | Lists and arrays | Metal reads bounded offset windows for len, get, first or last [#2034](https://github.com/randyzwitch/dataframe_mojo/pull/2034). | Child gather and parent validity remain on CPU. Null parents and out-of-range list indices return null. Strict array bounds errors go to the binder. |
 | Category lengths | The CPU measures each dictionary label once. Metal looks up byte or scalar length from the codes [#2035](https://github.com/randyzwitch/dataframe_mojo/pull/2035). | Fixed dictionaries up to 4,096 labels and 1 MiB per chunk. Transfers include the code column and length table. |
@@ -263,7 +263,7 @@ decoding occur on the CPU.
 | Case conversion | Unicode uppercase and lowercase on plain UTF-8 columns. | Host validation reads valid bytes. Views and dictionaries decline. Lowercase follows Mojo 1.3 String.lower(), including σ at the end of a word. ASCII uses a fixed-width path. Lowercase also uses that path for Latin-1 and unified ideographs. Otherwise the device reserves two slots per byte for lowercase and three for uppercase, then the host compacts output. Regenerate the scalar branches with `pixi run python scripts/generate_metal_case.py` after changing Mojo. |
 | Integer masks | Direct complement, masks with a same-type or default Int64 literal and shifts by a nonnegative literal [#2044](https://github.com/randyzwitch/dataframe_mojo/pull/2044). | Native signed and unsigned widths from 8 to 64 bits. The common type governs masks. UInt64 with Int64 requires Int128 and declines. A literal shifted by a column is unsupported. |
 | Horizontal mean | Two Int32 columns with either null policy [#2046](https://github.com/randyzwitch/dataframe_mojo/pull/2046). | The host reconstructs exact Float64 output from the GPU half sum and a remainder bit. |
-| Month boundaries | Month start and end preserve time of day [#2047](https://github.com/randyzwitch/dataframe_mojo/pull/2047). | Date or naive Datetime only. The host checks signed wrap before returning timestamps. |
+| Month boundaries | Month start and end preserve time of day [#2047](https://github.com/randyzwitch/dataframe_mojo/pull/2047). | Date or Datetime. Zoned inputs require a bounded transition table with room for a 34-day margin. |
 | Bitwise reductions | AND, OR and XOR over one native integer column [#2048](https://github.com/randyzwitch/dataframe_mojo/pull/2048). | At most 4,096 occupied or empty partials per chunk. Host combination skips empty lanes. |
 | Null presence | Direct has_nulls reuses validity counts [#2049](https://github.com/randyzwitch/dataframe_mojo/pull/2049). | A plain column and the exact comparison of null count against zero. Empty input returns false. |
 | Float32 angles and logarithms | Degrees, radians and base-10 logarithm [#2050](https://github.com/randyzwitch/dataframe_mojo/pull/2050). | Explicit base 10 and log10 share one expression. See the additional logarithm bases below. |
@@ -281,7 +281,7 @@ decoding occur on the CPU.
 | Snapshot collection | Return stored columns in source order after deferred filters [#2064](https://github.com/randyzwitch/dataframe_mojo/pull/2064). | Explicit [ResidentFrame](metal-resident.md) only. Numeric keys can select String and Binary payloads for filtered pages and ranked results. Each packed variable-width field is limited to 2,147,483,647 bytes. Tight budgets can use a host gather. |
 | Literal substring sets | String contains_any in direct projections and filters [#2065](https://github.com/randyzwitch/dataframe_mojo/pull/2065). | Up to 256 encoded bytes including prefixes. Optional case folding applies to ASCII only. |
 | Hyperbolic functions | Float32 sinh, cosh and the inverse hyperbolic functions [#2066](https://github.com/randyzwitch/dataframe_mojo/pull/2066). | Domain and infinity behavior is explicit. Subnormals may require CPU replay. |
-| Time buckets | Fixed truncate and round periods on Date or naive Datetime [#2067](https://github.com/randyzwitch/dataframe_mojo/pull/2067). | Monday-based whole weeks and forward ties. Calendar periods round by adding 14 days per month before truncation, as on CPU. Zoned inputs decline. |
+| Time buckets | Fixed truncate and round periods on Date or naive Datetime [#2067](https://github.com/randyzwitch/dataframe_mojo/pull/2067). | Monday-based whole weeks and forward ties. Calendar periods round by adding 14 days per month before truncation, as on CPU. [Zoned timestamps](#named-time-zones) support truncation and rounding up to 366 days or 12 months. |
 | Nested search | Int32 list and array contains and count_matches [#2068](https://github.com/randyzwitch/dataframe_mojo/pull/2068). | A literal integer or typed null target. Null parents stay null. Dynamic targets decline. |
 | String and binary slicing | Code point or byte bounds for slice, head and tail [#2069](https://github.com/randyzwitch/dataframe_mojo/pull/2069). | For categorical slice, the device maps codes to precomputed label bounds. Host assembly handles variable-length results. |
 | Reversal | Reverse the payload and validity of native columns or frames [#2070](https://github.com/randyzwitch/dataframe_mojo/pull/2070). | Up to 65,536 rows per window. Signed and unsigned integers through 64 bits, Float16 or Float32. |
@@ -397,7 +397,7 @@ decoding occur on the CPU.
 | Nested results | [Distinct values](https://github.com/randyzwitch/dataframe_mojo/pull/2167) and [repeat by count](https://github.com/randyzwitch/dataframe_mojo/pull/2172) | Up to 64 Int32 children per row for stable compaction. Repeat Int32 or Int64 values by literal or Int32 counts, up to 1,048,576 children. |
 | Interpolation | [Monotonic coordinates](https://github.com/randyzwitch/dataframe_mojo/pull/2169) | The device finds valid neighbors and the CPU computes the Float64 interpolation using exact differences of integer coordinates. |
 | Device-limited sort | [Sort runs](https://github.com/randyzwitch/dataframe_mojo/pull/2171) | Eligible numeric, temporal and packed Boolean keys can mix types and chunk boundaries. Metal sorts each run within the device budget. A stable host merge retains up to the requested prefix per level and can still require memory proportional to the full row count. |
-| Trailing time windows | [Frame aggregation](https://github.com/randyzwitch/dataframe_mojo/pull/2173) and [expression projection](https://github.com/randyzwitch/dataframe_mojo/pull/2175) | Sum, mean, min or max of a direct Int32 column on sorted Date or Datetime, without grouping. Each aggregation submits separately. Up to 65,536 rows and 4,096 observations per window. |
+| Rolling time windows | [Frame aggregation](https://github.com/randyzwitch/dataframe_mojo/pull/2173) and [expression projection](https://github.com/randyzwitch/dataframe_mojo/pull/2175) | [Frame and expression windows](#rolling-time-ranges) with trailing or custom offsets. Direct Int32 and Int64 sums and means, temporal extrema and shared Boolean summaries. |
 | Model preparation | [Split-first example](https://github.com/randyzwitch/dataframe_mojo/pull/1999) fits the mean and category map on training data and verifies the feature matrix after IPC. | The preprocessing and IPC stages run on the CPU. |
 
 ### Exponential weighting by time
@@ -415,20 +415,112 @@ nulls. Separate chunks for the clock and values are supported. This route
 accepts a single unpartitioned expression, at most 16,384 rows and a time
 span that fits in signed 64-bit ticks. Months are invalid as a half-life.
 
+### Rolling time ranges
+
+For a forward window starting at each observation, use
+`frame.lazy().rolling("t", "2d", offset="0d", closed="left").agg(col("x").sum())`.
+For a centered mean, select `col("x").mean().rolling("t", "2d", offset="-1d")`.
+The clock must be a non-null Date or Datetime. All four closure choices
+work with repeated timestamps. An empty window keeps its output row.
+
+A frame can have an unsorted clock. The host sorts positions stably,
+gathers each measure in that order, and looks up the bounds for each
+original row. The output follows input order within each group. A rolling
+expression requires a sorted clock. The host applies calendar offsets in
+local time, including on zoned timestamps. A trailing month ends at the
+input timestamp even when subtracting a month clamps the day.
+
+Metal reduces the ranges in bounded pages. A frame can request up to 16
+direct measures, including Int32 and Int64 sum, mean, min and max, and
+temporal min and max. A projection accepts one direct rolling expression.
+The range path allows 65,536 rows and 32 million row visits per measure
+per group. A frame can use one non-null Int32 grouping column with up to
+eight distinct values. The host keeps the bounds and any sorted positions.
+
+### Int64 window totals
+
+A window can have a valid Int64 sum even if a partial total overflows.
+Metal adds the signed upper and unsigned lower 32 bits separately in
+tiles of at most 4,096 values. The two output words hold both partial
+totals and the valid count. The host combines the halves in Int128
+before checking the final sum. A mean converts the full total to Float64
+before dividing by the non-null count.
+
+An out-of-range sum triggers CPU adjudication, including when the window
+falls below `min_count`. The CPU can raise overflow while gathering a
+disjoint window or return null for a masked overlapping window computed
+from prefix sums. A successful replay reports `data_fault_adjudication`.
+
+### Boolean time windows
+
+For the share of passing observations per day, use
+`frame.lazy().group_by_dynamic("t", "1d").agg(col("passed").mean())`.
+On the range path, aggregations over one Boolean column share a single
+count of true and valid bits per range. Each page uses the packed value
+and validity buffers. The host keeps two Int64 counts per output window
+for each Boolean measure column and uses the original bounds for lengths.
+
+This works for frame rolling, a direct rolling projection and dynamic
+grouping. Sum returns UInt32, mean returns Float64, and min and max
+return nullable Boolean. Count, length and null count return Int64.
+With `ignore_nulls=False`, a true settles `any` and a false settles
+`all`. Without such a value, a missing observation gives a null result.
+An empty window gives false for `any` and true for `all`.
+
+### Fixed dynamic windows
+
+To compute a three-day sum every day, use
+`frame.lazy().group_by_dynamic("t", "1d", period="3d").agg(col("v").sum())`
+on a Date or naive timestamp. For zoned inputs use fixed elapsed units
+such as `24h` and `72h` when the window must have a constant duration.
+
+The host searches a sorted, non-null clock for the start and end of
+each nonempty window. All four closure choices, offsets and left, right
+or datapoint labels are supported. Metal reduces direct Int32 and
+Int64 sums, means and extrema. Minima and maxima also accept Date,
+Datetime, Duration and Time. For example,
+`col("event").max().alias("last_event")` keeps the input timestamp
+resolution and time zone. The GPU compares stored ticks and ignores
+nulls. A window with no valid observations returns null.
+
+Pages share one contiguous input slice and shrink under a memory limit.
+A window can span several pages. Each Metal thread reduces up to 4,096
+observations. The host combines partial counts and integer sums before
+applying a minimum count or computing a mean. For extrema the host
+ignores partials without valid inputs. The budget must cover at least
+one observation, its validity and the bounds and partial result.
+
+Each group supports up to 65,536 source rows and nonempty windows and
+32 million row visits per measure. A window may cover the entire group.
+
 ### Calendar windows
 
 Use `group_by_dynamic("time", "1d")` for local days on a zoned clock.
 The host derives boundaries from the initial local midnight so a day
 can span 23 or 25 hours. Months, quarters and years also work on Date
-and naive Datetime. The GPU receives a consecutive day number for each
-nonempty bucket and reduces rows sharing that number. The result keeps
+and naive Datetime. Small tumbling windows without a memory limit can use a
+consecutive day number for each nonempty bucket. Metal then reduces
+rows sharing that number. The result keeps
 the original left labels, timestamp resolution and timezone.
 
-Use equal period and stride, the default offset and left closure and
-labels. The clock must be sorted within each group and contain no nulls.
-Calendar planning visits at most 65,536 periods per group, including
-empty periods. Noncontiguous boundaries, overlapping windows and fixed
-elapsed intervals on zoned clocks such as `24h` stay on CPU.
+For a two-month sum starting every month, use
+`group_by_dynamic("time", "1mo", period="2mo")`. The host calculates
+each start from the original boundary. A January 31 start reaches
+February 29 in a leap year and returns to March 31. The GPU reduces
+each nonempty range with the same limits as [fixed dynamic windows](#fixed-dynamic-windows).
+An elapsed stride can have a calendar period and vice versa.
+
+Clocks must be sorted within each group and contain no nulls. Calendar
+planning visits at most 65,536 periods per group, including empty
+periods. The stride must use one of months, days or elapsed units.
+Nonadvancing starts and ranges whose ends move backwards stay on CPU.
+
+For an elapsed interval such as `24h`, the first label aligns to the
+local clock. Later labels advance by the interval in UTC ticks. After
+a spring change a 24-hour window starting at local midnight can end at
+01:00 the next morning. Hourly windows keep both copies of a repeated
+hour. The host skips unoccupied intervals directly, so a gap of years
+between observations does not require visiting every millisecond.
 
 ### Named time zones
 
@@ -441,7 +533,24 @@ The epoch and timestamp operations continue to use the original instant.
 The same path supports ISO week and year, weekday, ordinal day, leap
 years, the time of day and subsecond fields. Nulls remain null. The
 provider uses the transition limits below and requires one native input
-span. Shifting to a month boundary needs separate gap and fold handling.
+span.
+
+Zoned `truncate()` and `round()` use local boundaries, so an hourly
+bucket keeps the two occurrences of a repeated hour separate. Fixed
+intervals may span at most 366 days. Calendar intervals may span up
+to 12 months. Calendar rounding advances 14 days per month before
+truncation. The provider pads the transition range by the interval
+(31 days per calendar month) plus four days for offset changes.
+One table covers all chunks and stays allocated as the GPU processes
+windows of up to 65,536 rows. A finite budget uses copied windows.
+
+For `month_start()` and `month_end()`, the device shifts the local day,
+then looks up the corresponding UTC instant. If the clock repeats, the
+original daylight saving selects the matching instant. If a time is
+missing, the kernel applies the same adjustment as the CPU, including
+half-hour changes. A shift that still cannot be localized goes to CPU
+error handling. The transition table includes saving amounts and covers
+34 extra days on each side. Inputs outside those limits stay on CPU.
 
 For a single native Datetime column, `replace_time_zone` accepts
 named region/city zones and fixed offsets. For an already zoned input,

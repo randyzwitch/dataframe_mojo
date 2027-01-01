@@ -76,12 +76,32 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_extrema",
         "test_metal_window_order_native_precision_and_rank_domains":
             "tests.execution_modes.test_metal_rolling_extrema",
+        "test_metal_zoned_buckets_match_local_time_across_windows":
+            "tests.execution_modes.test_metal_time_buckets",
+        "test_metal_zoned_month_boundaries_resolve_gaps_and_folds":
+            "tests.execution_modes.test_metal_date_parts",
         "test_metal_zoned_date_fields_across_transitions":
             "tests.execution_modes.test_metal_date_parts",
         "test_metal_zoned_calendar_and_elapsed_windows":
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_clock_tiles_index_and_budget":
             "tests.execution_modes.test_metal_rolling_by",
+        "test_metal_calendar_ranges_variable_days_and_clamped_offsets":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_int64_time_windows":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_boolean_time_ranges":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_rolling_window_ranges":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_window_pages":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_temporal_extrema":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_overlapping_ranges_and_boundary_rules":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_dynamic_elapsed_sparse_and_repeated_hours":
+            "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_calendar_dynamic_daylight_and_month_groups":
             "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_rolling_repeated_hour_and_clamped_timestamps":

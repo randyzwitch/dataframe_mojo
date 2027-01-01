@@ -74,3 +74,54 @@ def resolve_wall_clock(
         elif (policy & 3) == 1:
             chosen = Int64.min
     output[unsafe_offset=row] = chosen
+
+
+@always_inline
+def _resolve(
+    table: Pointer[Int64, UntrackedOrigin[mut=False]],
+    base: Int,
+    transitions: Int,
+    local: Int64,
+) -> Tuple[Int, Int64, Int64]:
+    var count = 0
+    var first = Int64.max
+    var last = Int64.min
+    for i in range(base):
+        var offset = table[unsafe_offset=i]
+        var instant = local - offset
+        if _offset(table, base, transitions, instant) == offset:
+            first = min(first, instant)
+            last = max(last, instant)
+            count += 1
+    return (count, first, last)
+
+
+@always_inline
+def relocalize_seconds(
+    table: Pointer[Int64, UntrackedOrigin[mut=False]],
+    base: Int,
+    transitions: Int,
+    local: Int64,
+    original: Int64,
+) -> Int64:
+    # Mirror TimeZone.relocalize. The host pads the table and reserves
+    # Int64.max for a failed localization to be adjudicated by the CPU.
+    var found = _resolve(table, base, transitions, local)
+    if found[0] == 1:
+        return found[1]
+    var saves = base + 2 * transitions
+    var save = _offset(table, saves, transitions, original)
+    if found[0] > 1:
+        if _offset(table, saves, transitions, found[1]) == save:
+            return found[1]
+        if _offset(table, saves, transitions, found[2]) == save:
+            return found[2]
+        return Int64.max
+    var shifted = local + save
+    if save == 0:
+        var later = _resolve(table, base, transitions, local + 3600)
+        if later[0] == 0:
+            return Int64.max
+        shifted = local - _offset(table, saves, transitions, later[1])
+    var result = _resolve(table, base, transitions, shifted)
+    return result[1] if result[0] == 1 else Int64.max
