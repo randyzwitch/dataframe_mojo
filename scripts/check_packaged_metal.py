@@ -211,6 +211,8 @@ def contracts():
             "tests.execution_modes.test_metal_text_summary",
         "test_metal_text_summary_preflight_and_fallback":
             "tests.execution_modes.test_metal_text_summary",
+        "test_metal_resident_numeric_bitmap_boundaries":
+            "tests.execution_modes.test_metal_resident",
         "test_metal_resident_row_text":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_row_text_limits":
@@ -220,6 +222,8 @@ def contracts():
         "test_metal_resident_sum_minimum_scratch":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_numeric_grid_windows":
+            "tests.execution_modes.test_metal_resident",
+        "test_metal_resident_bitmap_float_proof":
             "tests.execution_modes.test_metal_resident",
         "test_metal_resident_windowed_float_proof":
             "tests.execution_modes.test_metal_resident",
