@@ -3,6 +3,8 @@ from std.memory import Pointer
 from max.gpu import global_idx
 from ...group_layout import (
     DROP_NULL_GROUP_KEYS,
+    GROUP_PARTITION_SHIFT,
+    GROUP_PARTITION_SKIP,
     GroupLayout,
     GROUP_VALUE_WORDS,
     GROUP_MOMENT_WORDS,
@@ -158,7 +160,11 @@ def general_grouped_partials[
                 scratch,
                 layout.words(),
                 base,
+                UInt32(metadata[unsafe_offset=9] >> GROUP_PARTITION_SHIFT),
             )
+            if slot == GROUP_PARTITION_SKIP:
+                row += Int(metadata[unsafe_offset=1])
+                continue
             if slot == NO_GROUP:
                 return
             var row_index = Int(slot)
