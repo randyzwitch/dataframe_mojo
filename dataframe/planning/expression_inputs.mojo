@@ -14,10 +14,18 @@ from std.collections import (
 
 def _references(expr: Expr) -> Optional[List[String]]:
     """Columns an expression reads, or None when a selector reads any."""
-    var names = List[String]()
     for node in expr._nodes:
         if is_expanding(node.op):
             return None
+    return read_names(expr)
+
+
+def read_names(expr: Expr) -> List[String]:
+    """The columns an expression names, in node order with repeats: each
+    column read and each over() partition and order key. Columns that a
+    selector would match are not named and so are not listed."""
+    var names = List[String]()
+    for node in expr._nodes:
         if node.op == COL:
             names.append(node.text)
         if node.op == OVER and (node.integer & OVER_GLOBAL) == 0:

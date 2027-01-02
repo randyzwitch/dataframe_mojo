@@ -13,6 +13,7 @@ from dataframe.kernels.binary import validity
 from .dtype import DataType, NUMERIC_DTYPES, is_wide
 from .identity_metadata import identity_column_source
 from .expr import (
+    row_local_nodes,
     CAT_LABELS,
     CAT_PHYSICAL,
     INT_IS_IN,
@@ -4485,24 +4486,8 @@ def _project_arguments[
 
 
 def _row_local_nodes(expr: Expr) -> List[Bool]:
-    """Per node: whether its value at a row depends only on that row (no
-    reduction, window, sequence, over() or row count beneath it)."""
-    var local = List[Bool](capacity=len(expr._nodes))
-    for i in range(len(expr._nodes)):
-        ref node = expr._nodes[i]
-        var ok = not (
-            is_reduction(node.op)
-            or is_sequence(node.op)
-            or is_window(node.op)
-            or node.op == OVER
-            or node.op == ROW_LEN
-            or node.op == IMPLODE
-            or node.op == _SCALAR_SOURCE
-        )
-        for child in node_children(node):
-            ok = ok and local[child]
-        local.append(ok)
-    return local^
+    """`row_local_nodes`, under the name the sinks import."""
+    return row_local_nodes(expr)
 
 
 def _partition_rows(

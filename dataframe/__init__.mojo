@@ -37,6 +37,7 @@ from .lazy import (
     scan_ndjson,
 )
 
+from .expr_meta import ExprMeta
 from .expr import (
     Expr,
     StrNamespace,

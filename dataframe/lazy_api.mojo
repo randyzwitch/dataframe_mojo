@@ -198,6 +198,7 @@ from dataframe.planning.context import (
 from dataframe.selector_expansion import selected_names
 from dataframe.planning.explain import (
     plan_describe,
+    plan_describe_tree,
     plan_label,
 )
 from dataframe.planning.graph import (
@@ -3020,6 +3021,7 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         streaming: Bool = True,
         batch_size: Int = 65536,
         engine: String = "cpu",
+        format: String = "plain",
     ) raises -> String:
         """The (optimized) plan, one operator per line, root first. With
         `engine="auto"` (what `collect` uses), an `ENGINE` line comes first,
@@ -3030,9 +3032,16 @@ struct LazyFrame(Copyable, Deinitable, Movable):
         Non-default engines prepend the backend decision. An unavailable
         backend can be explained without executing or probing a device;
         the operator lines still describe the logical/CPU plan.
+
+        `format="plain"` indents each operator's inputs below it;
+        `format="tree"` joins them to it with drawn lines instead.
         """
         if batch_size <= 0:
             raise Error("batch_size must be positive")
+        if format != "plain" and format != "tree":
+            raise Error(
+                'explain format must be "plain" or "tree", got "' + format + '"'
+            )
         var backend = _select_backend(engine)
         if engine == "accel" and backend.available:
             return _describe_accel(
@@ -3061,7 +3070,12 @@ struct LazyFrame(Copyable, Deinitable, Movable):
                 streaming,
                 optimize and batch_size == 65536,
             )
-        plan._describe(len(plan._plan._nodes) - 1, 0, out, streaming)
+        if format == "tree":
+            plan_describe_tree(
+                plan._plan, len(plan._plan._nodes) - 1, "", "", out, streaming
+            )
+        else:
+            plan._describe(len(plan._plan._nodes) - 1, 0, out, streaming)
         return out^
 
     # --- execution -----------------------------------------------------

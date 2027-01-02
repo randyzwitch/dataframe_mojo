@@ -238,7 +238,47 @@ def plan_describe(
     streaming: Bool = True,
 ):
     ref node = self._nodes[index]
-    var pad = String("  ") * depth
+    out += String("  ") * depth + _described_label(self, index, streaming)
+    out += "\n"
+    if node.left >= 0:
+        plan_describe(self, node.left, depth + 1, out, streaming)
+    if node.right >= 0:
+        plan_describe(self, node.right, depth + 1, out, streaming)
+
+
+def plan_describe_tree(
+    self: QueryContext,
+    index: Int,
+    prefix: String,
+    connector: String,
+    mut out: String,
+    streaming: Bool = True,
+):
+    """`plan_describe` with each operator joined to its inputs by lines:
+    `connector` leads this operator's line and `prefix` the lines below."""
+    ref node = self._nodes[index]
+    out += prefix + connector + _described_label(self, index, streaming)
+    out += "\n"
+    var below = prefix
+    if connector == "├─ ":
+        below += "│  "
+    elif connector == "└─ ":
+        below += "   "
+    if node.left >= 0:
+        plan_describe_tree(
+            self,
+            node.left,
+            below,
+            "├─ " if node.right >= 0 else "└─ ",
+            out,
+            streaming,
+        )
+    if node.right >= 0:
+        plan_describe_tree(self, node.right, below, "└─ ", out, streaming)
+
+
+def _described_label(self: QueryContext, index: Int, streaming: Bool) -> String:
+    ref node = self._nodes[index]
     var label = plan_label(self, index)
     if _is_scan(node.kind):
         if len(node.names) > 0:
@@ -273,8 +313,4 @@ def plan_describe(
             label += " [stream limit sink]"
         else:
             label += " [materialize]"
-    out += pad + label + "\n"
-    if node.left >= 0:
-        plan_describe(self, node.left, depth + 1, out, streaming)
-    if node.right >= 0:
-        plan_describe(self, node.right, depth + 1, out, streaming)
+    return label^
