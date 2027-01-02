@@ -1402,3 +1402,182 @@ def test_metal_time_window_valid_counts() raises:
     assert_true(
         execute_time_aggregate(expr)[0].equals(expr.collect(engine="cpu"))
     )
+
+
+# requires: metal
+def test_metal_time_prefix_ranges() raises:
+    from dataframe import StringColumn
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var ticks = List[Int64]()
+    var flags = List[Bool]()
+    var valid = List[Bool]()
+    var small = List[Int32]()
+    var wide = List[Int64]()
+    var labels = List[String]()
+    var order = List[Int]()
+    for i in range(516):
+        ticks.append(Int64(i // 2))
+        flags.append(i < 135 or i % 5 == 0)
+        valid.append(i < 135 or (i >= 224 and i % 3 != 0))
+        small.append(Int32.max if i % 5 else Int32.min)
+        wide.append(Int64(i - 250) * 4294967297)
+        labels.append("abc")
+        if i < 513:
+            order.append((i * 11) % 513)
+    var data = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^)).with_dtype(DataType.DATE),
+            Series("ok", Column[Bool](flags^, valid)),
+            Series("v", Column[Int32](small^, valid)),
+            Series("a", Column[Int64](wide^, valid)),
+            Series("s", StringColumn(labels^, valid)),
+        ]
+    ).slice(3, 513)
+    var b = col("ok")
+    var v = col("v")
+    var a = col("a")
+    var measures: List[Expr] = [
+        b.any(False).alias("some"),
+        a.count().alias("count"),
+        b.all(False).alias("all"),
+        v.sum().alias("total"),
+        b.sum(min_count=15).alias("yes"),
+        a.sum(min_count=3).alias("big"),
+        b.mean().alias("rate"),
+        a.mean().alias("avg"),
+        b.min().alias("low"),
+        b.max().alias("high"),
+        v.mean().alias("mean"),
+        v.null_count().alias("missing"),
+        col("s").null_count().alias("nulls"),
+        col("s").count().alias("observed"),
+        b.len().alias("rows"),
+        b.count().alias("present"),
+    ]
+    var shuffled = data.take(order)
+    for closed in ["both", "none", "left", "right"]:
+        var forward = (
+            shuffled.lazy()
+            .rolling("t", "33d", offset="0d", closed=closed)
+            .agg(measures)
+        )
+        var overlap = (
+            data.lazy()
+            .group_by_dynamic("t", "1d", period="33d", closed=closed)
+            .agg(measures)
+        )
+        for q in [forward^, overlap^]:
+            var expected = q.collect(engine="cpu")
+            for mapped in [True, False]:
+                assert_true(
+                    execute_time_aggregate(q, mapped)[0].equals(expected)
+                )
+            var got, report = q.profile(accelerator=runtime)
+            assert_true(got.equals(expected))
+            var end = report.height() - 1
+            assert_equal(report.item(end, "result_device").string(), "metal")
+            assert_equal(
+                report.item(end, "gpu_completed_launches").int64(), Int64(4)
+            )
+            assert_equal(
+                report.item(end, "download_bytes").int64(),
+                Int64(513 * (2 + 8 + 16 + 2)),
+            )
+            var paged, trace = q.profile(
+                accelerator=MetalRuntime(memory_limit_bytes=4096)
+            )
+            assert_true(paged.equals(expected))
+            var last = trace.height() - 1
+            assert_equal(trace.item(last, "result_device").string(), "metal")
+            assert_true(trace.item(last, "peak_reserved_bytes").int64() <= 4096)
+            assert_true(trace.item(last, "gpu_completed_launches").int64() > 4)
+    var tiny = data.lazy().rolling("t", "20d").agg(b.any(False).alias("some"))
+    tiny._plan._device_memory_limit = 57
+    assert_true(
+        execute_time_aggregate(tiny)[0].equals(tiny.collect(engine="cpu"))
+    )
+    tiny._plan._device_memory_limit = 5
+    with assert_raises(contains="budget"):
+        _ = execute_time_aggregate(tiny)
+
+    # The intermediate prefix is much wider than Int64. The equal
+    # timestamps mean only the final, cancelling total is requested.
+    var amounts = List[Int64]()
+    for i in range(512):
+        amounts.append(Int64.max if i < 256 else Int64.min)
+    var clock = Series(
+        "t", Column[Int64](List[Int64](length=512, fill=1))
+    ).with_dtype(DataType.DATE)
+    var exact = DataFrame([clock.copy(), Series("a", Column[Int64](amounts^))])
+    var sums = (
+        exact.lazy()
+        .rolling("t", "1d")
+        .agg([a.sum().alias("sum"), a.mean().alias("avg")])
+    )
+    sums._plan._device_memory_limit = 4096
+    var result = execute_time_aggregate(sums)[0].copy()
+    assert_equal(result.item(0, "sum").int64(), Int64(-256))
+    assert_equal(result.item(511, "avg").float64(), Float64(-0.5))
+    for value in [Int64.max, Int64.min]:
+        var bad = DataFrame(
+            [
+                clock.copy(),
+                Series("a", Column[Int64](List[Int64](length=512, fill=value))),
+            ]
+        )
+        var overflow = bad.lazy().rolling("t", "1d").agg(a.sum())
+        with assert_raises(contains="expression sum overflow"):
+            _ = overflow.collect(accelerator=runtime)
+
+
+# requires: metal
+def test_metal_time_prefix_large_overlap() raises:
+    from tests.support.metal_outcomes import require_metal
+
+    var runtime = require_metal()
+    # 2**32 logical visits. Avoid a quadratic CPU reference.
+    var n = 65536
+    var data = DataFrame(
+        [
+            Series(
+                "t", Column[Int64](List[Int64](length=n, fill=1))
+            ).with_dtype(DataType.DATE),
+            Series("ok", Column[Bool](List[Bool](length=n, fill=True))),
+        ]
+    )
+    var q = (
+        data.lazy()
+        .rolling("t", "1d")
+        .agg([col("ok").sum().alias("yes"), col("ok").count().alias("present")])
+    )
+    var got, report = q.profile(accelerator=runtime)
+    var last = report.height() - 1
+    assert_equal(report.item(last, "result_device").string(), "metal")
+    assert_equal(report.item(last, "gpu_completed_launches").int64(), Int64(1))
+    assert_equal(report.item(last, "download_bytes").int64(), Int64(2 * n))
+    assert_equal(got.height(), n)
+    for i in [0, n // 2, n - 1]:
+        assert_equal(got.item(i, "yes").uint32(), UInt32(n))
+        assert_equal(got.item(i, "present").int64(), Int64(n))
+
+    # More than 32 million visits across distinct dynamic windows.
+    var ticks = List[Int64]()
+    for i in range(8193):
+        ticks.append(Int64(i))
+    var sorted = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^)).with_dtype(DataType.DATE),
+            Series("a", Column[Int64](List[Int64](length=8193, fill=-1))),
+        ]
+    )
+    var dynamic = sorted.lazy().group_by_dynamic("t", "1d", period="8193d")
+    var sums = dynamic.agg(col("a").sum().alias("total"))
+    var totals = execute_time_aggregate(sums)[0].copy()
+    assert_equal(totals.height(), 8193)
+    for i in range(8193):
+        assert_equal(totals.item(i, "total").int64(), Int64(i - 8193))
+    var extrema = dynamic.agg(col("a").arg_min().alias("first"))
+    assert_false(Bool(plan_time_aggregate(extrema)))

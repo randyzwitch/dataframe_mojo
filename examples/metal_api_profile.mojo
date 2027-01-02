@@ -2595,6 +2595,43 @@ def check_partitions() raises -> Int:
             ]
         ),
     )
+    var dense_ticks = List[Int64]()
+    var dense_amounts = List[Int64]()
+    var dense_flags = List[Bool]()
+    for i in range(257):
+        dense_ticks.append(Int64(i))
+        dense_amounts.append(Int64(i - 131) * 4294967297)
+        dense_flags.append(i % 3 == 0)
+    var dense_windows = DataFrame(
+        [
+            Series("t", Column[Int64](dense_ticks^)).with_dtype(DataType.DATE),
+            Series("a", Column[Int64](dense_amounts^)),
+            Series("ok", Column[Bool](dense_flags^)),
+        ]
+    )
+    fails += check(
+        "rolling_prefix",
+        dense_windows.lazy()
+        .rolling("t", "64d")
+        .agg(
+            [
+                col("a").count().alias("valid"),
+                col("ok").any(False).alias("hit"),
+                col("a").sum().alias("total"),
+            ]
+        ),
+    )
+    fails += check(
+        "dynamic_prefix",
+        dense_windows.lazy()
+        .group_by_dynamic("t", "1d", period="64d")
+        .agg(
+            [
+                col("a").mean().alias("avg"),
+                col("ok").sum().alias("yes"),
+            ]
+        ),
+    )
     var zoned_observations = DataFrame(
         [
             Series(

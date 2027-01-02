@@ -18,8 +18,7 @@ from dataframe.expr import (
 )
 from dataframe.storage.boolean import BoolColumn
 from .accelerator.faults import data_fault
-from max.gpu.host import DeviceBuffer
-from .accelerator.gpu.packed_bool_input import place_packed_bool
+from .time_prefix import _range_input, time_prefix
 from dataframe.kernels.temporal import Truncation
 from dataframe.kernels.binary import _validity_bytes
 from dataframe.time.temporal import parse_interval, zone_of
@@ -41,7 +40,7 @@ from .accelerator.gpu.dynamic_ranges import (
     RANGE_COUNT_BITS,
 )
 from .accelerator.gpu.query_scope import Scope, shared_service
-from .accelerator.gpu.reduction_inputs import _place, HandoffTimings
+from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation, NativeColumnAny
 from .row_filter_plan import _physical_predicate_buffers
@@ -54,6 +53,21 @@ struct DynamicRanges(Copyable, Movable):
     var pairs: List[UInt32]
     var key: String
     var order: List[Int]
+    var prefix: Bool
+
+
+def _use_prefix(
+    region: LazyFrame, frame: DataFrame, rows: Int, visits: Int
+) raises -> Bool:
+    if visits <= max(4096, 8 * rows):
+        return False
+    for expr in region._plan._nodes[1].exprs:
+        if (
+            expr._nodes[1].op in [MIN, MAX, ARG_MIN, ARG_MAX]
+            and frame.column(expr._nodes[0].text).dtype() != DataType.BOOL
+        ):
+            return False
+    return True
 
 
 def _fixed(text: String, dtype: DataType) raises -> Bool:
@@ -199,14 +213,17 @@ def plan_rolling_ranges(
         if hi < lo:
             return None
         visits += hi - lo
-        if visits > 32000000:
-            return None
         pairs.append(UInt32(lo))
         pairs.append(UInt32(hi))
     var order = List[Int]()
     if not ordered:
         order = groups.pop()
-    return DynamicRanges(time.copy(), pairs^, key^, order^)
+    var prefix = _use_prefix(region, frame, len(time), visits)
+    if prefix:
+        key += ":prefix"
+    elif visits > 32000000:
+        return None
+    return DynamicRanges(time.copy(), pairs^, key^, order^, prefix)
 
 
 def plan_dynamic_ranges(
@@ -261,6 +278,7 @@ def plan_dynamic_ranges(
         return None
     var labels = List[Int64]()
     var pairs = List[UInt32]()
+    var pairs_read = 0
     if len(time):
         var ticks = time.with_dtype(DataType.INT64)
         if not _physical_predicate_buffers(ticks):
@@ -317,7 +335,6 @@ def plan_dynamic_ranges(
                 start = previous
         if Int128(last) - Int128(start) > Int128(Int64.max):
             return None
-        var pairs_read = 0
         var low = 0
         while start <= last:
             low = _position(
@@ -350,7 +367,7 @@ def plan_dynamic_ranges(
             )
             if low < high:
                 pairs_read += high - low
-                if pairs_read > 32000000 or len(labels) >= 65536:
+                if len(labels) >= 65536:
                     return None
                 labels.append(
                     start if label
@@ -360,11 +377,17 @@ def plan_dynamic_ranges(
                 pairs.append(UInt32(low))
                 pairs.append(UInt32(high))
             start = following
+    var prefix = _use_prefix(region, frame, len(time), pairs_read)
+    if prefix:
+        key += ":prefix"
+    elif pairs_read > 32000000:
+        return None
     return DynamicRanges(
         Series(time.name(), Column[Int64](labels^)).with_dtype(dtype),
         pairs^,
         key^,
         List[Int](),
+        prefix,
     )
 
 
@@ -395,36 +418,9 @@ def _page[
         var base = min(lo, len(source) - 1)
         var piece = source.slice(base, max(1, hi - base))
         var owners = List[NativeColumnAny]()
-        var data: DeviceBuffer[dtype]
-        var bitmap: DeviceBuffer[DType.uint8]
-        var value_offset: UInt64
-        var bit_offset: UInt64
-        var nullable: UInt32
-        comptime if dtype == DType.uint8:
-            var views = place_packed_bool(
-                piece,
-                scope,
-                zero_copy and _physical_predicate_buffers(piece),
-                owners,
-                True,
-            )
-            ref view = views[0]
-            data = rebind[DeviceBuffer[dtype]](view.values.copy())
-            bitmap = view.bits.copy()
-            value_offset = UInt64(view.value_bit_offset)
-            bit_offset = UInt64(view.bit_offset)
-            nullable = UInt32(view.nullable)
-        else:
-            var input = _place[dtype](scope, piece, zero_copy)
-            var bits = input.validity()
-            data = input.values()
-            bitmap = bits.take() if bits else ctx.enqueue_create_buffer[
-                DType.uint8
-            ](1)
-            value_offset = UInt64(input.value_offset)
-            bit_offset = UInt64(input.validity_bit_offset)
-            nullable = UInt32(input.has_validity())
-            owners.append(NativeColumnAny(input))
+        var data, bitmap, value_offset, bit_offset, nullable = _range_input[
+            dtype
+        ](scope, piece, zero_copy, owners)
         var bounds = ctx.enqueue_create_buffer[DType.uint32](2 * groups)
         var output = ctx.enqueue_create_buffer[DType.int64](2 * groups)
         var results = List[Int64](length=2 * groups, fill=0)
@@ -521,6 +517,119 @@ def _bool_result(
     return Series(expr._name, BoolColumn(flags^, valid))
 
 
+def _validity_source(source: Series) raises -> Series:
+    # Keep payloads off the device. Even the stable sort below
+    # only permutes the packed validity of an ungrouped measure.
+    var mask = _validity_bytes(source, len(source))
+    return Series(
+        source.name(),
+        BoolColumn(values=mask^, bits=List[UInt8](), length=len(source)),
+    )
+
+
+def _finish_integer(
+    expr: Expr,
+    total: Int128,
+    count: Int64,
+    mut integers: List[Int64],
+    mut means: List[Float64],
+    mut valid: List[Bool],
+) raises:
+    ref top = expr._nodes[1]
+    if top.op == MEAN:
+        valid.append(count > 0)
+        means.append(
+            total.cast[DType.float64]()
+            / Float64(count) if count else Float64(0)
+        )
+    else:
+        var present = count >= Int64(top.min_count)
+        # CPU gather and bounds reductions can check
+        # overflow on different sides of min_count.
+        # Let the executor decide even for masked sums.
+        if total < Int128(Int64.min) or total > Int128(Int64.max):
+            raise data_fault("Int64 expression sum overflow")
+        valid.append(present)
+        integers.append(Int64(total) if present else Int64(0))
+
+
+def _prefix_results(
+    region: LazyFrame,
+    frame: DataFrame,
+    plan: DynamicRanges,
+    scope: Scope,
+    zero_copy: Bool,
+    mut columns: List[Series],
+    mut times: HandoffTimings,
+) raises:
+    ref exprs = region._plan._nodes[1].exprs
+    ref pairs = plan.pairs
+    var results = Dict[String, Series]()
+    for expr in exprs:
+        if expr._name in results:
+            continue
+        ref field = expr._nodes[0].text
+        var source = frame.column(field)
+        var boolean = source.dtype() == DataType.BOOL
+        var validity_only = not boolean
+        for measure in exprs:
+            if measure._nodes[0].text == field and measure._nodes[1].op in [
+                SUM,
+                MEAN,
+            ]:
+                validity_only = False
+        if validity_only:
+            source = _validity_source(source)
+        if plan.order:
+            source = source.take(plan.order)
+        # Process all measures on this field together. Only one scratch
+        # prefix is needed regardless of the number of input columns.
+        var prefix: List[Int128]
+        if boolean or validity_only:
+            prefix = time_prefix[DType.uint8](scope, source, zero_copy, times)
+        elif source.dtype() == DataType.INT32:
+            prefix = time_prefix[DType.int32](scope, source, zero_copy, times)
+        else:
+            prefix = time_prefix[DType.int64](scope, source, zero_copy, times)
+        var started = Int(perf_counter_ns())
+        var counts = List[Int64]()
+        for measure in exprs:
+            if measure._nodes[0].text != field:
+                continue
+            ref top = measure._nodes[1]
+            var summary = boolean or top.op in [LEN, COUNT, NULL_COUNT]
+            if summary and counts:
+                results[measure._name] = _bool_result(measure, pairs, counts)
+                continue
+            var integers = List[Int64]()
+            var means = List[Float64]()
+            var valid = List[Bool]()
+            for i in range(0, len(pairs), 2):
+                var delta = prefix[Int(pairs[i + 1])] - prefix[Int(pairs[i])]
+                var total = delta >> 32
+                var count = Int64(delta & Int128(0xFFFF_FFFF))
+                if summary:
+                    counts.append(Int64(total) if boolean else Int64(0))
+                    counts.append(Int64(total) if validity_only else count)
+                else:
+                    _finish_integer(
+                        measure, total, count, integers, means, valid
+                    )
+            if summary:
+                results[measure._name] = _bool_result(measure, pairs, counts)
+            elif top.op == SUM:
+                results[measure._name] = Series(
+                    measure._name, Column[Int64](integers^, valid)
+                )
+            else:
+                results[measure._name] = Series(
+                    measure._name, Column[Float64](means^, valid)
+                )
+        times.finish_ns += Int(perf_counter_ns()) - started
+    for expr in exprs:
+        columns.append(results[expr._name].copy())
+
+
 def execute_dynamic_ranges(
     region: LazyFrame, plan: DynamicRanges, zero_copy: Bool
 ) raises -> Tuple[DataFrame, HandoffTimings]:
@@ -537,6 +646,10 @@ def execute_dynamic_ranges(
         var started = Int(perf_counter_ns())
         _ = scope.context()
         times.context_ns = Int(perf_counter_ns()) - started
+    if plan.prefix:
+        _prefix_results(region, frame, plan, scope, zero_copy, columns, times)
+        scope.mark_success()
+        return (DataFrame(columns^), times^)
     var live, _, budget = scope.info()
     ref pairs = plan.pairs
     var packed_counts = Dict[String, List[Int64]]()
@@ -554,15 +667,7 @@ def execute_dynamic_ranges(
             columns.append(_bool_result(expr, pairs, packed_counts[field]))
             continue
         if validity_only:
-            # Keep payloads off the device. Even the stable sort below
-            # only permutes the packed validity of an ungrouped measure.
-            var mask = _validity_bytes(source, len(source))
-            source = Series(
-                field,
-                BoolColumn(
-                    values=mask^, bits=List[UInt8](), length=len(source)
-                ),
-            )
+            source = _validity_source(source)
         if plan.order:
             source = source.take(plan.order)
         var logical = source.dtype()
@@ -697,23 +802,7 @@ def execute_dynamic_ranges(
                 if bounds[2 * i + 1] != pairs[2 * finished + 1]:
                     continue
                 if exact:
-                    if top.op == MEAN:
-                        valid.append(count > 0)
-                        means.append(
-                            total.cast[DType.float64]()
-                            / Float64(count) if count else Float64(0)
-                        )
-                    else:
-                        var present = count >= Int64(top.min_count)
-                        # CPU gather and bounds reductions can check
-                        # overflow on different sides of min_count.
-                        # Let the executor decide even for masked sums.
-                        if total < Int128(Int64.min) or total > Int128(
-                            Int64.max
-                        ):
-                            raise data_fault("Int64 expression sum overflow")
-                        valid.append(present)
-                        integers.append(Int64(total) if present else Int64(0))
+                    _finish_integer(expr, total, count, integers, means, valid)
                     total = 0
                 elif arg:
                     valid.append(count > 0)
