@@ -4,6 +4,7 @@ from std.memory import Pointer, bitcast
 from std.math import isnan, exp, log
 from .dtype import DataType, is_wide
 from .value import AnyValue
+from .expr_meta import ExprMeta
 from regex_mojo import Matcher, Template, cached_pattern, escape
 from .udf import (
     BATCH_ELEMENTWISE,
@@ -1103,6 +1104,27 @@ def reduces_no_rows(expr: Expr) -> Bool:
     return False
 
 
+def row_local_nodes(expr: Expr) -> List[Bool]:
+    """Per node: whether its value at a row depends only on that row (no
+    reduction, window, sequence, over() or row count beneath it)."""
+    var local = List[Bool](capacity=len(expr._nodes))
+    for i in range(len(expr._nodes)):
+        ref node = expr._nodes[i]
+        var ok = not (
+            is_reduction(node.op)
+            or is_sequence(node.op)
+            or is_window(node.op)
+            or node.op == OVER
+            or node.op == ROW_LEN
+            or node.op == IMPLODE
+            or node.op == _SCALAR_SOURCE
+        )
+        for child in node_children(node):
+            ok = ok and local[child]
+        local.append(ok)
+    return local^
+
+
 def is_window(op: Int) -> Bool:
     return (
         (op >= CUM_SUM and op <= CUM_PROD and op != OVER)
@@ -1315,12 +1337,31 @@ def _node(
     )
 
 
-@fieldwise_init
 struct Expr(Copyable):
     """A flat, topologically ordered tree; composition never evaluates data."""
 
     var _nodes: List[Node]
     var _name: String
+    # A rename (alias, a name operation) changes only `_name`, so the name
+    # the expression had before its first rename is kept here; None when
+    # it was never renamed. Arithmetic and other one-input steps built by
+    # `_binary`/`_unary` carry their left operand's value, since they take
+    # its name. `meta().undo_aliases()` restores it.
+    var _unaliased: Optional[String]
+
+    def __init__(out self, var nodes: List[Node], var name: String):
+        """An expression from its nodes, for the library's own builders."""
+        self._nodes = nodes^
+        self._name = name^
+        self._unaliased = None
+
+    def _renamed(self, var name: String) -> Self:
+        """A copy named `name`, remembering the name before any rename."""
+        var result = self.copy()
+        if not result._unaliased:
+            result._unaliased = result._name
+        result._name = name^
+        return result^
 
     @implicit
     def __init__(out self, then: Then):
@@ -1352,13 +1393,16 @@ struct Expr(Copyable):
         self = lit(value)
 
     def alias(self, name: String) -> Self:
-        var result = self.copy()
-        result._name = name
-        return result^
+        return self._renamed(name)
 
     def name(self) -> NameNamespace:
         """Output name operations: `all().name().suffix("_x")`."""
         return NameNamespace(self.copy())
+
+    def meta(self) -> ExprMeta:
+        """Questions about the expression itself, answered without data:
+        its output name, the columns it reads, its shape. See `ExprMeta`."""
+        return ExprMeta(self.copy())
 
     def _set_operation(self, other: Self, operator: String) -> Optional[Self]:
         """The selector `self operator other` when both are bare selectors
@@ -1376,12 +1420,16 @@ struct Expr(Copyable):
         var offset = len(nodes)
         _append_shifted(nodes, other._nodes, offset)
         nodes.append(_node(op, offset - 1, len(nodes) - 1))
-        return Self(nodes^, self._name)
+        var result = Self(nodes^, self._name)
+        result._unaliased = self._unaliased
+        return result^
 
     def _unary(self, op: Int, integer: Int64 = 0) -> Self:
         var nodes = self._nodes.copy()
         nodes.append(_node(op, len(nodes) - 1, integer=integer))
-        return Self(nodes^, self._name)
+        var result = Self(nodes^, self._name)
+        result._unaliased = self._unaliased
+        return result^
 
     def __add__(self, other: Self) -> Self:
         return self._binary(other, ADD)
@@ -5437,8 +5485,7 @@ struct NameNamespace(Copyable):
         var at = self._selector_at()
         var ops = join_names(items)
         if at < 0:
-            result._name = apply_name_ops(ops, result._name)
-            return result^
+            return result._renamed(apply_name_ops(ops, result._name))
         ref node = result._nodes[at]
         node.text = ops if node.text.byte_length() == 0 else (
             node.text + SEP + ops
@@ -5462,7 +5509,7 @@ struct NameNamespace(Copyable):
             return result^
         var op = result._nodes[0].op
         if op == COL:
-            result._name = result._nodes[0].text
+            result = result._renamed(result._nodes[0].text)
         elif op == SELECTOR:
             result._nodes[0].text = ""
             result._name = ""

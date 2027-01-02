@@ -1156,6 +1156,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def __init__(out self, value: Bool)`
 - `def __init__(out self, value: Float64)`
 - `def __init__(out self, value: Int)`
+- `def __init__(out self, var nodes: List[Node], var name: String)`
+  An expression from its nodes, for the library's own builders.
 - `def __neg__(self) -> Self`
 - `def __invert__(self) -> Self`
   NOT of a Boolean, or the bitwise complement of an integer in its own type. For a selector from the `selectors` module, every column it does not select.
@@ -1209,6 +1211,8 @@ A flat, topologically ordered tree; composition never evaluates data.
 - `def alias(self, name: String) -> Self`
 - `def name(self) -> NameNamespace`
   Output name operations: `all().name().suffix("_x")`.
+- `def meta(self) -> ExprMeta`
+  Questions about the expression itself, answered without data: its output name, the columns it reads, its shape. See `ExprMeta`.
 - `def pow(self, exponent: Self) -> Self`
 - `def eq(self, other: Self) -> Self`
 - `def eq(self, other: String) -> Self`
@@ -1689,6 +1693,44 @@ A flat, topologically ordered tree; composition never evaluates data.
   Sample kurtosis, Float64: excess (normal is 0) when fisher, Pearson's otherwise; bias=False corrects for sample size (null below four values).
 - `def count(self) -> Self`
   Number of non-null values, as Int64.
+
+## `ExprMeta`
+
+Questions about an expression's structure, answered without a schema or data: `col("a").sum().over("g").meta().root_names()`.
+
+Shape questions (`is_scalar`, `is_length_preserving`,
+`is_row_separable`) raise for an expression with several outputs (a
+selector), whose outputs may differ.
+
+- `def eq(self, other: Expr) -> Bool`
+  Whether both expressions are the same tree with the same name.
+- `def ne(self, other: Expr) -> Bool`
+- `def output_name(self) -> String`
+  The name of the column the expression produces. Raises when that depends on the schema: a selector names each output after the column it matches.
+- `def root_names(self) -> List[String]`
+  The columns the expression names, in the order they appear and with repeats: column reads and over() partition and order keys. A selector's columns are known only with a schema and are not listed.
+- `def has_multiple_outputs(self) -> Bool`
+  Whether the expression expands into one expression per matched column (a selector, or a struct unnest).
+- `def is_column(self) -> Bool`
+  Whether the expression is a bare `col(name)`, not renamed.
+- `def is_regex_projection(self) -> Bool`
+  Whether the expression selects the columns matching a regex.
+- `def is_column_selection(self, *, allow_aliasing: Bool = False) -> Bool`
+  Whether the expression only selects columns: a column, several, or a selector. With `allow_aliasing`, renamed selections count.
+- `def is_literal(self, *, allow_aliasing: Bool = False) -> Bool`
+  Whether the expression is a single literal value. With `allow_aliasing`, a renamed literal counts.
+- `def is_scalar(self) -> Bool`
+  Whether the expression gives one value: a literal, a reduction, or steps over those.
+- `def is_length_preserving(self) -> Bool`
+  Whether the expression gives one value per input row (a window does; a reduction, a literal or a filter does not).
+- `def is_row_separable(self) -> Bool`
+  Whether each output row depends only on the same input row, so the expression gives the same answer evaluated over any split of the rows: no reduction, window, over(), row count or step that works on the whole column (a filter or a user's function included).
+- `def has_window(self) -> Bool`
+  Whether the expression holds an over() window.
+- `def undo_aliases(self) -> Expr`
+  The expression with its renames undone (`alias` and the `name()` operations), named as it was before the first of them. A rename inside an operand is undone when the operand gives the expression its name, as in `(col("a").alias("b") * 2)`.
+- `def tree_format(self) -> String`
+  The expression as an indented tree, one node per line with its inputs below it; a rename shows as an `alias` line on top.
 
 ## `FeatureMatrix`
 
@@ -2191,7 +2233,7 @@ A deferred query; build it with DataFrame.lazy() or scan_csv().
   Collect, and report what each plan node did (#439).
 - `def profile[B: AcceleratorBackend](self, *, accelerator: B, engine: String = "accel", optimize: Bool = True, streaming: Bool = True, batch_size: Int = Int(65536)) -> Tuple[DataFrame, DataFrame]`
   Execute with a provider and report its observed execution regions.
-- `def explain(self, *, optimize: Bool = True, streaming: Bool = True, batch_size: Int = Int(65536), engine: String = "cpu") -> String`
+- `def explain(self, *, optimize: Bool = True, streaming: Bool = True, batch_size: Int = Int(65536), engine: String = "cpu", format: String = "plain") -> String`
   The (optimized) plan, one operator per line, root first. With `engine="auto"` (what `collect` uses), an `ENGINE` line comes first, then where each pipeline runs and why.
 - `def explain[B: AcceleratorBackend](self, *, accelerator: B, engine: String = "accel", optimize: Bool = True, streaming: Bool = True, batch_size: Int = Int(65536)) -> String`
   Describe provider capability without submitting device work.
