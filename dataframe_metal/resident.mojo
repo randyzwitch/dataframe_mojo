@@ -48,12 +48,11 @@ from .resident_pairs import (
 )
 from .accelerator.gpu.paired import PAIR_WORDS
 from .composition_reduce import (
-    _scan,
+    _mixed_dispatch,
     finish_composition,
     ComposedScan,
     resident_scan_bytes,
 )
-from .composition_plan import needs_general_values
 from .moment_plan import plan_moments, MomentPlan
 from .moment_reduce import moment_masks, finish_global_moments_math
 from .predicate_plan import plan_predicates, PredicateComposition
@@ -664,17 +663,11 @@ struct ResidentFrame(Movable):
         var carry: Optional[ComposedScan] = None,
     ) raises -> ComposedScan:
         ref bundle = binding.bundle
-        if needs_general_values(bundle):
-            raise Error(
-                "Resident summaries do not support conditional expressions"
-            )
-        var floats = 0
-        var int32s = 0
+        var has_float = False
         for field in bundle.fields:
+            has_float |= field.dtype == DataType.FLOAT32
             if not supported_dtype(field.dtype):
                 raise Error("Unsupported resident summary type")
-            floats += Int(field.dtype == DataType.FLOAT32)
-            int32s += Int(field.dtype == DataType.INT32)
         # The field grid handles mixed types with one workgroup per field
         # and partition. Use wide bins from the start for exact Float32 sums.
         var timings = HandoffTimings()
@@ -688,32 +681,35 @@ struct ResidentFrame(Movable):
             ref key = bundle.predicate.filter_column
             if not selection and key not in views and key in self._columns:
                 views[key] = self._columns[key].view(start, rows)
-        return _scan[
-            True,
-            True,
-            1,
-            0,
-            False,
-            mixed=True,
-            compound=True,
-            trees=True,
-            moments=moments,
-        ](
-            bundle,
-            self._schema,
-            self._scope,
-            False,
-            timings,
-            Optional(binding.program.copy()),
-            mask,
-            proof,
-            floats,
-            int32s,
-            resident=views if rows >= 0 else self._columns,
-            selection=selection,
-            carry=carry^,
-            last_window=rows < 0 or start + rows == self._rows,
-        )
+        # Share the lazy evaluator selection so a simple conditional,
+        # a nested expression and a checked cast retain their own rules.
+        # Integer results need no exact Float32 bins. Use the same
+        # integer kernels for conditional fields as the lazy path.
+        comptime for index in range(2):
+            comptime bins = index == 1
+            if has_float == bins:
+                return _mixed_dispatch[
+                    bins,
+                    bins,
+                    mixed=True,
+                    compound=True,
+                    trees=True,
+                    moments=moments,
+                ](
+                    bundle,
+                    self._schema,
+                    self._scope,
+                    False,
+                    timings,
+                    Optional(binding.program.copy()),
+                    mask,
+                    proof,
+                    resident=views if rows >= 0 else self._columns,
+                    selection=selection,
+                    carry=carry^,
+                    last_window=rows < 0 or start + rows == self._rows,
+                )
+        raise Error("Invalid resident field grid")
 
     def select(
         self, expressions: List[Expr], *, predicate: Optional[Expr] = None
