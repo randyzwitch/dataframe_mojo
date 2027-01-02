@@ -2632,6 +2632,30 @@ def check_partitions() raises -> Int:
             ]
         ),
     )
+    fails += check(
+        "rolling_shared_extrema",
+        dense_windows.lazy()
+        .rolling("t", "192d")
+        .agg(
+            [
+                col("a").arg_min().alias("first"),
+                col("a").min().alias("low"),
+                col("ok").any(False).alias("seen"),
+            ]
+        ),
+    )
+    fails += check(
+        "dynamic_shared_extrema",
+        dense_windows.lazy()
+        .group_by_dynamic("t", "1d", period="192d")
+        .agg(
+            [
+                col("t").arg_max().alias("last"),
+                col("t").max().alias("latest"),
+                col("a").mean().alias("avg"),
+            ]
+        ),
+    )
     var zoned_observations = DataFrame(
         [
             Series(

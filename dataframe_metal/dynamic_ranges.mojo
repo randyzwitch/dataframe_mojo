@@ -18,6 +18,7 @@ from dataframe.expr import (
 )
 from dataframe.storage.boolean import BoolColumn
 from .accelerator.faults import data_fault
+from .time_extrema import RangeExtrema
 from .time_prefix import _range_input, time_prefix
 from dataframe.kernels.temporal import Truncation
 from dataframe.kernels.binary import _validity_bytes
@@ -66,7 +67,9 @@ def _use_prefix(
             expr._nodes[1].op in [MIN, MAX, ARG_MIN, ARG_MAX]
             and frame.column(expr._nodes[0].text).dtype() != DataType.BOOL
         ):
-            return False
+            # Shared extrema pay for decomposing each window. Keep
+            # the direct reducer for modest overlap.
+            return visits > 64 * rows
     return True
 
 
@@ -221,8 +224,6 @@ def plan_rolling_ranges(
     var prefix = _use_prefix(region, frame, len(time), visits)
     if prefix:
         key += ":prefix"
-    elif visits > 32000000:
-        return None
     return DynamicRanges(time.copy(), pairs^, key^, order^, prefix)
 
 
@@ -380,8 +381,6 @@ def plan_dynamic_ranges(
     var prefix = _use_prefix(region, frame, len(time), pairs_read)
     if prefix:
         key += ":prefix"
-    elif pairs_read > 32000000:
-        return None
     return DynamicRanges(
         Series(time.name(), Column[Int64](labels^)).with_dtype(dtype),
         pairs^,
@@ -553,6 +552,126 @@ def _finish_integer(
         integers.append(Int64(total) if present else Int64(0))
 
 
+def _next_page(
+    pairs: List[UInt32],
+    budget: Int,
+    live: Int,
+    packed: Bool,
+    width: Int,
+    mut window: Int,
+    mut cursor: Int,
+    mut bounds: List[UInt32],
+) -> Tuple[Int, Int]:
+    var rows = len(pairs) // 2
+    bounds.clear()
+    var lo = cursor
+    var hi = cursor
+    while window < rows:
+        var end = Int(pairs[2 * window + 1])
+        var stop = min(cursor + RANGE_TILE, end)
+        var start = min(lo, cursor)
+        if budget >= 0:
+            # Allow for data and validity plus 48 bytes per
+            # partial for bounds and results on both sides.
+            var available = budget - live - 1 - 48 * (len(bounds) // 2 + 1)
+            var span = max(1, max(hi, stop) - start)
+            # Device and staging each hold two packed bitmaps.
+            var required = 4 * ((span + 7) // 8) if packed else span * width
+            if required > available:
+                if bounds:
+                    break
+                # The exact reservation in _page decides whether
+                # even a single input and its validity fit.
+                var fits = (
+                    (available // 4) * 8 if packed else available // width
+                )
+                stop = min(stop, cursor + max(1, fits))
+        lo = start
+        hi = max(hi, stop)
+        bounds.append(UInt32(cursor))
+        bounds.append(UInt32(stop))
+        cursor = stop
+        if cursor == end:
+            window += 1
+            if window < rows:
+                cursor = Int(pairs[2 * window])
+    return (lo, hi)
+
+
+def _shared_extrema(
+    region: LazyFrame,
+    plan: DynamicRanges,
+    scope: Scope,
+    source: Series,
+    largest: Bool,
+    zero_copy: Bool,
+    mut results: Dict[String, Series],
+    mut times: HandoffTimings,
+) raises:
+    var started = Int(perf_counter_ns())
+    var logical = source.dtype()
+    var wide = logical != DataType.INT32
+    var input = source.with_dtype(
+        DataType.INT64
+    ) if logical.is_temporal() else source.copy()
+    var tree = RangeExtrema(len(source), plan.pairs, largest)
+    var live, _, budget = scope.info()
+    var bounds = List[UInt32]()
+    var window = 0
+    var finished = 0
+    var cursor = Int(tree.bounds[0]) if tree.bounds else 0
+    var op = MAX if largest else MIN
+    times.finish_ns += Int(perf_counter_ns()) - started
+    while window < len(tree.bounds) // 2:
+        var lo, hi = _next_page(
+            tree.bounds,
+            budget,
+            live,
+            False,
+            9 if wide else 5,
+            window,
+            cursor,
+            bounds,
+        )
+        var page: List[Int64]
+        if wide:
+            page = _page[DType.int64](
+                scope,
+                input,
+                bounds,
+                lo,
+                hi,
+                op,
+                zero_copy and budget < 0,
+                times,
+            )
+        else:
+            page = _page[DType.int32](
+                scope,
+                input,
+                bounds,
+                lo,
+                hi,
+                op,
+                zero_copy and budget < 0,
+                times,
+            )
+        started = Int(perf_counter_ns())
+        for i in range(0, len(bounds), 2):
+            tree.merge(finished, bounds[i], page[i], page[i + 1])
+            if bounds[i + 1] == tree.bounds[finished + 1]:
+                finished += 2
+        times.finish_ns += Int(perf_counter_ns()) - started
+    started = Int(perf_counter_ns())
+    for measure in region._plan._nodes[1].exprs:
+        if measure._nodes[0].text != source.name():
+            continue
+        var kind = measure._nodes[1].op
+        if kind in [MAX, ARG_MAX] if largest else kind in [MIN, ARG_MIN]:
+            results[measure._name] = tree.result(measure, logical, plan.pairs)
+    times.finish_ns += Int(perf_counter_ns()) - started
+
+
 def _prefix_results(
     region: LazyFrame,
     frame: DataFrame,
@@ -571,17 +690,46 @@ def _prefix_results(
         ref field = expr._nodes[0].text
         var source = frame.column(field)
         var boolean = source.dtype() == DataType.BOOL
-        var validity_only = not boolean
+        var need_min = False
+        var need_max = False
+        var need_counts = False
+        var need_sum = False
         for measure in exprs:
-            if measure._nodes[0].text == field and measure._nodes[1].op in [
-                SUM,
-                MEAN,
-            ]:
-                validity_only = False
-        if validity_only:
-            source = _validity_source(source)
-        if plan.order:
-            source = source.take(plan.order)
+            if measure._nodes[0].text != field:
+                continue
+            var op = measure._nodes[1].op
+            need_min = need_min or op in [MIN, ARG_MIN]
+            need_max = need_max or op in [MAX, ARG_MAX]
+            need_sum = need_sum or op in [SUM, MEAN]
+            need_counts = need_counts or op in [COUNT, NULL_COUNT, LEN]
+        var validity_only = not boolean and not need_sum
+        if not boolean and (need_min or need_max):
+            if plan.order:
+                source = source.take(plan.order)
+            if need_min:
+                _shared_extrema(
+                    region,
+                    plan,
+                    scope,
+                    source,
+                    False,
+                    zero_copy,
+                    results,
+                    times,
+                )
+            if need_max:
+                _shared_extrema(
+                    region, plan, scope, source, True, zero_copy, results, times
+                )
+            if not need_counts and not need_sum:
+                continue
+            if validity_only:
+                source = _validity_source(source)
+        else:
+            if validity_only:
+                source = _validity_source(source)
+            if plan.order:
+                source = source.take(plan.order)
         # Process all measures on this field together. Only one scratch
         # prefix is needed regardless of the number of input columns.
         var prefix: List[Int128]
@@ -594,7 +742,7 @@ def _prefix_results(
         var started = Int(perf_counter_ns())
         var counts = List[Int64]()
         for measure in exprs:
-            if measure._nodes[0].text != field:
+            if measure._nodes[0].text != field or measure._name in results:
                 continue
             ref top = measure._nodes[1]
             var summary = boolean or top.op in [LEN, COUNT, NULL_COUNT]
@@ -695,44 +843,9 @@ def execute_dynamic_ranges(
         var count = Int64(0)
         var bounds = List[UInt32]()
         while window < rows:
-            bounds.clear()
-            var lo = cursor
-            var hi = cursor
-            while window < rows:
-                var end = Int(pairs[2 * window + 1])
-                var stop = min(cursor + RANGE_TILE, end)
-                var start = min(lo, cursor)
-                if budget >= 0:
-                    # Allow for data and validity plus 48 bytes per
-                    # partial for bounds and results on both sides.
-                    var available = (
-                        budget - live - 1 - 48 * (len(bounds) // 2 + 1)
-                    )
-                    var span = max(1, max(hi, stop) - start)
-                    # Device and staging each hold two packed bitmaps.
-                    var required = (
-                        4 * ((span + 7) // 8) if packed else span * width
-                    )
-                    if required > available:
-                        if bounds:
-                            break
-                        # The exact reservation in _page decides whether
-                        # even a single input and its validity fit.
-                        var fits = (
-                            (available // 4)
-                            * 8 if packed else available
-                            // width
-                        )
-                        stop = min(stop, cursor + max(1, fits))
-                lo = start
-                hi = max(hi, stop)
-                bounds.append(UInt32(cursor))
-                bounds.append(UInt32(stop))
-                cursor = stop
-                if cursor == end:
-                    window += 1
-                    if window < rows:
-                        cursor = Int(pairs[2 * window])
+            var lo, hi = _next_page(
+                pairs, budget, live, packed, width, window, cursor, bounds
+            )
             var page: List[Int64]
             if packed:
                 page = _page[DType.uint8](
