@@ -1727,3 +1727,118 @@ def test_metal_shared_time_extrema() raises:
     all_rows._plan._device_memory_limit = 50
     with assert_raises(contains="budget"):
         _ = execute_time_aggregate(all_rows)
+
+
+# requires: metal
+def test_metal_time_narrow_integers() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var ticks = List[Int64]()
+    var groups = List[Int32]()
+    var valid = List[Bool]()
+    var flags = List[Bool]()
+    for i in range(263):
+        ticks.append(Int64(i // 2))
+        groups.append(Int32(i % 2))
+        valid.append(i % 7 != 0 and i < 245)
+        flags.append(i % 3 == 0)
+    var clock = Series("t", Column[Int64](ticks^)).with_dtype(DataType.DATE)
+    var keys = Series("g", Column[Int32](groups^))
+    var packed = Series("flag", Column[Bool](flags^, valid))
+    var x = col("x")
+    var fields: List[Expr] = [
+        x.min().alias("least"),
+        x.max().alias("greatest"),
+        x.arg_min().alias("lo"),
+        x.arg_max().alias("hi"),
+        x.sum(min_count=3).alias("total"),
+        x.mean().alias("avg"),
+        x.count().alias("present"),
+        col("flag").sum().alias("yes"),
+    ]
+    for dtype in [
+        DataType.INT8,
+        DataType.INT16,
+        DataType.UINT8,
+        DataType.UINT16,
+        DataType.UINT32,
+    ]:
+        var limit = Int64(1) << Int64(
+            dtype.bit_width() - Int(not dtype.is_unsigned())
+        )
+        var low = Int64(0) if dtype.is_unsigned() else -limit
+        var values = List[Int64]()
+        for i in range(263):
+            values.append(
+                low if i % 9
+                == 0 else limit - 1 if i % 13
+                == 0 else Int64(i % 117)
+            )
+        var narrow = Series("x", Column[Int64](values^, valid)).cast(dtype)
+        var data = DataFrame(
+            [clock.copy(), keys.copy(), packed.copy(), narrow^]
+        ).slice(3, 257)
+        var short = data.lazy().group_by_dynamic("t", "4d").agg(fields)
+        var long = data.lazy().rolling("t", "99d", offset="0d").agg(fields)
+        var grouped = data.lazy().rolling("t", "8d", group_by="g").agg(fields)
+        var overlap = (
+            data.lazy().group_by_dynamic("t", "1d", period="99d").agg(fields)
+        )
+        for q in [short^, long^, grouped^, overlap^]:
+            var expected = q.collect(engine="cpu")
+            assert_equal(expected.column("total").dtype(), DataType.INT64)
+            assert_equal(expected.column("avg").dtype(), DataType.FLOAT64)
+            assert_equal(expected.column("least").dtype(), dtype)
+            assert_equal(expected.column("greatest").dtype(), dtype)
+            assert_equal(expected.column("lo").dtype(), DataType.UINT32)
+            for mapped in [True, False]:
+                assert_true(
+                    execute_time_aggregate(q, mapped)[0].equals(expected),
+                    dtype.name(),
+                )
+            var got, report = q.profile(accelerator=runtime)
+            assert_true(got.equals(expected), dtype.name())
+            assert_equal(
+                report.item(report.height() - 1, "result_device").string(),
+                "metal",
+            )
+        var projected = data.lazy().select(
+            x.min().rolling("t", "99d").alias("least")
+        )
+        assert_true(
+            execute_time_aggregate(projected)[0].equals(
+                projected.collect(engine="cpu")
+            )
+        )
+        var limited = data.lazy().rolling("t", "99d").agg(fields)
+        var paged, trace = limited.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=2048)
+        )
+        assert_true(paged.equals(limited.collect(engine="cpu")))
+        var end = trace.height() - 1
+        assert_equal(trace.item(end, "result_device").string(), "metal")
+        assert_true(trace.item(end, "peak_reserved_bytes").int64() <= 2048)
+        assert_true(trace.item(end, "gpu_completed_launches").int64() > 4)
+
+    # A UInt8 value occupies one byte, not one packed Boolean bit.
+    # A one-row native page fits exactly in 50 bytes without validity.
+    var tiny = (
+        DataFrame(
+            [
+                clock.slice(0, 2),
+                Series("x", Column[UInt8]([128, 255])),
+            ]
+        )
+        .lazy()
+        .group_by_dynamic("t", "1d")
+        .agg(x.sum().alias("total"))
+    )
+    tiny._plan._device_memory_limit = 50
+    assert_equal(
+        execute_time_aggregate(tiny)[0].item(0, "total").int64(), Int64(383)
+    )
+    tiny._plan._device_memory_limit = 49
+    with assert_raises(contains="budget"):
+        _ = execute_time_aggregate(tiny)

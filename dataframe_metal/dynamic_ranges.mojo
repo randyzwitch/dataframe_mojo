@@ -48,6 +48,35 @@ from .row_filter_plan import _physical_predicate_buffers
 from .row_selection_layout import row_scan_frame
 
 
+# Every integer through 32 bits sums exactly in Int64 over 65,536 rows.
+# Int64 itself uses split totals. Packed Boolean is a separate layout,
+# even though the buffer element type matches native UInt8.
+comptime _RANGE_INTEGERS: Array[DType, 7] = [
+    DType.int8,
+    DType.int16,
+    DType.int32,
+    DType.int64,
+    DType.uint8,
+    DType.uint16,
+    DType.uint32,
+]
+
+
+def range_integer(dtype: DataType) -> Bool:
+    return dtype == DataType.INT64 or (
+        dtype.is_integer() and dtype.bit_width() <= 32
+    )
+
+
+def _range_buffers(values: Series) -> Bool:
+    comptime for i in range(len(_RANGE_INTEGERS)):
+        comptime D = _RANGE_INTEGERS[i]
+        if values._data.isa[Column[Scalar[D]]]():
+            ref c = values._data[Column[Scalar[D]]]
+            return not c._data.repeats() and not c._bits.repeats()
+    return False
+
+
 @fieldwise_init
 struct DynamicRanges(Copyable, Movable):
     var labels: Series
@@ -142,14 +171,14 @@ def _range_fields(
                 return False
         elif top.op not in [SUM, MIN, MAX, ARG_MIN, ARG_MAX, MEAN] or (
             (
-                values.dtype() not in [DataType.INT32, DataType.INT64]
+                not range_integer(values.dtype())
                 and not (
                     top.op in [MIN, MAX, ARG_MIN, ARG_MAX]
                     and values.dtype().is_temporal()
                 )
             )
             or values.is_chunked()
-            or (len(values) and not _physical_predicate_buffers(values))
+            or (len(values) and not _range_buffers(values))
         ):
             return False
         names.append(expr._name.copy())
@@ -391,7 +420,7 @@ def plan_dynamic_ranges(
 
 
 def _page[
-    dtype: DType
+    dtype: DType, packed_bool: Bool
 ](
     scope: Scope,
     source: Series,
@@ -418,7 +447,7 @@ def _page[
         var piece = source.slice(base, max(1, hi - base))
         var owners = List[NativeColumnAny]()
         var data, bitmap, value_offset, bit_offset, nullable = _range_input[
-            dtype
+            dtype, packed_bool
         ](scope, piece, zero_copy, owners)
         var bounds = ctx.enqueue_create_buffer[DType.uint32](2 * groups)
         var output = ctx.enqueue_create_buffer[DType.int64](2 * groups)
@@ -427,7 +456,7 @@ def _page[
         started = Int(perf_counter_ns())
         try:
             scope.enqueue_upload(ctx, bounds, pairs.unsafe_ptr())
-            ctx.enqueue_function[reduce_dynamic_ranges[dtype]](
+            ctx.enqueue_function[reduce_dynamic_ranges[dtype, packed_bool]](
                 data,
                 bitmap,
                 bounds,
@@ -464,6 +493,41 @@ def _page[
         _ = (piece^, owners^, data^, bitmap^, bounds^, output^, hold^)
         times.kernel_ns += Int(perf_counter_ns()) - started
         return results^
+
+
+def _typed_page(
+    scope: Scope,
+    source: Series,
+    bounds: List[UInt32],
+    lo: Int,
+    hi: Int,
+    op: Int,
+    zero_copy: Bool,
+    mut times: HandoffTimings,
+) raises -> List[Int64]:
+    if source.dtype() == DataType.BOOL:
+        return _page[DType.uint8, True](
+            scope, source, bounds, lo, hi, SUM, zero_copy, times
+        )
+    comptime for i in range(len(_RANGE_INTEGERS)):
+        comptime D = _RANGE_INTEGERS[i]
+        if source.dtype() == DataType.of(D):
+            return _page[D, False](
+                scope, source, bounds, lo, hi, op, zero_copy, times
+            )
+    raise Error("Unsupported Metal range input")
+
+
+def _typed_prefix(
+    scope: Scope, source: Series, zero_copy: Bool, mut times: HandoffTimings
+) raises -> List[Int128]:
+    if source.dtype() == DataType.BOOL:
+        return time_prefix[DType.uint8, True](scope, source, zero_copy, times)
+    comptime for i in range(len(_RANGE_INTEGERS)):
+        comptime D = _RANGE_INTEGERS[i]
+        if source.dtype() == DataType.of(D):
+            return time_prefix[D, False](scope, source, zero_copy, times)
+    raise Error("Unsupported Metal time prefix input")
 
 
 def _bool_result(
@@ -610,7 +674,6 @@ def _shared_extrema(
 ) raises:
     var started = Int(perf_counter_ns())
     var logical = source.dtype()
-    var wide = logical != DataType.INT32
     var input = source.with_dtype(
         DataType.INT64
     ) if logical.is_temporal() else source.copy()
@@ -628,34 +691,14 @@ def _shared_extrema(
             budget,
             live,
             False,
-            9 if wide else 5,
+            1 + input.dtype().bit_width() // 8,
             window,
             cursor,
             bounds,
         )
-        var page: List[Int64]
-        if wide:
-            page = _page[DType.int64](
-                scope,
-                input,
-                bounds,
-                lo,
-                hi,
-                op,
-                zero_copy and budget < 0,
-                times,
-            )
-        else:
-            page = _page[DType.int32](
-                scope,
-                input,
-                bounds,
-                lo,
-                hi,
-                op,
-                zero_copy and budget < 0,
-                times,
-            )
+        var page = _typed_page(
+            scope, input, bounds, lo, hi, op, zero_copy and budget < 0, times
+        )
         started = Int(perf_counter_ns())
         for i in range(0, len(bounds), 2):
             tree.merge(finished, bounds[i], page[i], page[i + 1])
@@ -732,13 +775,7 @@ def _prefix_results(
                 source = source.take(plan.order)
         # Process all measures on this field together. Only one scratch
         # prefix is needed regardless of the number of input columns.
-        var prefix: List[Int128]
-        if boolean or validity_only:
-            prefix = time_prefix[DType.uint8](scope, source, zero_copy, times)
-        elif source.dtype() == DataType.INT32:
-            prefix = time_prefix[DType.int32](scope, source, zero_copy, times)
-        else:
-            prefix = time_prefix[DType.int64](scope, source, zero_copy, times)
+        var prefix = _typed_prefix(scope, source, zero_copy, times)
         var started = Int(perf_counter_ns())
         var counts = List[Int64]()
         for measure in exprs:
@@ -833,7 +870,7 @@ def execute_dynamic_ranges(
         # partials on a page or continue on the next page. Overlap can
         # move the next start backwards after a split, so track both
         # ends of the actual slice covered by this batch.
-        var width = 9 if wide else 5
+        var width = 1 + source.dtype().bit_width() // 8
         var window = 0
         var cursor = Int(pairs[0]) if rows else 0
         var finished = 0
@@ -846,40 +883,16 @@ def execute_dynamic_ranges(
             var lo, hi = _next_page(
                 pairs, budget, live, packed, width, window, cursor, bounds
             )
-            var page: List[Int64]
-            if packed:
-                page = _page[DType.uint8](
-                    scope,
-                    source,
-                    bounds,
-                    lo,
-                    hi,
-                    SUM,
-                    zero_copy and budget < 0,
-                    times,
-                )
-            elif wide:
-                page = _page[DType.int64](
-                    scope,
-                    source,
-                    bounds,
-                    lo,
-                    hi,
-                    top.op,
-                    zero_copy and budget < 0,
-                    times,
-                )
-            else:
-                page = _page[DType.int32](
-                    scope,
-                    source,
-                    bounds,
-                    lo,
-                    hi,
-                    top.op,
-                    zero_copy and budget < 0,
-                    times,
-                )
+            var page = _typed_page(
+                scope,
+                source,
+                bounds,
+                lo,
+                hi,
+                top.op,
+                zero_copy and budget < 0,
+                times,
+            )
             var started = Int(perf_counter_ns())
             for i in range(len(bounds) // 2):
                 var word = page[2 * i + 1]
@@ -909,7 +922,7 @@ def execute_dynamic_ranges(
                                     word >> RANGE_COUNT_BITS
                                 )
                     else:
-                        # At most 65,536 Int32 observations per window.
+                        # At most 65,536 observations of up to 32 bits.
                         value += part
                     count += seen
                 if bounds[2 * i + 1] != pairs[2 * finished + 1]:
@@ -929,7 +942,7 @@ def execute_dynamic_ranges(
                 elif top.op == SUM:
                     valid.append(count >= Int64(top.min_count))
                     integers.append(value)
-                elif wide:
+                elif wide and top.op != MEAN:
                     valid.append(count > 0)
                     integers.append(value)
                 elif top.op == MEAN:
@@ -955,6 +968,8 @@ def execute_dynamic_ranges(
             var result = Series(expr._name, Column[Int64](integers^, valid))
             if logical.is_temporal():
                 result = result.with_dtype(logical)
+            elif top.op != SUM and logical != DataType.INT64:
+                result = result.cast(logical)
             columns.append(result^)
         elif top.op == MEAN:
             columns.append(Series(expr._name, Column[Float64](means^, valid)))

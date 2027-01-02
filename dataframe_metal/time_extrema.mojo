@@ -95,4 +95,6 @@ struct RangeExtrema(Movable):
         var result = Series(measure._name, Column[Int64](wide^, valid))
         if logical.is_temporal():
             result = result.with_dtype(logical)
+        if logical != DataType.INT64:
+            return result.cast(logical)
         return result^
