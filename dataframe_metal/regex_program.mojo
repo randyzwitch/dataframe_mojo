@@ -15,6 +15,11 @@ from regex_mojo.program import (
 from regex_mojo.pikevm import look_holds
 from .accelerator.gpu.regex_program import (
     PROGRAM_LIMIT,
+    CHOICE_LIMIT,
+    LONG_REPEAT,
+    REPEAT_BYTES,
+    VARIABLE_ARMS,
+    PREFIX_ARMS,
     ACCEPT,
     CONSUME,
     BRANCH,
@@ -196,3 +201,141 @@ def regex_program_bytes(
     except:
         pass
     return List[UInt8]()
+
+
+def _finish_repeat(mut table: List[UInt8], copies: Int):
+    table[3] = UInt8((copies - 1) & 255)
+    if copies > 256:
+        table[1] |= UInt8(LONG_REPEAT)
+        table.append(UInt8((copies - 1) >> 8))
+
+
+def fixed_regex_bytes(pattern: String, mut alternatives: Bool) -> List[UInt8]:
+    """Lower exact literals or a repeated choice of bounded literals."""
+    from regex_mojo.syntax import (
+        NODE_LITERAL,
+        NODE_CONCAT,
+        NODE_GROUP,
+        NODE_ALTERNATE,
+    )
+    from unicode_mojo.utf8 import unsafe_append_codepoint
+
+    if pattern.byte_length() > 256:
+        return List[UInt8]()
+    try:
+        var tree = parse(pattern)
+        # Only ignore captures for whole-match predicates. An alternation
+        # must be the complete body of an exact, positive repetition.
+        var root = tree.root
+        while tree.kind[root] == NODE_GROUP:
+            root = tree.kid(root, 0)
+        var choice = -1
+        var copies = tree.a[root]
+        if (
+            tree.kind[root] == NODE_REPEAT
+            and copies > 0
+            and copies == tree.b[root]
+        ):
+            var body = tree.kid(root, 0)
+            while tree.kind[body] == NODE_GROUP:
+                body = tree.kid(body, 0)
+            if tree.kind[body] == NODE_ALTERNATE:
+                choice = body
+        # Children precede parents. Bound every intermediate, including
+        # nested repeats, before duplicating its bytes.
+        var parts = List[List[UInt8]]()
+        for node in range(len(tree.kind)):
+            var kind = tree.kind[node]
+            var part = List[UInt8]()
+            if node == choice:
+                var branches = tree.count[node]
+                if branches < 2 or branches > 16:
+                    return List[UInt8]()
+                var shortest = CHOICE_LIMIT
+                var longest = 0
+                var total = 0
+                for i in range(branches):
+                    var width = len(parts[tree.kid(node, i)])
+                    if not width or copies > REPEAT_BYTES // width:
+                        return List[UInt8]()
+                    shortest = min(shortest, width)
+                    longest = max(longest, width)
+                    total += width
+                var variable = shortest != longest
+                var header = 6 + branches if variable else 4
+                if header + total + Int(copies > 256) > CHOICE_LIMIT:
+                    return List[UInt8]()
+                # Preserve the four-byte fixed-width format. Variable
+                # arms add a minimum width and relative byte boundaries.
+                var table: List[UInt8] = [
+                    0,
+                    UInt8(branches),
+                    UInt8(longest - 1),
+                    0,
+                ]
+                if variable:
+                    var mode = VARIABLE_ARMS | branches
+                    table.append(UInt8(shortest - 1))
+                    table.append(0)
+                    var offset = 0
+                    for i in range(branches):
+                        ref arm = parts[tree.kid(node, i)]
+                        offset += len(arm)
+                        table.append(UInt8(offset))
+                        for j in range(i):
+                            ref previous = parts[tree.kid(node, j)]
+                            if len(previous) == len(arm):
+                                continue
+                            var prefix = True
+                            for jbyte in range(min(len(previous), len(arm))):
+                                if previous[jbyte] != arm[jbyte]:
+                                    prefix = False
+                                    break
+                            if prefix:
+                                mode |= PREFIX_ARMS
+                    if (
+                        mode & PREFIX_ARMS
+                        and (longest - shortest) * copies > CHOICE_LIMIT
+                    ):
+                        return List[UInt8]()
+                    table[1] = UInt8(mode)
+                for i in range(branches):
+                    table.extend(parts[tree.kid(node, i)].copy())
+                _finish_repeat(table, copies)
+                alternatives = True
+                return table^
+            if kind == NODE_LITERAL:
+                unsafe_append_codepoint(part, tree.a[node])
+            elif kind == NODE_REPEAT:
+                var count = tree.a[node]
+                if count < 1 or count != tree.b[node]:
+                    return List[UInt8]()
+                ref child = parts[tree.kid(node, 0)]
+                if not child or count > REPEAT_BYTES // len(child):
+                    return List[UInt8]()
+                if count > CHOICE_LIMIT // len(child):
+                    # Only a whole repetition can use a one-arm table.
+                    if (
+                        node != root
+                        or 4 + len(child) + Int(count > 256) > CHOICE_LIMIT
+                    ):
+                        return List[UInt8]()
+                    var table: List[UInt8] = [0, 1, UInt8(len(child) - 1), 0]
+                    table.extend(child.copy())
+                    _finish_repeat(table, count)
+                    alternatives = True
+                    return table^
+                for _ in range(count):
+                    part.extend(child.copy())
+            elif kind == NODE_GROUP or kind == NODE_CONCAT:
+                for i in range(tree.count[node]):
+                    ref segment = parts[tree.kid(node, i)]
+                    if len(part) + len(segment) > 256:
+                        return List[UInt8]()
+                    part.extend(segment.copy())
+            else:
+                return List[UInt8]()
+            parts.append(part^)
+        return parts[tree.root].copy()
+    except:
+        return List[UInt8]()

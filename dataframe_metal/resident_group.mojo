@@ -22,7 +22,11 @@ from max.gpu.host import DeviceBuffer
 from std.memory import ArcPointer
 from .resident_text import ResidentText
 from .accelerator.gpu.target import METAL_SIMD32
-from .accelerator.gpu.erased_input import NumericView, resident_group_view
+from .accelerator.gpu.erased_input import (
+    NumericView,
+    resident_group_view,
+    selection_view,
+)
 from .group_key_format import TEXT_KEY_TAG
 from .resident_plan import resident_region, masked_region
 from .resident_predicate import (
@@ -190,29 +194,10 @@ struct ResidentGroupBy(Movable):
             if name in views:
                 continue
             if selection and name == predicate.filter_column:
-                # Each SIMD vote produces a little-endian Boolean bitmap
-                # word. The existing Bool predicate reader ignores tail bits.
-                var words = (
-                    self._rows + 31
-                ) // 32 if METAL_SIMD32 else self._rows
-                var dtype = DataType.BOOL if METAL_SIMD32 else DataType.INT32
-                if (
-                    name in self._columns
-                    or name in self._text
-                    or predicate.filter_dtype != dtype
-                    or len(selection.value()) != words
-                ):
-                    raise Error("Invalid resident group selection")
-                var flags = selection.value().create_sub_buffer[DType.uint8](
-                    0, 4 * words
-                )
-                views[name] = NumericView(
-                    flags^,
-                    empty.copy(),
-                    0,
-                    self._rows,
-                    3 if METAL_SIMD32 else 0,
-                    False,
+                if name in self._columns or name in self._text:
+                    raise Error("Resident selection shadows a group input")
+                views[name] = selection_view(
+                    selection.value(), empty, predicate.filter_dtype, self._rows
                 )
             elif name in self._text:
                 if name not in plan.keys.names:

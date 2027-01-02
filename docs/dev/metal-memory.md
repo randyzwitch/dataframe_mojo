@@ -452,6 +452,13 @@ states per lane in thread-private storage. They require no query buffer.
 The budget covers the explicit device and staging allocations. Host
 compiler storage and compiler-managed private memory are outside it.
 
+Whole exact repetitions can use a [literal table](metal-api.md#compiled-regex-programs)
+of at most 256 bytes. When a shorter alternative can also start a longer
+one, each lane can use 257 private UInt16 endpoints (514 bytes). Each
+step indexes offsets relative to the shortest possible prefix of that
+length. This bounds scratch space by the difference between the longest
+and shortest possible matches, even when the match spans thousands of bytes.
+
 For [first-match captures](metal-api.md#regex-captures), each lane
 keeps two 64-entry arrays of UInt64 endpoint pairs in private storage.
 A row with three requested fields needs six UInt32 output words on
@@ -616,8 +623,15 @@ For nearest searches, missing right timestamps can interrupt a run of
 duplicates or prevent an exact match. Metal reads the same per-row
 limits that the CPU library uses for those cases.
 
-The device searches for each left row and returns one ticket per row.
-The host maps tickets to original right positions and gathers payloads.
+Metal searches up to 65,536 left rows at a time. With a finite device
+budget the provider copies keys at their physical width to avoid page
+rounding and reduces the batch size to fit. The right keys and group
+bounds stay on the device across batches. A single left row must fit
+alongside them. The limit covers device and host ticket buffers,
+host gather positions, key validity, and any device group IDs in that
+batch. The host gathers payload chunks as each batch finishes, preserving
+left row order without a full column of match positions.
+
 Indexed searches upload one Int32 ID per left row, two Int32 bounds
 per group and, for nearest with missing right keys, one extra Int32
 per retained right key. The budget includes staging for these arrays.

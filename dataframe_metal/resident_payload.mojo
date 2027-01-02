@@ -1,5 +1,6 @@
 """Read a bounded projection in the order of device selection tickets."""
 from std.sys import size_of
+from std.memory import Pointer
 from max.gpu.host import DeviceBuffer
 from dataframe import Column, DataType, Series
 from dataframe.storage.boolean import BoolColumn
@@ -14,21 +15,23 @@ from .accelerator.gpu.typed_storage import (
 )
 
 
-def _gather[
+def gather_selected_into[
     D: DType
 ](
     scope: Scope,
     owner: NativeColumnAny,
-    field: Series,
     ids: DeviceBuffer[DType.uint32],
     count: Int,
-    group_key: Bool,
-) raises -> Series:
+    destination: Pointer[Scalar[D], MutAnyOrigin],
+) raises -> List[UInt8]:
+    """Gather into caller-owned, already reserved storage and return validity."""
+    if count < 1 or count > 65536 or count > owner.length or count > len(ids):
+        raise Error("Invalid resident selection count")
     var ctx = scope.context()
     var size = size_of[Scalar[D]]()
     var total = (size + 1) * count
     var reservation = _NativeReservation(
-        scope, total * 2, owned=total, staging=total
+        scope, total + count, owned=total, staging=count
     )
     var data = ctx.enqueue_create_buffer[D](count)
     var bytes = data.create_sub_buffer[DType.uint8](0, count * size)
@@ -37,7 +40,6 @@ def _gather[
     var source = resident_view(owner, mask) if packed else _native_view[D](
         owner._storage[NativeColumn[D]], mask, 0
     )
-    var values = List[Scalar[D]](length=count, fill=0)
     var flags = List[UInt8](length=count, fill=0)
     try:
         ctx.enqueue_function[ranked_values](
@@ -56,7 +58,7 @@ def _gather[
             block_dim=128,
         )
         scope.record_launches()
-        scope.enqueue_download(ctx, data, values.unsafe_ptr())
+        scope.enqueue_download(ctx, data, destination)
         scope.enqueue_download(ctx, mask, flags.unsafe_ptr())
         scope.synchronize()
     except error:
@@ -64,9 +66,31 @@ def _gather[
             scope.synchronize()
         except:
             pass
-        _ = (reservation^, data^, bytes^, mask^, source^, values^, flags^)
+        _ = (reservation^, data^, bytes^, mask^, source^, flags^)
         raise error^
     _ = (reservation^, data^, bytes^, mask^, source^)
+    return flags^
+
+
+def _gather[
+    D: DType
+](
+    scope: Scope,
+    owner: NativeColumnAny,
+    field: Series,
+    ids: DeviceBuffer[DType.uint32],
+    count: Int,
+    group_key: Bool,
+) raises -> Series:
+    var size = size_of[Scalar[D]]() * count
+    _ = scope.check(2 * (size + count))
+    var hold = _NativeReservation(scope, size, staging=size)
+    var values = List[Scalar[D]](length=count, fill=0)
+    var flags = gather_selected_into[D](
+        scope, owner, ids, count, values.unsafe_ptr()
+    )
+    _ = hold^
+    var packed = owner.is_packed_bool()
     var valid = List[Bool](capacity=count)
     for flag in flags:
         if flag > 1:
@@ -89,6 +113,11 @@ def _gather[
                 for i in range(count):
                     if valid[i] and Int(values[i]) >= len(labels[]):
                         raise Error("Categorical code outside its dictionary")
+                    comptime if D == DType.uint32:
+                        if valid[i] and labels[].canonical:
+                            values[i] = (
+                                labels[].canonical[Int(values[i])].cast[D]()
+                            )
         comptime if D.is_floating_point():
             for i in range(count):
                 if valid[i]:

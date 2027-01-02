@@ -160,10 +160,19 @@ def resident_counts(
     expressions: List[Expr],
     selection: Optional[DeviceBuffer[DType.uint32]],
     mut outputs: Dict[String, Series],
+    *,
+    packed: Bool,
 ) raises:
     var totals = Dict[String, Int]()
     _ = accumulate_counts(
-        scope, rows, columns, text, expressions, selection, totals
+        scope,
+        rows,
+        columns,
+        text,
+        expressions,
+        selection,
+        totals,
+        packed=packed,
     )
     for name in totals:
         outputs[name] = Series(name, Column[Int64]([Int64(totals[name])]))

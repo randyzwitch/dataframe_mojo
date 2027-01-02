@@ -1,6 +1,7 @@
 """One-column direct date component projection on Metal."""
 from dataframe import Column, DataFrame, DataType, LazyFrame, Series
 from std.time import perf_counter_ns
+from max.gpu.host import DeviceBuffer
 from dataframe.expr import (
     COL,
     CAST,
@@ -47,7 +48,12 @@ from .accelerator.gpu.query_scope import Scope, shared_service, checked_mul
 from .accelerator.gpu.target import METAL_TARGET
 from .accelerator.gpu.typed_storage import _NativeReservation
 from .accelerator.faults import data_fault
-from .accelerator.gpu.date_parts import date_part, duration_total, epoch_ticks
+from .accelerator.gpu.date_parts import (
+    date_part,
+    duration_total,
+    epoch_ticks,
+    zoned_date_part,
+)
 from .row_selection_layout import row_scan_frame
 
 
@@ -245,8 +251,23 @@ def plan_date_part(region: LazyFrame) raises -> Optional[DatePartPlan]:
     elif dtype.is_time():
         if calendar or root.op in [DT_DATE, DT_TIME]:
             return None
-    elif not dtype.is_datetime() or dtype.time_zone().byte_length():
+    elif not dtype.is_datetime():
         return None
+    elif dtype.time_zone():
+        var rules = zone_ranges(
+            source,
+            "",
+            "",
+            source_only=True,
+            shift_days=Int64(
+                30 if root.op in [DT_MONTH_START, DT_MONTH_END] else 0
+            ),
+        )
+        if not rules:
+            return None
+        return DatePartPlan(
+            input.text.copy(), expr._name.copy(), root.op, unit, 0, rules^
+        )
     return DatePartPlan(
         input.text.copy(), expr._name.copy(), root.op, unit, 0, None
     )
@@ -279,7 +300,7 @@ def execute_date_part(
                 DataFrame([Series.full_null(plan.output, dtype, 0)]),
                 HandoffTimings(),
             )
-        if plan.zone:
+        if plan.zone and plan.part == DT_REPLACE_TZ:
             return localized(
                 region, source, plan.output, dtype, plan.zone.value(), zero_copy
             )
@@ -318,7 +339,8 @@ def execute_date_part(
             service=shared_service(),
             observation=region._plan._device_observation,
         )
-        var bytes = checked_mul(rows, 8)
+        var entries = len(plan.zone.value().table) if plan.zone else 0
+        var bytes = checked_mul(rows + entries, 8)
         var reservation = _NativeReservation(
             scope, checked_mul(bytes, 2), owned=bytes, staging=bytes
         )
@@ -328,10 +350,35 @@ def execute_date_part(
         var input = _place[DType.int64](scope, ticks, zero_copy)
         var output = ctx.enqueue_create_buffer[DType.int64](rows)
         var values = List[Int64](length=rows, fill=0)
+        var table = Optional[DeviceBuffer[DType.int64]]()
+        if entries:
+            table = ctx.enqueue_create_buffer[DType.int64](entries)
         times.upload_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            if plan.part == DT_EPOCH:
+            if plan.zone:
+                ref zone = plan.zone.value()
+                scope.enqueue_upload(
+                    ctx, table.value(), zone.table.unsafe_ptr()
+                )
+                var fields = (
+                    4 if plan.part in [DT_MONTH_START, DT_MONTH_END] else 2
+                )
+                ctx.enqueue_function[zoned_date_part](
+                    input.values().create_sub_buffer[DType.int64](
+                        input.value_offset, rows
+                    ),
+                    table.value(),
+                    UInt32(rows),
+                    Int32(plan.part),
+                    rate,
+                    UInt32(zone.candidates),
+                    UInt32((entries - zone.candidates) // fields),
+                    output,
+                    grid_dim=(rows + 255) // 256,
+                    block_dim=256,
+                )
+            elif plan.part == DT_EPOCH:
                 ctx.enqueue_function[epoch_ticks](
                     input.values().create_sub_buffer[DType.int64](
                         input.value_offset, rows
@@ -382,7 +429,7 @@ def execute_date_part(
                 scope.synchronize()
             except:
                 pass
-            _ = (input^, output^, reservation^, values^)
+            _ = (input^, output^, table^, reservation^, values^, plan^)
             raise error^
         times.kernel_ns = Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
@@ -396,6 +443,12 @@ def execute_date_part(
         elif plan.part in [DT_MONTH_START, DT_MONTH_END]:
             for i in range(rows):
                 if not c._valid(i):
+                    continue
+                if plan.zone:
+                    if values[i] == Int64.max:
+                        raise data_fault(
+                            "could not localize a shifted datetime"
+                        )
                     continue
                 var before = c._get(i)
                 if (plan.part == DT_MONTH_START and values[i] > before) or (
@@ -421,7 +474,7 @@ def execute_date_part(
                 plan.output, Column[Int64](values=values^, bits=bits^)
             ).with_dtype(dtype)
         var result = DataFrame([field^])
-        _ = (input^, output^, reservation^)
+        _ = (input^, output^, table^, reservation^)
         times.finish_ns = Int(perf_counter_ns()) - started
         scope.mark_success()
         return (result^, times^)
