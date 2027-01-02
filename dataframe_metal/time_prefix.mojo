@@ -68,7 +68,7 @@ def _scan_page[
         raise Error("Time prefixes require Metal")
     else:
         comptime out = DType.uint16 if packed_bool else DType.int64
-        comptime stride = 2 if dtype == DType.int64 else 1
+        comptime stride = 2 if dtype == DType.int64 or dtype == DType.uint64 else 1
         comptime dummy = 0 if packed_bool else 1
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
@@ -115,10 +115,10 @@ def _scan_page[
             for i in range(start, min(start + PREFIX_BLOCK, size)):
                 var word = Int64(local[i * stride + stride - 1])
                 var total = Int128(word >> 8)
-                comptime if dtype == DType.int64:
+                comptime if stride == 2:
                     total = (total << 32) + Int128(local[2 * i])
                 # At most 65,536 rows. The low 32 bits hold the valid
-                # count, leaving room for even a prefix of Int64.max.
+                # count, leaving room for even a prefix of UInt64.max.
                 prefix.append(carry + (total << 32) + Int128(word & 255))
         times.finish_ns += Int(perf_counter_ns()) - started
 
@@ -145,8 +145,8 @@ def time_prefix[
                 1,
                 (available - 1)
                 // (
-                    41 if dtype
-                    == DType.int64 else 17 + source.dtype().bit_width() // 8
+                    41 if source.dtype().bit_width()
+                    == 64 else 17 + source.dtype().bit_width() // 8
                 ),
             )
     var prefix = List[Int128](capacity=len(source) + 1)

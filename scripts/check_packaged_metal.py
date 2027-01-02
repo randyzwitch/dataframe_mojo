@@ -88,6 +88,8 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_ranges_variable_days_and_clamped_offsets":
             "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_time_uint64":
+            "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_time_narrow_integers":
             "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_shared_time_extrema":

@@ -2690,6 +2690,35 @@ def check_partitions() raises -> Int:
             ]
         ),
     )
+    var unsigned_time = DataFrame(
+        [
+            bool_windows.column("t"),
+            Series("u", Column[UInt64]([0, UInt64.max, 0, 0, 0])),
+        ]
+    )
+    fails += check(
+        "rolling_uint64_time",
+        unsigned_time.lazy()
+        .rolling("t", "3d")
+        .agg(
+            [
+                col("u").min().alias("low"),
+                col("u").max().alias("high"),
+                col("u").arg_max().alias("first"),
+            ]
+        ),
+    )
+    fails += check(
+        "dynamic_uint64_time",
+        unsigned_time.lazy()
+        .group_by_dynamic("t", "1d", period="4d")
+        .agg(
+            [
+                col("u").sum().alias("s"),
+                col("u").mean().alias("avg"),
+            ]
+        ),
+    )
     var zoned_observations = DataFrame(
         [
             Series(

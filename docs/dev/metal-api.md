@@ -439,13 +439,15 @@ The host keeps the bounds and any sorted positions.
 
 ### Integer time window measures
 
-The range kernels read Int8, Int16, Int32, Int64, UInt8, UInt16 and
-UInt32 measures at their stored width. For example, a UInt8 sensor
+The range kernels read signed and unsigned 8-, 16-, 32- and 64-bit
+integer measures at their stored width. For example, a UInt8 sensor
 reading uses one byte per row, while a Boolean uses one bit. A sum
-returns Int64 and a mean returns Float64. Min and max preserve the
-input dtype. The host converts the winning values to that dtype after
-combining the partial results. UInt64 and 128-bit integer reductions
-other than validity counts remain outside this range path.
+returns UInt64 for UInt64 inputs and Int64 for the other supported
+integers. A mean returns Float64. Min and max preserve the input dtype.
+For UInt64 extrema the GPU flips the high bit to compare in unsigned
+order with the same signed reducer. The host reverses that change
+after merging the winners. The range path accepts 128-bit integers
+only for validity counts and length.
 
 ### Overlapping time windows
 
@@ -501,11 +503,12 @@ The host adds the number of preceding rows in the window and keeps the
 earlier position on ties across tiles and pages. Position and valid
 count share one output word, so the page budget is unchanged.
 
-### Int64 window totals
+### 64-bit integer window totals
 
 A window can have a valid Int64 sum even if a partial total overflows.
-Metal adds the signed upper and unsigned lower 32 bits separately in
-tiles of at most 4,096 values. The two output words hold both partial
+Metal adds the upper and lower 32 bits separately in tiles of at most
+4,096 values. The lower half is unsigned. The upper half has the same
+signedness as the input. The two output words hold both partial
 totals and the valid count. The host combines the halves in Int128
 before checking the final sum. A mean converts the full total to Float64
 before dividing by the non-null count.

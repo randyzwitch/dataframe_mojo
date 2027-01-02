@@ -62,6 +62,7 @@ struct RangeExtrema(Movable):
         var positions = List[UInt32]()
         var small = List[Int32]()
         var wide = List[Int64]()
+        var unsigned = List[UInt64]()
         for i in range(0, len(pairs), 2):
             var start = Int(pairs[i])
             var end = Int(pairs[i + 1])
@@ -84,12 +85,16 @@ struct RangeExtrema(Movable):
                 positions.append(
                     UInt32(winner) - pairs[i] if winner >= 0 else UInt32(0)
                 )
+            elif logical == DataType.UINT64:
+                unsigned.append(UInt64(best ^ Int64.min))
             elif logical == DataType.INT32:
                 small.append(Int32(best))
             else:
                 wide.append(best)
         if arg:
             return Series(measure._name, Column[UInt32](positions^, valid))
+        if logical == DataType.UINT64:
+            return Series(measure._name, Column[UInt64](unsigned^, valid))
         if logical == DataType.INT32:
             return Series(measure._name, Column[Int32](small^, valid))
         var result = Series(measure._name, Column[Int64](wide^, valid))
