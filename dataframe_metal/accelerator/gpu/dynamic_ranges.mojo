@@ -12,7 +12,7 @@ comptime RANGE_COUNT_BITS = 13
 
 
 def reduce_dynamic_ranges[
-    dtype: DType
+    dtype: DType, packed_bool: Bool
 ](
     values: Pointer[Scalar[dtype], UntrackedOrigin[mut=False]],
     validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
@@ -42,7 +42,7 @@ def reduce_dynamic_ranges[
             ) & 1 == 0:
                 continue
         var value: Int64
-        comptime if dtype == DType.uint8:
+        comptime if packed_bool:
             # Packed Boolean values and their validity can start on
             # different bits when the input is a mapped slice.
             var at = value_offset + UInt64(i)
@@ -71,7 +71,7 @@ comptime PREFIX_BLOCK = 128
 
 
 def scan_time_tiles[
-    dtype: DType, out: DType
+    dtype: DType, out: DType, packed_bool: Bool
 ](
     values: Pointer[Scalar[dtype], UntrackedOrigin[mut=False]],
     validity: Pointer[UInt8, UntrackedOrigin[mut=False]],
@@ -91,7 +91,7 @@ def scan_time_tiles[
         )
     # The low byte counts valid values. Even an all-valid tile has
     # only 128, so it cannot carry into the sum above it.
-    comptime if dtype == DType.uint8:
+    comptime if packed_bool:
         var packed = UInt32(0)
         if present:
             var at = value_offset + UInt64(i)

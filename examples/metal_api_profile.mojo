@@ -2656,6 +2656,40 @@ def check_partitions() raises -> Int:
             ]
         ),
     )
+    var narrow_time = DataFrame(
+        [
+            bool_windows.column("t"),
+            bool_windows.column("ok"),
+            Series("u8", Column[UInt8]([255, 0, 128, 7, 129])),
+            Series("u32", Column[UInt32]([UInt32.max, 0, 1, 2, UInt32.max])),
+            Series("i16", Column[Int16]([Int16.min, 1, 0, 2, Int16.max])),
+        ]
+    )
+    fails += check(
+        "rolling_narrow_time",
+        narrow_time.lazy()
+        .rolling("t", "3d")
+        .agg(
+            [
+                col("u8").sum().alias("bytes"),
+                col("ok").sum().alias("yes"),
+                col("i16").min().alias("least"),
+                col("u32").max().alias("highest"),
+            ]
+        ),
+    )
+    fails += check(
+        "dynamic_narrow_time",
+        narrow_time.lazy()
+        .group_by_dynamic("t", "2d")
+        .agg(
+            [
+                col("u32").sum().alias("total"),
+                col("i16").mean().alias("mean"),
+                col("u8").arg_max().alias("peak"),
+            ]
+        ),
+    )
     var zoned_observations = DataFrame(
         [
             Series(

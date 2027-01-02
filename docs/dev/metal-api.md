@@ -431,18 +431,28 @@ local time, including on zoned timestamps. A trailing month ends at the
 input timestamp even when subtracting a month clamps the day.
 
 Metal reduces the ranges in bounded pages. A frame can request up to 16
-direct measures, including Int32 and Int64 sum, mean, min and max, and
-temporal min and max. A projection accepts one direct rolling expression.
+direct measures, including integer sum, mean, min and max, and temporal
+min and max. A projection accepts one direct rolling expression.
 The range path allows 65,536 rows per group. A frame can use one
 non-null Int32 grouping column with up to eight distinct values.
 The host keeps the bounds and any sorted positions.
+
+### Integer time window measures
+
+The range kernels read Int8, Int16, Int32, Int64, UInt8, UInt16 and
+UInt32 measures at their stored width. For example, a UInt8 sensor
+reading uses one byte per row, while a Boolean uses one bit. A sum
+returns Int64 and a mean returns Float64. Min and max preserve the
+input dtype. The host converts the winning values to that dtype after
+combining the partial results. UInt64 and 128-bit integer reductions
+other than validity counts remain outside this range path.
 
 ### Overlapping time windows
 
 For a 30-day approval rate at each observation, use
 `frame.lazy().rolling("t", "30d").agg(col("approved").mean())`.
 When windows overlap heavily, Metal scans each source column once in
-128-row blocks. Boolean summaries, validity counts and Int32 or Int64
+128-row blocks. Boolean summaries, validity counts and integer
 sums and means on the same column share that scan. A device memory limit
 can split the scan across pages. The host combines block totals and
 subtracts the two endpoints of each window, using one Int128 prefix
@@ -480,7 +490,8 @@ count from the same input.
 
 Use `col("price").arg_max().rolling("t", "7d")` for the position of
 the first highest price in each window. Direct `arg_min` and `arg_max`
-accept Int32, Int64 and temporal values in rolling and dynamic windows.
+accept the integer measures above and temporal values in rolling and
+dynamic windows.
 The result is a zero-based UInt32 position within the window in stable
 time order. Null rows occupy positions but cannot win. An empty or
 all-null window yields null.
@@ -529,8 +540,8 @@ such as `24h` and `72h` when the window must have a constant duration.
 
 The host searches a sorted, non-null clock for the start and end of
 each nonempty window. All four closure choices, offsets and left, right
-or datapoint labels are supported. Metal reduces direct Int32 and
-Int64 sums, means and extrema. Minima and maxima also accept Date,
+or datapoint labels are supported. Metal reduces direct integer
+sums, means and extrema. Minima and maxima also accept Date,
 Datetime, Duration and Time. For example,
 `col("event").max().alias("last_event")` keeps the input timestamp
 resolution and time zone. The GPU compares stored ticks and ignores

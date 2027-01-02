@@ -29,6 +29,7 @@ from .accelerator.gpu.reduction_inputs import HandoffTimings
 from .rolling_by import execute_rolling_by
 from .dynamic_ranges import (
     DynamicRanges,
+    range_integer,
     plan_dynamic_ranges,
     plan_rolling_ranges,
     execute_dynamic_ranges,
@@ -167,8 +168,8 @@ def _partition_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
             return None
         var values = frame.column(source)
         if values.is_chunked() or (
-            values.dtype()
-            not in [DataType.INT32, DataType.BOOL, DataType.INT64]
+            values.dtype() != DataType.BOOL
+            and not range_integer(values.dtype())
             and not (
                 (
                     expr._nodes[1].op in [MIN, MAX, ARG_MIN, ARG_MAX]
@@ -420,7 +421,8 @@ def _plan_direct_time(region: LazyFrame) raises -> Optional[TimeAggregate]:
                     var kind = frame.column(field).dtype()
                     var op = expr._nodes[1].op
                     if (
-                        kind in [DataType.BOOL, DataType.INT64]
+                        kind == DataType.BOOL
+                        or (range_integer(kind) and kind != DataType.INT32)
                         or op in [ARG_MIN, ARG_MAX, COUNT, NULL_COUNT, LEN]
                         or (op in [MIN, MAX] and kind.is_temporal())
                     ):

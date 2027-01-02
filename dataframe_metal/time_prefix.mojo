@@ -12,7 +12,7 @@ from .row_filter_plan import _physical_predicate_buffers
 
 
 def _range_input[
-    dtype: DType
+    dtype: DType, packed_bool: Bool
 ](
     scope: Scope,
     piece: Series,
@@ -27,7 +27,7 @@ def _range_input[
     var value_offset: UInt64
     var bit_offset: UInt64
     var nullable: UInt32
-    comptime if dtype == DType.uint8:
+    comptime if packed_bool:
         var views = place_packed_bool(
             piece,
             scope,
@@ -56,7 +56,7 @@ def _range_input[
 
 
 def _scan_page[
-    dtype: DType
+    dtype: DType, packed_bool: Bool
 ](
     scope: Scope,
     piece: Series,
@@ -67,26 +67,26 @@ def _scan_page[
     comptime if not METAL_TARGET:
         raise Error("Time prefixes require Metal")
     else:
-        comptime out = DType.uint16 if dtype == DType.uint8 else DType.int64
+        comptime out = DType.uint16 if packed_bool else DType.int64
         comptime stride = 2 if dtype == DType.int64 else 1
-        comptime dummy = 0 if dtype == DType.uint8 else 1
+        comptime dummy = 0 if packed_bool else 1
         var started = Int(perf_counter_ns())
         var ctx = scope.context()
         var size = len(piece)
-        var bytes = size * stride * (2 if dtype == DType.uint8 else 8)
+        var bytes = size * stride * (2 if packed_bool else 8)
         var hold = _NativeReservation(
             scope, 2 * bytes + dummy, owned=bytes + dummy, staging=bytes
         )
         var owners = List[NativeColumnAny]()
         var data, bitmap, value_offset, bit_offset, nullable = _range_input[
-            dtype
+            dtype, packed_bool
         ](scope, piece, zero_copy, owners)
         var output = ctx.enqueue_create_buffer[out](size * stride)
         var local = List[Scalar[out]](length=size * stride, fill=0)
         times.upload_ns += Int(perf_counter_ns()) - started
         started = Int(perf_counter_ns())
         try:
-            ctx.enqueue_function[scan_time_tiles[dtype, out]](
+            ctx.enqueue_function[scan_time_tiles[dtype, out, packed_bool]](
                 data,
                 bitmap,
                 UInt32(size),
@@ -124,7 +124,7 @@ def _scan_page[
 
 
 def time_prefix[
-    dtype: DType
+    dtype: DType, packed_bool: Bool
 ](
     scope: Scope, source: Series, zero_copy: Bool, mut times: HandoffTimings
 ) raises -> List[Int128]:
@@ -134,7 +134,7 @@ def time_prefix[
         var available = budget - live
         # Include output staging, both packed maps or a native input
         # with validity and a dummy byte. The reservation checks one row.
-        comptime if dtype == DType.uint8:
+        comptime if packed_bool:
             size = max(
                 1,
                 available // 36 * 8 if available
@@ -142,7 +142,12 @@ def time_prefix[
             )
         else:
             size = max(
-                1, (available - 1) // (41 if dtype == DType.int64 else 21)
+                1,
+                (available - 1)
+                // (
+                    41 if dtype
+                    == DType.int64 else 17 + source.dtype().bit_width() // 8
+                ),
             )
     var prefix = List[Int128](capacity=len(source) + 1)
     prefix.append(0)
@@ -150,6 +155,8 @@ def time_prefix[
     while start < len(source):
         var count = min(size, len(source) - start)
         var piece = source.slice(start, count)
-        _scan_page[dtype](scope, piece, zero_copy and budget < 0, prefix, times)
+        _scan_page[dtype, packed_bool](
+            scope, piece, zero_copy and budget < 0, prefix, times
+        )
         start += count
     return prefix^
