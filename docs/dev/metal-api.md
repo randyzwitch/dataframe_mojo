@@ -449,9 +449,18 @@ subtracts the two endpoints of each window, using one Int128 prefix
 array at a time (at most 65,537 entries). Only the device buffers and
 transfer staging count toward the device budget.
 
-These ranges can cover every observation in every window. Queries
-that include numeric or temporal extrema or their positions still use
-direct reduction and allow 32 million row visits per measure per group.
+These ranges can cover every observation in every window. For dense
+integer and temporal extrema, the host splits each window into aligned
+power-of-two intervals of up to 4,096 rows. Metal reduces each distinct
+interval once per source and direction, even when several windows share
+it. A memory limit can split an interval across pages. The host combines
+the winners in row order and keeps the first position on ties.
+
+There are fewer than twice as many distinct intervals as input rows.
+Each row occurs in at most one interval at each of 13 sizes per direction.
+Only the requested intervals go to the device. The host keeps the
+interval bounds and winner arrays for one source and direction at a time.
+Smaller overlaps keep direct reduction.
 
 ### Counts in time windows
 

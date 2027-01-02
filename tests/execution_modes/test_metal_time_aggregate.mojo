@@ -1579,5 +1579,151 @@ def test_metal_time_prefix_large_overlap() raises:
     assert_equal(totals.height(), 8193)
     for i in range(8193):
         assert_equal(totals.item(i, "total").int64(), Int64(i - 8193))
-    var extrema = dynamic.agg(col("a").arg_min().alias("first"))
-    assert_false(Bool(plan_time_aggregate(extrema)))
+    var extrema = dynamic.agg(
+        [
+            col("a").arg_min().alias("first"),
+            col("a").min().alias("least"),
+            col("t").arg_max().alias("last"),
+            col("t").max().alias("latest"),
+        ]
+    )
+    var high, trace = extrema.profile(accelerator=runtime)
+    var end = trace.height() - 1
+    assert_equal(trace.item(end, "result_device").string(), "metal")
+    assert_equal(trace.item(end, "gpu_completed_launches").int64(), Int64(2))
+    assert_equal(high.height(), 8193)
+    assert_equal(high.column("latest").dtype(), DataType.DATE)
+    for i in range(8193):
+        assert_equal(high.item(i, "first").uint32(), UInt32(0))
+        assert_equal(high.item(i, "last").uint32(), UInt32(8192 - i))
+        assert_equal(high.item(i, "least").int64(), Int64(-1))
+
+
+# requires: metal
+def test_metal_shared_time_extrema() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var ticks = List[Int64]()
+    var values = List[Int32]()
+    var events = List[Int64]()
+    var valid = List[Bool]()
+    var order = List[Int]()
+    for i in range(516):
+        ticks.append(Int64(i // 2))
+        values.append(Int32(i % 11 - 5))
+        events.append(Int64(i % 13 - 6) * 4294967297)
+        valid.append(i % 5 != 0 and i < 416)
+        if i < 513:
+            order.append(i * 11 % 513)
+    var data = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^)).with_dtype(DataType.DATE),
+            Series("x", Column[Int32](values^, valid)),
+            Series("event", Column[Int64](events^, valid)).with_dtype(
+                DataType.datetime("ns", "America/New_York")
+            ),
+        ]
+    ).slice(3, 513)
+    var x = col("x")
+    var event = col("event")
+    var fields: List[Expr] = [
+        x.arg_min().alias("lo"),
+        event.max().alias("latest"),
+        x.sum().alias("sum"),
+        event.arg_max().alias("last"),
+        x.min().alias("least"),
+        event.min().alias("earliest"),
+        x.arg_max().alias("hi"),
+        event.arg_min().alias("first"),
+        x.max().alias("greatest"),
+        event.count().alias("present"),
+        x.null_count().alias("missing"),
+        x.min().alias("least_again"),
+    ]
+    var shuffled = data.take(order)
+    for closed in ["both", "none", "right", "left"]:
+        var forward = (
+            shuffled.lazy()
+            .rolling("t", "129d", offset="0d", closed=closed)
+            .agg(fields)
+        )
+        var overlap = (
+            data.lazy()
+            .group_by_dynamic("t", "1d", period="129d", closed=closed)
+            .agg(fields)
+        )
+        for q in [forward^, overlap^]:
+            var expected = q.collect(engine="cpu")
+            for mapped in [True, False]:
+                assert_true(
+                    execute_time_aggregate(q, mapped)[0].equals(expected)
+                )
+            var got, report = q.profile(accelerator=runtime)
+            assert_true(got.equals(expected))
+            var end = report.height() - 1
+            assert_equal(report.item(end, "result_device").string(), "metal")
+            # Two reduction directions per field, one integer prefix,
+            # one temporal validity scan. Repeated aliases reuse work.
+            assert_equal(
+                report.item(end, "gpu_completed_launches").int64(), Int64(6)
+            )
+            var paged, stats = q.profile(
+                accelerator=MetalRuntime(memory_limit_bytes=4096)
+            )
+            assert_true(paged.equals(expected))
+            var last = stats.height() - 1
+            assert_equal(stats.item(last, "result_device").string(), "metal")
+            assert_true(stats.item(last, "peak_reserved_bytes").int64() <= 4096)
+            assert_true(stats.item(last, "gpu_completed_launches").int64() > 6)
+
+    # Every window covers all rows. The earliest tied extrema must
+    # survive both a partial page and a 4,096-row interval boundary.
+    var n = 65536
+    var wide = List[Int64](length=n, fill=0)
+    var present = List[Bool](length=n, fill=True)
+    present[0] = False
+    wide[0] = Int64.min
+    wide[1023] = Int64.max
+    wide[1024] = Int64.max
+    wide[4095] = Int64.min
+    wide[4096] = Int64.min
+    var ties = DataFrame(
+        [
+            Series(
+                "t", Column[Int64](List[Int64](length=n, fill=1))
+            ).with_dtype(DataType.DATE),
+            Series("x", Column[Int64](wide^, present)),
+        ]
+    )
+    var all_rows = (
+        ties.lazy()
+        .rolling("t", "1d")
+        .agg(
+            [
+                x.min().alias("low"),
+                x.arg_min().alias("first_low"),
+                x.max().alias("high"),
+                x.arg_max().alias("first_high"),
+            ]
+        )
+    )
+    var full, metrics = all_rows.profile(accelerator=runtime)
+    var final_row = metrics.height() - 1
+    assert_equal(metrics.item(final_row, "result_device").string(), "metal")
+    assert_equal(
+        metrics.item(final_row, "gpu_completed_launches").int64(), Int64(2)
+    )
+    # Sixteen distinct intervals per direction, two Int64 words each.
+    assert_equal(metrics.item(final_row, "download_bytes").int64(), Int64(512))
+    for i in [0, 1, 4096, n - 1]:
+        assert_equal(full.item(i, "low").int64(), Int64.min)
+        assert_equal(full.item(i, "first_low").uint32(), UInt32(4095))
+        assert_equal(full.item(i, "high").int64(), Int64.max)
+        assert_equal(full.item(i, "first_high").uint32(), UInt32(1023))
+    all_rows._plan._device_memory_limit = 9265
+    assert_true(execute_time_aggregate(all_rows)[0].equals(full))
+    all_rows._plan._device_memory_limit = 50
+    with assert_raises(contains="budget"):
+        _ = execute_time_aggregate(all_rows)
