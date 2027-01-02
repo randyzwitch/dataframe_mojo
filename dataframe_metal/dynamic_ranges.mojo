@@ -49,9 +49,9 @@ from .row_selection_layout import row_scan_frame
 
 
 # Every integer through 32 bits sums exactly in Int64 over 65,536 rows.
-# Int64 itself uses split totals. Packed Boolean is a separate layout,
+# The 64-bit inputs use split totals. Packed Boolean is a separate layout,
 # even though the buffer element type matches native UInt8.
-comptime _RANGE_INTEGERS: Array[DType, 7] = [
+comptime _RANGE_INTEGERS: Array[DType, 8] = [
     DType.int8,
     DType.int16,
     DType.int32,
@@ -59,13 +59,12 @@ comptime _RANGE_INTEGERS: Array[DType, 7] = [
     DType.uint8,
     DType.uint16,
     DType.uint32,
+    DType.uint64,
 ]
 
 
 def range_integer(dtype: DataType) -> Bool:
-    return dtype == DataType.INT64 or (
-        dtype.is_integer() and dtype.bit_width() <= 32
-    )
+    return dtype.is_integer() and dtype.bit_width() <= 64
 
 
 def _range_buffers(values: Series) -> Bool:
@@ -594,7 +593,9 @@ def _finish_integer(
     expr: Expr,
     total: Int128,
     count: Int64,
+    is_unsigned64: Bool,
     mut integers: List[Int64],
+    mut unsigned: List[UInt64],
     mut means: List[Float64],
     mut valid: List[Bool],
 ) raises:
@@ -610,6 +611,12 @@ def _finish_integer(
         # CPU gather and bounds reductions can check
         # overflow on different sides of min_count.
         # Let the executor decide even for masked sums.
+        if is_unsigned64:
+            if total < 0 or total > Int128(UInt64.max):
+                raise data_fault("UInt64 expression sum overflow")
+            valid.append(present)
+            unsigned.append(UInt64(total) if present else UInt64(0))
+            return
         if total < Int128(Int64.min) or total > Int128(Int64.max):
             raise data_fault("Int64 expression sum overflow")
         valid.append(present)
@@ -787,6 +794,7 @@ def _prefix_results(
                 results[measure._name] = _bool_result(measure, pairs, counts)
                 continue
             var integers = List[Int64]()
+            var unsigned = List[UInt64]()
             var means = List[Float64]()
             var valid = List[Bool]()
             for i in range(0, len(pairs), 2):
@@ -798,10 +806,21 @@ def _prefix_results(
                     counts.append(Int64(total) if validity_only else count)
                 else:
                     _finish_integer(
-                        measure, total, count, integers, means, valid
+                        measure,
+                        total,
+                        count,
+                        source.dtype() == DataType.UINT64,
+                        integers,
+                        unsigned,
+                        means,
+                        valid,
                     )
             if summary:
                 results[measure._name] = _bool_result(measure, pairs, counts)
+            elif top.op == SUM and source.dtype() == DataType.UINT64:
+                results[measure._name] = Series(
+                    measure._name, Column[UInt64](unsigned^, valid)
+                )
             elif top.op == SUM:
                 results[measure._name] = Series(
                     measure._name, Column[Int64](integers^, valid)
@@ -861,6 +880,7 @@ def execute_dynamic_ranges(
             source = source.with_dtype(DataType.INT64)
         var valid = List[Bool](capacity=rows)
         var integers = List[Int64]()
+        var unsigned = List[UInt64]()
         var means = List[Float64]()
         var extrema = List[Int32]()
         var arg = top.op == ARG_MIN or top.op == ARG_MAX
@@ -875,7 +895,10 @@ def execute_dynamic_ranges(
         var cursor = Int(pairs[0]) if rows else 0
         var finished = 0
         var value = Int64(0)
-        var exact = logical == DataType.INT64 and top.op in [SUM, MEAN]
+        var exact = logical in [DataType.INT64, DataType.UINT64] and top.op in [
+            SUM,
+            MEAN,
+        ]
         var total = Int128(0)
         var count = Int64(0)
         var bounds = List[UInt32]()
@@ -928,7 +951,16 @@ def execute_dynamic_ranges(
                 if bounds[2 * i + 1] != pairs[2 * finished + 1]:
                     continue
                 if exact:
-                    _finish_integer(expr, total, count, integers, means, valid)
+                    _finish_integer(
+                        expr,
+                        total,
+                        count,
+                        logical == DataType.UINT64,
+                        integers,
+                        unsigned,
+                        means,
+                        valid,
+                    )
                     total = 0
                 elif arg:
                     valid.append(count > 0)
@@ -942,6 +974,9 @@ def execute_dynamic_ranges(
                 elif top.op == SUM:
                     valid.append(count >= Int64(top.min_count))
                     integers.append(value)
+                elif logical == DataType.UINT64:
+                    valid.append(count > 0)
+                    unsigned.append(UInt64(value ^ Int64.min))
                 elif wide and top.op != MEAN:
                     valid.append(count > 0)
                     integers.append(value)
@@ -964,6 +999,8 @@ def execute_dynamic_ranges(
             columns.append(
                 Series(expr._name, Column[UInt32](positions^, valid))
             )
+        elif logical == DataType.UINT64 and top.op != MEAN:
+            columns.append(Series(expr._name, Column[UInt64](unsigned^, valid)))
         elif top.op == SUM or (wide and top.op != MEAN):
             var result = Series(expr._name, Column[Int64](integers^, valid))
             if logical.is_temporal():

@@ -51,12 +51,20 @@ def reduce_dynamic_ranges[
             )
         else:
             value = Int64(values[unsafe_offset=Int(value_offset) + i])
+        comptime if dtype == DType.uint64:
+            # Flipping the sign bit preserves unsigned order under signed
+            # comparisons, including the host merge across pages.
+            if extrema:
+                value = value ^ Int64.min
         if not extrema:
-            comptime if dtype == DType.int64:
+            comptime if dtype == DType.int64 or dtype == DType.uint64:
                 # Each half sums exactly in 44 bits, even when the
                 # partial sum or a running prefix exceeds Int64.
                 total += value & Int64(0xFFFF_FFFF)
-                high += value >> 32
+                comptime if dtype == DType.uint64:
+                    high += Int64(UInt64(value) >> 32)
+                else:
+                    high += value >> 32
             else:
                 total += value
         elif not count or (value > total if largest else value < total):
@@ -109,8 +117,8 @@ def scan_time_tiles[
         if present:
             value = Int64(values[unsafe_offset=Int(value_offset) + i])
         var slot = i
-        comptime if dtype == DType.int64:
-            # The unsigned low halves and signed high halves each fit
+        comptime if dtype == DType.int64 or dtype == DType.uint64:
+            # The low and high halves each fit
             # exactly even when the complete running sum exceeds Int64.
             var low = block.prefix_sum[
                 block_size=PREFIX_BLOCK, exclusive=False
@@ -118,7 +126,10 @@ def scan_time_tiles[
             if i < Int(rows):
                 output[unsafe_offset=2 * i] = low.cast[out]()
             barrier()
-            value = value >> 32
+            comptime if dtype == DType.uint64:
+                value = Int64(UInt64(value) >> 32)
+            else:
+                value = value >> 32
             slot = 2 * i + 1
         var high = block.prefix_sum[block_size=PREFIX_BLOCK, exclusive=False](
             (UInt64(value) << 8) | UInt64(present)

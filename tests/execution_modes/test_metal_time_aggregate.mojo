@@ -1842,3 +1842,112 @@ def test_metal_time_narrow_integers() raises:
     tiny._plan._device_memory_limit = 49
     with assert_raises(contains="budget"):
         _ = execute_time_aggregate(tiny)
+
+
+# requires: metal
+def test_metal_time_uint64() raises:
+    from tests.support.metal_outcomes import require_metal
+    from dataframe_metal.metal import MetalRuntime
+
+    var runtime = require_metal()
+    var x = col("x")
+    var ticks = List[Int64]()
+    var amounts = List[UInt64]()
+    var valid = List[Bool]()
+    var keys = List[Int32]()
+    var sign = UInt64(1) << 63
+    var pattern: List[UInt64] = [
+        0,
+        UInt64.max,
+        sign,
+        sign - 1,
+        1,
+        sign + 7,
+        UInt64.max,
+    ]
+    for i in range(516):
+        ticks.append(Int64(i // 2))
+        keys.append(Int32(i % 2))
+        amounts.append(pattern[i % 7])
+        valid.append(i % 5 != 0 and i < 490)
+    var frame = DataFrame(
+        [
+            Series("t", Column[Int64](ticks^)).with_dtype(DataType.DATE),
+            Series("x", Column[UInt64](amounts^, valid)),
+            Series("g", Column[Int32](keys^)),
+        ]
+    ).slice(3, 513)
+    var fields: List[Expr] = [
+        x.min().alias("least"),
+        x.arg_min().alias("first_low"),
+        x.max().alias("greatest"),
+        x.arg_max().alias("first_high"),
+        x.mean().alias("avg"),
+        x.count().alias("present"),
+    ]
+    var direct = frame.lazy().group_by_dynamic("t", "2d").agg(fields)
+    var rolling = frame.lazy().rolling("t", "135d", offset="0d").agg(fields)
+    var dynamic = (
+        frame.lazy().group_by_dynamic("t", "1d", period="135d").agg(fields)
+    )
+    var grouped = frame.lazy().rolling("t", "9d", group_by="g").agg(fields)
+    for q in [direct^, rolling^, dynamic^, grouped^]:
+        var expected = q.collect(engine="cpu")
+        for mapped in [True, False]:
+            assert_true(execute_time_aggregate(q, mapped)[0].equals(expected))
+        var got, trace = q.profile(
+            accelerator=MetalRuntime(memory_limit_bytes=4096)
+        )
+        assert_true(got.equals(expected))
+        var last = trace.height() - 1
+        assert_equal(trace.item(last, "result_device").string(), "metal")
+        assert_true(trace.item(last, "peak_reserved_bytes").int64() <= 4096)
+
+    # Two high-bit inputs enter separate windows. The running prefix
+    # exceeds UInt64 even though each requested sum fits exactly.
+    var values = List[UInt64](length=513, fill=0)
+    values[0] = UInt64.max
+    values[400] = sign + 123
+    var data = DataFrame(
+        [frame.column("t"), Series("x", Column[UInt64](values^))]
+    )
+    for period in ["1d", "100d"]:
+        var sums = (
+            data.lazy()
+            .rolling("t", period)
+            .agg(
+                [
+                    x.sum().alias("s"),
+                    x.mean().alias("avg"),
+                    x.sum(min_count=5).alias("masked"),
+                ]
+            )
+        )
+        var full, report = sums.profile(accelerator=runtime)
+        assert_equal(
+            report.item(report.height() - 1, "result_device").string(), "metal"
+        )
+        assert_true(full.equals(sums.collect(engine="cpu")))
+        assert_equal(full.column("s").dtype(), DataType.UINT64)
+        assert_equal(full.item(0, "s").uint64(), UInt64.max)
+        assert_equal(full.item(400, "s").uint64(), sign + 123)
+        sums._plan._device_memory_limit = 4096
+        assert_true(execute_time_aggregate(sums)[0].equals(full))
+    var overflow = data.lazy().rolling("t", "300d").agg(x.sum())
+    with assert_raises(contains="expression sum overflow"):
+        _ = overflow.collect(engine="cpu")
+    with assert_raises(contains="expression sum overflow"):
+        _ = overflow.collect(accelerator=runtime)
+    var tiny = (
+        DataFrame(
+            [
+                frame.column("t").slice(0, 2),
+                Series("x", Column[UInt64]([UInt64.max, 1])),
+            ]
+        )
+        .lazy()
+        .rolling("t", "3d")
+        .agg(x.sum())
+    )
+    with assert_raises(contains="expression sum overflow"):
+        _ = tiny.collect(accelerator=runtime)
