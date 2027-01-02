@@ -88,6 +88,10 @@ def contracts():
             "tests.execution_modes.test_metal_rolling_by",
         "test_metal_calendar_ranges_variable_days_and_clamped_offsets":
             "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_time_prefix_ranges":
+            "tests.execution_modes.test_metal_time_aggregate",
+        "test_metal_time_prefix_large_overlap":
+            "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_time_window_valid_counts":
             "tests.execution_modes.test_metal_time_aggregate",
         "test_metal_time_window_arg_extrema":

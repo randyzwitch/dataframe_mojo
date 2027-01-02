@@ -433,9 +433,25 @@ input timestamp even when subtracting a month clamps the day.
 Metal reduces the ranges in bounded pages. A frame can request up to 16
 direct measures, including Int32 and Int64 sum, mean, min and max, and
 temporal min and max. A projection accepts one direct rolling expression.
-The range path allows 65,536 rows and 32 million row visits per measure
-per group. A frame can use one non-null Int32 grouping column with up to
-eight distinct values. The host keeps the bounds and any sorted positions.
+The range path allows 65,536 rows per group. A frame can use one
+non-null Int32 grouping column with up to eight distinct values.
+The host keeps the bounds and any sorted positions.
+
+### Overlapping time windows
+
+For a 30-day approval rate at each observation, use
+`frame.lazy().rolling("t", "30d").agg(col("approved").mean())`.
+When windows overlap heavily, Metal scans each source column once in
+128-row blocks. Boolean summaries, validity counts and Int32 or Int64
+sums and means on the same column share that scan. A device memory limit
+can split the scan across pages. The host combines block totals and
+subtracts the two endpoints of each window, using one Int128 prefix
+array at a time (at most 65,537 entries). Only the device buffers and
+transfer staging count toward the device budget.
+
+These ranges can cover every observation in every window. Queries
+that include numeric or temporal extrema or their positions still use
+direct reduction and allow 32 million row visits per measure per group.
 
 ### Counts in time windows
 
@@ -443,12 +459,13 @@ Use `count()` for the number of present values, `null_count()` for
 missing values and `len()` for the number of rows. A NaN counts as
 present. Empty windows return zero for all three measures.
 
-For numeric, temporal, String and Binary measures the host packs up to
+For count-only numeric, temporal, String and Binary measures the host packs up to
 65,536 validity bits per source and hands just those bits to Metal.
 A single pass per page supplies all three counts for that column.
 Ungrouped counts accept chunked measures. Partitioned counts accept
 unchunked numeric and temporal measures in addition to Boolean columns.
-A different reduction on the same column still uses the original values.
+When a scan also computes integer sums or means, it supplies the valid
+count from the same input.
 
 ### Positions of window extrema
 
@@ -511,14 +528,16 @@ resolution and time zone. The GPU compares stored ticks and ignores
 nulls. A window with no valid observations returns null.
 
 Pages share one contiguous input slice and shrink under a memory limit.
-A window can span several pages. Each Metal thread reduces up to 4,096
+A window can span several pages. In direct reduction each Metal thread
+reduces up to 4,096
 observations. The host combines partial counts and integer sums before
 applying a minimum count or computing a mean. For extrema the host
 ignores partials without valid inputs. The budget must cover at least
 one observation, its validity and the bounds and partial result.
 
-Each group supports up to 65,536 source rows and nonempty windows and
-32 million row visits per measure. A window may cover the entire group.
+Each group supports up to 65,536 source rows and 65,536 nonempty
+windows. The [overlap rules](#overlapping-time-windows) also apply
+when the stride is shorter than the period.
 
 ### Calendar windows
 
